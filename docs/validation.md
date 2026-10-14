@@ -9,3 +9,5 @@
 - No hardware flashing performed for packaging; normal BIS2 speaker image remains installed.
 
 Known runtime limitations and diagnostic results are recorded in status.md. A standalone build is not a new interoperability or radio stability qualification.
+
+Delivery observer change: target build and all fourteen host suites PASS. Live single-BIS1 player capture confirmed advancing decoded frames and observation counters; no radio timing or reservation setting changed. Captures remain outside the repository. Advisory snapshots are not ownership/restart receipts.

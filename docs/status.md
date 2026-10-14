@@ -15,3 +15,13 @@ Remaining priorities:
 5. Narrow independent reservations and qualify ACL/control coexistence.
 6. Qualify encrypted/framed broadcasts and broader transmitter profiles; current public admission remains restricted.
 7. CIS establishment/receive and full official API compatibility remain later work.
+
+## Delivery observations, 2026-10-14
+
+Added an advisory task-only SDU queue observer: input/output depths and drops, plus maximum output-ring residence in controller half-microseconds. A producer timestamp is published with each delivery; the consumer updates an atomic maximum after copying it. This measures task delivery wait, not DAC latency or an official ISO timestamp.
+
+The relocated normal single-BIS1 player built and ran for a 25-second capture: final progress 2,194 decoded frames, seven missing frames, zero decoder errors, zero PCM queue drops, two I2S underruns (including startup). Maximum observed output-ring wait was 21,696 microseconds; input/output ring drop counters remained zero. No observed assert/reset. Serial was closed; this new-repository image remains installed.
+
+CONFIRMED: delivery wait can exceed one audio frame without ring overflow. UNKNOWN: whether synchronous progress logging, decoding load or another task causes the maximum. Next isolate logging/load and record delivery residence alongside stale-SDU/PCM events. Do not attribute the delay to RF or change radio windows based on this counter alone.
+
+The [CIS assessment](cis_feasibility.md) separates reusable BIS infrastructure from the unproven ACL coexistence and timed response paths.

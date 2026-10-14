@@ -22,3 +22,11 @@ esp_err_t c3_bis_sdu_task_stop(c3_bis_sdu_task_stats_t *stats);
 
 /* Task-only receipt: worker stopped and previous output fully consumed. */
 bool c3_bis_sdu_task_restart_ready(void);
+
+/* Advisory live task-only counters; fields can span adjacent worker updates.
+ * Residence measures output-ring wait, not DAC latency or ISO presentation. */
+typedef struct {
+    uint32_t input_depth, output_depth, input_drops, output_drops;
+    uint32_t maximum_output_wait_hus;
+} c3_bis_sdu_task_live_t;
+bool c3_bis_sdu_task_observe(c3_bis_sdu_task_live_t *out);

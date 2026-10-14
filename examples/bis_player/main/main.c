@@ -1351,6 +1351,10 @@ static bool rx_loop_stop(void *context)
 #if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     if (rx_now_us >= state->next_summary_us) {
         state->next_summary_us = rx_now_us + 2000000;
+        c3_bis_sdu_task_live_t delivery;
+        if(c3_bis_sdu_task_observe(&delivery))
+            ESP_LOGI(TAG,"SDU queues input=%" PRIu32 " output=%" PRIu32 " input_drops=%" PRIu32 " output_drops=%" PRIu32 " output_wait_max_us=%" PRIu32,
+                delivery.input_depth,delivery.output_depth,delivery.input_drops,delivery.output_drops,delivery.maximum_output_wait_hus/2u);
         c3_rx_phase_stats_t phase;
         c3_rx_param_probe_phase_stats(&phase);
         ESP_LOGI(TAG, "RX progress events=%" PRIu32 " decoded=%" PRIu32

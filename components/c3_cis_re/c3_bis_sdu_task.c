@@ -8,6 +8,8 @@
 typedef struct { c3_bis_sdu_slot_t sdu; uint64_t reference; } record_t;
 static record_t input[RING_COUNT];
 static c3_bis_sdu_delivery_t output[RING_COUNT];
+static uint64_t output_published_hus[RING_COUNT];
+static atomic_uint live_output_drops,maximum_output_wait_hus;
 static c3_bis_timing_t stream_timing;
 static atomic_uint input_head, input_tail, output_head, output_tail, input_drops;
 static atomic_bool stopping, running;
@@ -72,12 +74,16 @@ static void worker(void *arg)
             unsigned ot=atomic_load_explicit(&output_tail,memory_order_acquire);
             if (oh-ot<RING_COUNT) {
                 c3_bis_sdu_delivery_t *delivery=&output[oh%RING_COUNT];
+                output_published_hus[oh%RING_COUNT]=now;
                 delivery->sdu=r.sdu;
                 delivery->anchor_hus=r.reference;
                 c3_bis_timing_references(&stream_timing,r.reference,
                     &delivery->sync_hus,&delivery->presentation_hus);
                 atomic_store_explicit(&output_head,oh+1u,memory_order_release);
-            } else ++stats.output_drops;
+            } else {
+                ++stats.output_drops;
+                atomic_fetch_add_explicit(&live_output_drops,1u,memory_order_relaxed);
+            }
         }
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1));
     }
@@ -97,6 +103,7 @@ esp_err_t c3_bis_sdu_task_start(const c3_bis_timing_t *timing)
     atomic_store(&input_head,0); atomic_store(&input_tail,0);
     atomic_store(&output_head,0); atomic_store(&output_tail,0);
     atomic_store(&input_drops,0); atomic_store(&stopping,false);
+    atomic_store(&live_output_drops,0);atomic_store(&maximum_output_wait_hus,0);
     atomic_store_explicit(&stopped,false,memory_order_release);
     c3_bis_sdu_queue_init(&queue,C3_CIS_RE_SDU_DELAY_US);
     atomic_store_explicit(&running,true,memory_order_release);
@@ -140,6 +147,10 @@ bool c3_bis_sdu_task_take(c3_bis_sdu_delivery_t *out)
     unsigned head=atomic_load_explicit(&output_head,memory_order_acquire);
     if (tail==head) return false;
     *out=output[tail%RING_COUNT];
+    uint64_t wait=(now_hus()+C3_BIS_SDU_CLOCK_WRAP-output_published_hus[tail%RING_COUNT])%C3_BIS_SDU_CLOCK_WRAP;
+    if(wait<C3_BIS_SDU_CLOCK_WRAP/2u && wait<=UINT32_MAX &&
+       wait>atomic_load_explicit(&maximum_output_wait_hus,memory_order_relaxed))
+        atomic_store_explicit(&maximum_output_wait_hus,(uint32_t)wait,memory_order_relaxed);
     atomic_store_explicit(&output_tail,tail+1u,memory_order_release);
     return true;
 }
@@ -160,4 +171,21 @@ bool c3_bis_sdu_task_restart_ready(void)
     return atomic_load_explicit(&stopped, memory_order_acquire) &&
         atomic_load_explicit(&output_head, memory_order_acquire) ==
         atomic_load_explicit(&output_tail, memory_order_acquire);
+}
+
+bool c3_bis_sdu_task_observe(c3_bis_sdu_task_live_t *out)
+{
+    if(!out || xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return false;
+    unsigned it=atomic_load_explicit(&input_tail,memory_order_acquire);
+    unsigned ih=atomic_load_explicit(&input_head,memory_order_acquire);
+    unsigned ot=atomic_load_explicit(&output_tail,memory_order_acquire);
+    unsigned oh=atomic_load_explicit(&output_head,memory_order_acquire);
+    out->input_depth=ih-it;out->output_depth=oh-ot;
+    /* Snapshots are advisory; never authorize restart or controller mutation. */
+    if(out->input_depth>RING_COUNT)out->input_depth=RING_COUNT;
+    if(out->output_depth>RING_COUNT)out->output_depth=RING_COUNT;
+    out->input_drops=atomic_load_explicit(&input_drops,memory_order_relaxed);
+    out->output_drops=atomic_load_explicit(&live_output_drops,memory_order_relaxed);
+    out->maximum_output_wait_hus=atomic_load_explicit(&maximum_output_wait_hus,memory_order_relaxed);
+    return true;
 }
