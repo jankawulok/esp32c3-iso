@@ -30,7 +30,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
     "radio_seven": ["tests/test_radio_seven.c", "c3_radio_jobs.c", "c3_radio_group.c"],
-    "dual_bis": ["tests/test_bis_dual.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c"],
+    "dual_bis": ["tests/test_bis_dual.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c", "c3_bis_timing.c"],
     "base": ["tests/test_base.c", "c3_base.c"],
     "bis_timing": ["tests/test_bis_timing.c", "c3_bis_timing.c"],
     "bis_candidate": ["tests/test_bis_rx_candidate.c", "c3_bis_rx_candidate.c", "c3_base.c", "c3_biginfo.c"],

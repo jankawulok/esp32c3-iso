@@ -18,3 +18,9 @@ c3_bis_sdu_offer_t c3_bis_dual_offer(c3_bis_dual_t *,uint8_t bis_index,
     uint16_t counter,uint64_t anchor_hus,uint64_t now_hus,uint8_t copy_index,
     const uint8_t *payload,uint8_t length);
 bool c3_bis_dual_poll(c3_bis_dual_t *,uint64_t now_hus,c3_bis_dual_pair_t *);
+
+#include "c3_bis_sdu_view.h"
+/* Borrowed paired encoded views; both use the common BIG reference. No native
+ * API, decode or allocation. Output unchanged on malformed pair/timing. */
+bool c3_bis_dual_view(const c3_bis_dual_pair_t *,const c3_bis_timing_t *,
+    c3_bis_receiver_frame_t out[2]);

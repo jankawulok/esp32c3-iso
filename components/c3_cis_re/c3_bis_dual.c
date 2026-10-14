@@ -49,3 +49,21 @@ bool c3_bis_dual_poll(c3_bis_dual_t *r,uint64_t now,c3_bis_dual_pair_t *out)
     }
     out->anchor_hus=reference[0];return true;
 }
+
+bool c3_bis_dual_view(const c3_bis_dual_pair_t *pair,const c3_bis_timing_t *timing,
+    c3_bis_receiver_frame_t out[2])
+{
+    if(!pair || !timing || !out || pair->channel[0].counter!=pair->channel[1].counter)return false;
+    uint64_t sync,presentation;
+    if(!c3_bis_timing_references(timing,pair->anchor_hus,&sync,&presentation))return false;
+    c3_bis_receiver_frame_t frame[2];
+    for(unsigned i=0;i<2u;i++) {
+        const c3_bis_sdu_slot_t *s=&pair->channel[i];
+        if(s->subevent>2u || (s->valid?(!s->length || s->length>C3_BIS_SDU_BYTES):s->length!=0u))return false;
+        frame[i]=(c3_bis_receiver_frame_t){.payload=s->valid?s->payload:NULL,
+            .length=s->valid?s->length:0u,.event_counter=s->counter,.valid=s->valid,
+            .selected_subevent=s->subevent,.anchor_hus=pair->anchor_hus,
+            .sync_hus=sync,.presentation_hus=presentation};
+    }
+    out[0]=frame[0];out[1]=frame[1];return true;
+}

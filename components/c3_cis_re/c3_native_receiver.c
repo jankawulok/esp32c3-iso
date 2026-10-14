@@ -278,3 +278,40 @@ esp_err_t c3_native_receiver_retire(bool radio_clean,uint8_t reason)
     esp_err_t rc=c3_native_receiver_disconnected(reason);
     return rc==ESP_OK ? c3_native_receiver_detach() : rc;
 }
+
+esp_err_t c3_native_receiver_prepare_candidate(const c3_biginfo_t *info,
+    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate,c3_bis_profile_t *out,
+    c3_native_profile_result_t *result)
+{
+    if(!result)return ESP_ERR_INVALID_ARG;
+    *result=(c3_native_profile_result_t){.stage=C3_NATIVE_PROFILE_ARGUMENT,
+        .radio_stage=C3_BIS_RX_PREPARE_ARGUMENT};
+    if(!info || !plan || !candidate || !out)return ESP_ERR_INVALID_ARG;
+    if(!session_owner() || !c3_native_iso_relay_prepare_ready())return ESP_ERR_INVALID_STATE;
+    result->stage=C3_NATIVE_PROFILE_ADMISSION;
+    uint8_t index=c3_native_iso_relay_bis_index();
+    c3_bis_plan_t selected_plan=*plan;
+    c3_bis_rx_candidate_t selected_candidate=*candidate;
+    if(!c3_bis_rx_candidate_select(&selected_candidate,index) ||
+       !c3_bis_plan_reselect(info,&selected_plan,index))return ESP_ERR_NOT_SUPPORTED;
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    c3_bis_profile_t dual[2];
+    if(index!=1u || !c3_bis_profile_dual_select(info,&selected_candidate,C3_BIS_SDU_BYTES,dual))
+        return ESP_ERR_NOT_SUPPORTED;
+#endif
+    c3_bis_profile_t profile;
+    esp_err_t rc=c3_native_receiver_prepare_profile(info,&selected_plan,&selected_candidate.base,&profile,result);
+    if(rc!=ESP_OK)return rc;
+    *plan=selected_plan;*candidate=selected_candidate;*out=profile;
+    return ESP_OK;
+}
+esp_err_t c3_native_receiver_pair(const c3_bis_dual_pair_t *pair,
+    const c3_bis_timing_t *timing,c3_bis_receiver_frame_t views[2])
+{
+    if(!session_owner() || c3_native_iso_relay_channel_count()!=2u)return ESP_ERR_INVALID_STATE;
+    if(!views || !c3_bis_dual_view(pair,timing,views))return ESP_ERR_INVALID_ARG;
+    unsigned first=views[0].valid?0u:1u;
+    c3_native_iso_relay_frame_bis((uint8_t)(first+1u),&views[first]);
+    c3_native_iso_relay_frame_bis((uint8_t)((first^1u)+1u),&views[first^1u]);
+    return ESP_OK;
+}

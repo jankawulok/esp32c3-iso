@@ -884,17 +884,8 @@ static void rx_dual_consume(void)
         uint32_t coarse,fine;c3_bt_probe_time_read(&coarse,&fine);
         if(!c3_bis_dual_poll(&rx_dual_router,(uint64_t)coarse*625u+fine,&rx_dual_pair))break;
         c3_bis_receiver_frame_t frame[2];
-        for(unsigned i=0;i<2u;i++) {
-            c3_bis_sdu_slot_t *slot=&rx_dual_pair.channel[i];
-            frame[i]=(c3_bis_receiver_frame_t){.payload=slot->valid?slot->payload:NULL,
-                .length=slot->valid?slot->length:0u,.event_counter=slot->counter,
-                .valid=slot->valid,.selected_subevent=slot->subevent,.anchor_hus=rx_dual_pair.anchor_hus};
-            c3_bis_timing_references(&rx_stream_timing,frame[i].anchor_hus,&frame[i].sync_hus,&frame[i].presentation_hus);
-        }
-        /* First usable right frame must connect both channels before left PLC. */
-        unsigned first=frame[0].valid?0u:1u;
-        c3_native_iso_relay_frame_bis((uint8_t)(first+1u),&frame[first]);
-        c3_native_iso_relay_frame_bis((uint8_t)(2u-first),&frame[first^1u]);
+        esp_err_t delivery_rc=c3_native_receiver_pair(&rx_dual_pair,&rx_stream_timing,frame);
+        if(delivery_rc!=ESP_OK){receiver_native_result(delivery_rc);continue;}
         int64_t begin=esp_timer_get_time();
         uint8_t mask=c3_lc3_stereo_decode(&rx_lc3_stereo,
             frame[0].payload,frame[0].length,frame[1].payload,frame[1].length);
@@ -934,7 +925,7 @@ static c3_bis_frame_sink_t rx_app_sink;
 #if C3_CIS_RE_APP_STOP_FRAMES > 0
 static bool rx_app_stop_sent;
 #endif
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_BACKEND && !(CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
 static void receiver_native_poll(void)
 {
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
@@ -1420,6 +1411,7 @@ static void rx_progress_publish(void)
 }
 #endif
 typedef struct { int64_t begin_us,next_summary_us; } rx_loop_context_t;
+#if !(C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
 static void rx_loop_poll(void *context)
 {
     (void)context;
@@ -1427,6 +1419,16 @@ static void rx_loop_poll(void *context)
     receiver_native_poll();
 #endif
 }
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+static void rx_run_poll(void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_poll();
+#endif
+}
+#endif
 static void rx_loop_consume(void *context)
 {
     (void)context;
@@ -1641,10 +1643,20 @@ run_dtm_rx_test(void)
 #endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     rx_loop_context_t loop_context={rx_begin_us,rx_begin_us+2000000};
+#if C3_CIS_RE_NATIVE_BACKEND
+    const c3_bis_rx_loop_hooks_t loop_hooks={rx_run_poll,rx_loop_consume,rx_loop_stop};
+    c3_native_run_receipt_t run_receipt;
+    bool run_clean=c3_native_receiver_run(&loop_hooks,&loop_context,rx_begin_us,
+        C3_CIS_RE_RX_RUN_SECONDS,drain_period_ms,&rx_sdu_stats,rx_sdu_drain,&run_receipt);
+    c3_bis_rx_session_receipt_t session_receipt=run_receipt.radio;
+    receiver_native_result(run_receipt.service_rc);
+#else
     const c3_bis_rx_loop_hooks_t loop_hooks={rx_loop_poll,rx_loop_consume,rx_loop_stop};
     c3_bis_rx_session_receipt_t session_receipt;
-    if(!c3_bis_rx_session_run(&loop_hooks,&loop_context,rx_begin_us,
-        C3_CIS_RE_RX_RUN_SECONDS,drain_period_ms,&rx_sdu_stats,rx_sdu_drain,&session_receipt)) {
+    bool run_clean=c3_bis_rx_session_run(&loop_hooks,&loop_context,rx_begin_us,
+        C3_CIS_RE_RX_RUN_SECONDS,drain_period_ms,&rx_sdu_stats,rx_sdu_drain,&session_receipt);
+#endif
+    if(!run_clean) {
         ESP_LOGE(TAG,"Radio session refused stage=%u; retaining ownership",(unsigned)session_receipt.stage);
         return false;
     }
@@ -2158,7 +2170,7 @@ static bool run_bis_handoff_test(void)
     bool planned=c3_bis_plan_advance(&plan,&info,now,40000);
 #endif
 #endif
-#if C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+#if C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_BIS_COMPONENT_PROFILE
     uint8_t selected_index=c3_native_iso_relay_bis_index();
     if(!c3_bis_rx_candidate_select(&session_candidate,selected_index) ||
        !c3_bis_plan_reselect(&info,&plan,selected_index)) {
@@ -2178,7 +2190,7 @@ static bool run_bis_handoff_test(void)
 #if C3_BIS_COMPONENT_PROFILE
     c3_native_profile_result_t prepared={.stage=C3_NATIVE_PROFILE_ARGUMENT,
         .radio_stage=C3_BIS_RX_PREPARE_ARGUMENT};
-    if(!planned || c3_native_receiver_prepare_profile(&info,&plan,&session_candidate.base,
+    if(!planned || c3_native_receiver_prepare_candidate(&info,&plan,&session_candidate,
         &profile,&prepared)!=ESP_OK) {
         ESP_LOGE(TAG,"Native profile preparation refused stage=%u radio_stage=%u; backing retained",
             (unsigned)prepared.stage,(unsigned)prepared.radio_stage);return false;
@@ -2217,13 +2229,6 @@ static bool run_bis_handoff_test(void)
     rx_expected_length = profile.sdu_bytes;
     rx_audio_channels = profile.channels;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
-    if(info.num_bis!=2u || !session_candidate.bis2_supported || profile.sample_rate_hz!=48000u ||
-       session_candidate.bis1_base.frame_bytes!=100u || session_candidate.bis2_base.frame_bytes!=100u ||
-       session_candidate.bis1_base.sample_rate_hz!=48000u || session_candidate.bis2_base.sample_rate_hz!=48000u ||
-       session_candidate.bis1_base.channel_allocation!=1u || session_candidate.bis2_base.channel_allocation!=2u ||
-       session_candidate.bis1_base.subgroup_index!=session_candidate.bis2_base.subgroup_index) {
-        ESP_LOGE(TAG,"Dual BIS BASE must be matched 48k100 FL/FR in one subgroup");return false;
-    }
     rx_audio_channels=2u;rx_dual_decode_errors=0;
     if(!c3_bis_dual_init(&rx_dual_router,100u,C3_CIS_RE_SDU_DELAY_US))return false;
 #endif

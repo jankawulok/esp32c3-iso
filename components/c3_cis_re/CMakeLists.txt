@@ -715,7 +715,7 @@ if(C3_CIS_RE_NATIVE_BACKEND)
         "${c3_iso_root}/include/subsys/bluetooth" "${c3_iso_root}/include/subsys/bluetooth/host"
         "${c3_iso_root}/include" "${c3_iso_root}/host/adapter/nimble/include")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_BT_ISO_MAX_CHAN=0)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_scan.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_receiver_run.c" "c3_native_scan.c")
     if(C3_CIS_RE_NATIVE_CONTRACT_PROBE)
         target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
     endif()

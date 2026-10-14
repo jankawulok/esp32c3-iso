@@ -59,3 +59,9 @@ Implemented official `ts` plus `ESP_BLE_ISO_FLAGS_TS` for admitted unframed BIS 
 ## Discovery/startup extraction, 2026-10-14
 
 Moved normal PA event draining, selection waiting, application-stop admission, guarded lost-sync recovery and native BIG handoff into `c3_native_receiver_discovery`. Startup now commits the matching reusable scan configuration after attachment/scan succeeds. The player calls begin/wait/handoff; its custom service callback is required only for cancellation diagnostics. Existing PA release/reset/freshness, ACL-idle and cleanup gates are retained. No new radio settings, callbacks, tasks or allocation paths. Target build and sixteen existing host suites pass; no flash/live discovery qualification. Full profile/SDU/run/cleanup orchestration extraction remains next. See [startup integration](receiver_startup.md).
+
+## Profile, paired delivery and native run extraction, 2026-10-14
+
+The player now calls component candidate preparation, paired SDU delivery and native run/shutdown. Official BIS selection and matched48k100 FL/FR admission occur before radio backing writes; paired encoded views share BIG timing and remain borrowed. Native command service surrounds the existing receive loop/ordered cleanup; a service error requests retirement and retains a failed receipt rather than forcing detach. LC3 and I2S remain application work. The final native detach still follows application output/lifecycle receipts.
+
+CONFIRMED: warning-free target build and sixteen host suites, including new malformed paired-view and two-BIS profile rejection cases. No flashing/live qualification. UNKNOWN: hardware callback/stack behavior of the extracted service and error path. Remaining: move packet/BIG-control and single-SDU routing out of the player and consolidate the top-level owner configuration. See receiver_startup.md.

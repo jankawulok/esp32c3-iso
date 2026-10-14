@@ -20,3 +20,9 @@ bool c3_bis_profile_select(const c3_biginfo_t *info,
  * extra capture margin; passing does not guarantee scheduling under load. */
 bool c3_bis_profile_airtime_fits(const c3_bis_profile_t *profile,
     unsigned deadline_us,unsigned capture_margin_us);
+
+#include "c3_bis_rx_candidate.h"
+/* Qualified two-BIS FL/FR48k100 admission. Each output describes one encoded
+ * channel, not interleaved PCM. No radio writes; outputs commit together. */
+bool c3_bis_profile_dual_select(const c3_biginfo_t *,const c3_bis_rx_candidate_t *,
+    unsigned payload_capacity,c3_bis_profile_t out[2]);

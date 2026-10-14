@@ -19,3 +19,16 @@ typedef struct {
 } c3_native_rx_receipt_t;
 esp_err_t c3_native_receiver_start_rx(const c3_bis_timing_t *,c3_dtm_payload_fn,
     void *sink_context,bool (*acl_idle)(void *),void *acl_context,c3_native_rx_receipt_t *);
+
+/* Native owner service and codec-independent radio run/retirement. Native
+ * commands are polled before optional application poll. Application hooks own
+ * encoded consumption and stop policy; no decoder/I2S calls in this service.
+ * Native service errors request orderly retirement, then retain a failed receipt.
+ * Never detach or infer cleanup from a false return. */
+typedef struct {
+    c3_bis_rx_session_receipt_t radio;
+    esp_err_t service_rc;
+} c3_native_run_receipt_t;
+bool c3_native_receiver_run(const c3_bis_rx_loop_hooks_t *,void *context,
+    int64_t begin_us,uint32_t run_seconds,uint32_t drain_period_ms,
+    c3_bis_sdu_task_stats_t *,void (*final_consume)(void),c3_native_run_receipt_t *);

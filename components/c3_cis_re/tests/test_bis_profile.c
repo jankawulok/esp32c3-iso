@@ -52,5 +52,23 @@ int main(void)
     assert(c3_bis_profile_select(&info,&base,200,&out));
     assert(out.bis_index==2 && out.channels==1 && out.sdu_bytes==100);
     base.bis_index=3;assert(!c3_bis_profile_select(&info,&base,200,&out));
+    c3_bis_rx_candidate_t candidate={.bis2_supported=true,.bis1_base=base,.bis2_base=base};
+    candidate.bis1_base.bis_index=1;candidate.bis1_base.channel_allocation=1;
+    candidate.bis2_base.bis_index=2;candidate.bis2_base.channel_allocation=2;
+    c3_bis_profile_t pair[2],saved_pair[2];
+    assert(c3_bis_profile_dual_select(&info,&candidate,100,pair));
+    assert(pair[0].bis_index==1 && pair[1].bis_index==2 && pair[0].channels==1 && pair[1].channels==1);
+    memcpy(saved_pair,pair,sizeof pair);
+    candidate.bis2_base.subgroup_index++;
+    assert(!c3_bis_profile_dual_select(&info,&candidate,100,pair) && !memcmp(pair,saved_pair,sizeof pair));
+    candidate.bis2_base.subgroup_index--;
+    candidate.bis2_base.frame_bytes=120;
+    assert(!c3_bis_profile_dual_select(&info,&candidate,120,pair));
+    candidate.bis2_base.frame_bytes=100;candidate.bis2_base.presentation_delay_us++;
+    assert(!c3_bis_profile_dual_select(&info,&candidate,100,pair));
+    candidate.bis2_base.presentation_delay_us--;
+    assert(!c3_bis_profile_dual_select(&info,&candidate,99,pair));
+    candidate.bis2_supported=false;
+    assert(!c3_bis_profile_dual_select(&info,&candidate,100,pair));
     puts("PASS: codec size vs transport bounds, mono/profile rejection and unchanged output");
 }

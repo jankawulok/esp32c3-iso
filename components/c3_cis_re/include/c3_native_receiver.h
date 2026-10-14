@@ -72,3 +72,11 @@ esp_err_t c3_native_receiver_disconnected(uint8_t reason);
  * attachment without delivering disconnected. Successful completion then
  * detaches; failure retains any remaining ownership for analysis. */
 esp_err_t c3_native_receiver_retire(bool radio_clean,uint8_t reason);
+
+#include "c3_bis_dual.h"
+/* Owner task: construct paired borrowed views, deliver both official channels
+ * (a usable channel first to establish sync), and optionally return views for
+ * task-side playback. Pair storage must outlive callbacks and view use.
+ * ESP_OK admits the pair; callbacks still depend on enabled receive paths. */
+esp_err_t c3_native_receiver_pair(const c3_bis_dual_pair_t *,const c3_bis_timing_t *,
+    c3_bis_receiver_frame_t views[2]);
