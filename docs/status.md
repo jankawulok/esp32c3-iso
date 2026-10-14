@@ -1,0 +1,17 @@
+# Status and remaining work
+
+As of 2026-10-14: single selected BIS playback works, including selection of BIS2 from a two-BIS BIG. Three copies and common BIG control are handled in the qualified single-BIS profile.
+
+Two-BIS diagnostic: first copies of BIS1/BIS2 and common control use independent activity records. Both LC3 channels decode, but only BIS1 reaches playback/public channel callbacks. A static eight-frame worker ring moves the second decoder out of the radio owner task. Thirty-second runs retired cleanly. An earlier intermittent radio stall remains unresolved.
+
+An 8.6 ms scheduler reservation passed bounded two-BIS queue retirement, compared with the normal 9 ms reservation. It showed more lost SDUs (74 vs34 in the preceding run), so it is not a production default. PCM drops/underruns also remain in the dual-channel diagnostic. Logs and firmware are intentionally not included.
+
+Remaining priorities:
+
+1. Separate remaining backend startup orchestration from the player.
+2. Resolve delivery/PCM pressure and intermittent radio retirement stall.
+3. Qualify both-BIS retransmission recovery, public two-channel delivery and stereo playback.
+4. Implement ISO timestamps, timing metadata and bounded SDU delivery delay.
+5. Narrow independent reservations and qualify ACL/control coexistence.
+6. Qualify encrypted/framed broadcasts and broader transmitter profiles; current public admission remains restricted.
+7. CIS establishment/receive and full official API compatibility remain later work.

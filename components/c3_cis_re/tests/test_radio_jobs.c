@@ -1,0 +1,96 @@
+#include "c3_radio_jobs.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    c3_radio_jobs_t pool = {0};
+    c3_radio_job_spec_t specs[2] = {
+        {.coarse=100, .fine=100, .bis_counter=7, .payload_count=UINT64_C(0x12340007), .payload_count_valid=true, .activity=1, .subevent=0, .channel=31},
+        {.coarse=105, .fine=231, .bis_counter=7, .payload_count=UINT64_C(0x12340007), .payload_count_valid=true, .activity=2, .subevent=2, .channel=25}
+    };
+    c3_radio_job_action_t action;
+    /* Invalid second identity must not leave the first slot half-prepared. */
+    c3_radio_jobs_t before = pool;
+    specs[1].channel = 37;
+    assert(!c3_radio_jobs_prepare(&pool, specs));
+    assert(memcmp(&pool, &before, sizeof(pool)) == 0);
+    specs[1].channel = 25;
+    specs[1].payload_count++;
+    assert(!c3_radio_jobs_prepare(&pool,specs));
+    assert(memcmp(&pool,&before,sizeof pool)==0);
+    specs[1].payload_count=UINT64_C(0x12340007);
+    specs[1].payload_count_valid=false;
+    assert(!c3_radio_jobs_prepare(&pool,specs));
+    specs[1].payload_count_valid=true;
+
+    assert(c3_radio_jobs_prepare(&pool, specs));
+    uint32_t first = pool.jobs[0].token, third = pool.jobs[1].token;
+    assert(pool.jobs[0].spec.payload_count==UINT64_C(0x12340007));
+    assert(pool.jobs[1].spec.payload_count==pool.jobs[0].spec.payload_count);
+
+    uint8_t image[C3_RADIO_PROGRAM_BYTES];
+    memset(image, 0xa5, sizeof(image));
+    assert(!c3_radio_jobs_program_image(&pool, first, 0, 625, 5, image));
+    for (unsigned i = 0; i < sizeof(image); ++i) assert(image[i] == 0xa5);
+    assert(c3_radio_jobs_program_image(&pool, third, 0x40380000u, 625, 5, image));
+    assert(image[0] == 0 && image[2] == 0x38 && image[3] == 0x40);
+    assert(image[4] == 105 && image[8] == 231);
+    assert(image[12] == 0x71 && image[13] == 2);
+    assert(image[16] == (uint8_t)third && image[20] == 5);
+    assert(image[23] == 15 && image[24] == 2 && image[26] == 1);
+    assert(image[25] == 0 && image[27] == 0 && image[28] == 0 && image[31] == 0);
+    /* No callback may consume an unpublished job. */
+    assert(!c3_radio_jobs_frame(&pool, first, 2, &action));
+    assert(c3_radio_jobs_queued(&pool, first));
+    assert(!c3_radio_jobs_discard_prepared(&pool, first));
+    assert(!c3_radio_jobs_program_image(&pool, first, 0x40380000u, 625, 5, image));
+    assert(c3_radio_jobs_queued(&pool, third));
+    assert(!c3_radio_jobs_rx_claim(&pool, first, 9, 2));
+    assert(c3_radio_jobs_rx_claim(&pool, first, 9, 1));
+    assert(!c3_radio_jobs_rx_claim(&pool, third, 9, 2));
+    assert(!c3_radio_jobs_rx_retired(&pool, third, 0));
+    assert(!c3_radio_jobs_rx_retired(&pool, first, 9));
+    assert(!c3_radio_jobs_prepare(&pool, specs));
+    assert(c3_radio_jobs_frame(&pool, third, 2, &action));
+    assert(action.activity == 2 && action.subevent == 2 && action.poll_rx && !action.finish);
+    assert(c3_radio_jobs_frame(&pool, first, 0, &action));
+    assert(action.activity == 1 && action.finish && action.poll_rx);
+    assert(!c3_radio_jobs_released(&pool, first, true));
+    assert(c3_radio_jobs_rx_retired(&pool, first, 0));
+    assert(!c3_radio_jobs_rx_retired(&pool, first, 0));
+    /* A descriptor becoming ready at EOF must be drainable in FINISHING,
+     * and must still prevent backing release until native cursor retirement. */
+    assert(c3_radio_jobs_rx_claim(&pool, first, 0, 1));
+    assert(!c3_radio_jobs_released(&pool, first, true));
+    assert(c3_radio_jobs_rx_retired(&pool, first, 1));
+    assert(!c3_radio_jobs_released(&pool, first, false));
+    assert(!c3_radio_jobs_frame(&pool, first, 0, &action));
+    assert(!c3_radio_jobs_prepare(&pool, specs));
+    assert(c3_radio_jobs_released(&pool, first, true));
+    assert(c3_radio_jobs_native_retired(&pool, first, true));
+    assert(!c3_radio_jobs_released(&pool, first, true));
+    assert(!c3_radio_jobs_prepare(&pool, specs));
+    assert(c3_radio_jobs_frame(&pool, third, 4, &action));
+    assert(action.finish && !action.poll_rx);
+    assert(c3_radio_jobs_released(&pool, third, true));
+    assert(c3_radio_jobs_native_retired(&pool, third, true));
+    /* Reused slots reject prior event tokens, including late EOF/RX. */
+    assert(c3_radio_jobs_prepare(&pool, specs));
+    uint32_t fresh = pool.jobs[0].token;
+    assert(fresh != first && c3_radio_jobs_queued(&pool, fresh));
+    assert(!c3_radio_jobs_frame(&pool, first, 2, &action));
+    assert(!c3_radio_jobs_frame(&pool, third, 0, &action));
+    assert(!c3_radio_jobs_frame(&pool, fresh, 3, &action));
+    assert(c3_radio_jobs_frame(&pool, fresh, 1, &action));
+    assert(action.finish && action.raw_status == 1);
+    assert(c3_radio_jobs_released(&pool, fresh, true));
+    assert(c3_radio_jobs_native_retired(&pool, fresh, true));
+    assert(!c3_radio_jobs_prepare(&pool, specs));
+    assert(c3_radio_jobs_discard_prepared(&pool, pool.jobs[1].token));
+    assert(!c3_radio_jobs_discard_prepared(&pool, pool.jobs[1].token));
+    assert(c3_radio_jobs_prepare(&pool, specs));
+    puts("radio job ownership/stale callback tests PASS");
+    return 0;
+}

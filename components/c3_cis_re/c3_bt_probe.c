@@ -1,0 +1,443 @@
+#include "c3_bt_probe.h"
+
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+#include "c3_kernel_dispatch_probe.h"
+#endif
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
+#include "freertos/task.h"
+
+#define PROBE_RING_CAPACITY 16u
+#define PROBE_SAMPLE_PERIOD_MS 100u
+#if CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+/* The combined LLCP table readback and kernel snapshot needs more than the
+ * normal sampler stack. The failed 2026-09-29 image overflowed this task on
+ * its first connected sample; measure the margin in the logger task. */
+#define PROBE_SAMPLE_TASK_STACK_BYTES 1280u
+#else
+/* A 30-second ACL retest left only 100 bytes free with the former 768-byte
+ * stack. Add 384 static bytes and retain task-side low-water reporting. */
+#define PROBE_SAMPLE_TASK_STACK_BYTES 1152u
+#endif
+/* Formatted 64-bit UART logging overflowed this task's previous 768-byte
+ * stack during the latest connected trace run. Match the proven trace task
+ * budget and track the logger's observed low-water mark. */
+#define PROBE_LOG_TASK_STACK_BYTES 2048u
+#define PROBE_TASK_PRIORITY (tskIDLE_PRIORITY + 1u)
+#define NO_CONNECTION_HANDLE UINT16_MAX
+
+static const char *TAG = "c3_bt_probe";
+
+#if CONFIG_C3_CIS_RE_LLCP_PACK_PROBE
+void c3_llcp_pack_probe_run(void);
+#endif
+
+#if CONFIG_C3_CIS_RE_ALLOCATOR_OBSERVER
+void c3_allocator_observer_start(void);
+#endif
+
+#if CONFIG_C3_CIS_RE_LLCP_FORMAT_ANCHOR
+extern const char c3_cis_re_llcp_rsp_format[5];
+#endif
+
+typedef struct {
+    int64_t esp_time_us;
+    uint64_t controller_time_us;
+    uint32_t controller_coarse_half_slots;
+    uint32_t controller_fine_hus;
+    uint32_t event_counter;
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+    uint32_t kernel_dispatch_hook_installed;
+    uint32_t kernel_dispatch_hook_calls;
+    uint32_t kernel_dispatch_rx020b_seen;
+    uint32_t kernel_dispatch_stock_override;
+    uint32_t kernel_dispatch_handler_match;
+    uint32_t kernel_dispatch_handler_mismatch;
+    uint32_t kernel_dispatch_selected;
+    uint32_t kernel_dispatch_delegated;
+    uint32_t kernel_dispatch_last_dest_source;
+#endif
+    uint16_t hci_handle;
+    uint16_t lld_link_id;
+} probe_record_t;
+
+static StaticTask_t s_sample_task_tcb;
+static StaticTask_t s_log_task_tcb;
+static StackType_t s_sample_task_stack[PROBE_SAMPLE_TASK_STACK_BYTES / sizeof(StackType_t)];
+static StackType_t s_log_task_stack[PROBE_LOG_TASK_STACK_BYTES / sizeof(StackType_t)];
+static TaskHandle_t s_sample_task;
+static TaskHandle_t s_log_task;
+
+static probe_record_t s_ring[PROBE_RING_CAPACITY];
+static uint8_t s_ring_head;
+static uint8_t s_ring_tail;
+static uint32_t s_ring_dropped;
+static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint16_t s_hci_handle = NO_CONNECTION_HANDLE;
+static portMUX_TYPE s_link_mux = portMUX_INITIALIZER_UNLOCKED;
+#if CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE
+static bool s_llcp_table_dumped;
+
+/* Linked C3 map places the controller-owned r_modules_funcs_p pointer at this
+ * address. btdm_controller_init allocates 976 bytes, stores the returned
+ * pointer there, and copies the 976-byte r_modules_funcs_ro template. The
+ * three byte offsets below come from ke_task.o call sites and modules_funcs.o
+ * relocations. This probe only reads the global and table entries. */
+#define C3_R_MODULES_FUNCS_P_GLOBAL UINT32_C(0x3fcdff88)
+#define C3_KE_HANDLER_PRE_OFFSET    UINT32_C(0x3c4)
+#define C3_KE_HANDLER_END_OFFSET    UINT32_C(0x3c8)
+#define C3_KE_HANDLER_GET_OFFSET    UINT32_C(0x3cc)
+
+/* ROM disassembly: no input arguments; returns table address in a0. The
+ * selected C3 table is 29 records of {u32 message_id, u32 handler}, stride 8.
+ * Read only the two control-message entries relevant to RX/TX confirmation. */
+static void
+llcp_handler_table_probe(void)
+{
+    register uint32_t table_address __asm__("a0");
+    uint32_t rx_handler = 0;
+    uint32_t tx_handler = 0;
+    const volatile uint32_t *table;
+    const volatile uint32_t *module_global;
+    uint32_t module_table_address;
+    uint32_t handler_pre = 0;
+    uint32_t handler_end = 0;
+    uint32_t handler_get = 0;
+
+    __asm__ volatile (
+        "call r_llc_msg_handler_tab_p_get"
+        : "=r" (table_address)
+        :
+        : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory"
+    );
+
+    table = (const volatile uint32_t *)(uintptr_t)table_address;
+    for (uint32_t i = 0; i < 29u; ++i) {
+        uint32_t message_id = table[i * 2u];
+        uint32_t handler = table[i * 2u + 1u];
+
+        if (message_id == UINT32_C(0x020b)) {
+            rx_handler = handler;
+        } else if (message_id == UINT32_C(0x020c)) {
+            tx_handler = handler;
+        }
+    }
+
+    module_global = (const volatile uint32_t *)(uintptr_t)
+        C3_R_MODULES_FUNCS_P_GLOBAL;
+    module_table_address = *module_global;
+    if (module_table_address != 0) {
+        const volatile uint32_t *module_table =
+            (const volatile uint32_t *)(uintptr_t)module_table_address;
+        handler_pre = module_table[C3_KE_HANDLER_PRE_OFFSET / sizeof(uint32_t)];
+        handler_end = module_table[C3_KE_HANDLER_END_OFFSET / sizeof(uint32_t)];
+        handler_get = module_table[C3_KE_HANDLER_GET_OFFSET / sizeof(uint32_t)];
+    }
+
+    ESP_LOGI(TAG,
+             "LLCP table read-only: table=0x%08" PRIx32
+             " RX(020b)=0x%08" PRIx32 " TX_CFM(020c)=0x%08" PRIx32,
+             table_address, rx_handler, tx_handler);
+    ESP_LOGI(TAG,
+             "module funcs read-only: global=0x%08" PRIx32
+             " table=0x%08" PRIx32 " pre=0x%08" PRIx32
+             " end=0x%08" PRIx32 " get=0x%08" PRIx32,
+             C3_R_MODULES_FUNCS_P_GLOBAL, module_table_address,
+             handler_pre, handler_end, handler_get);
+}
+#endif
+
+/*
+ * Capture the two return registers without inventing a C return type for the
+ * undocumented ROM symbol. The RISC-V machine ABI and values are documented
+ * in notes/controller_abi.md and notes/rom_symbols.md.
+ */
+static inline void
+controller_time_read(uint32_t *coarse, uint32_t *fine)
+{
+    register uint32_t a0_value __asm__("a0");
+    register uint32_t a1_value __asm__("a1");
+
+    __asm__ volatile (
+        "call r_rwip_time_get"
+        : "=r" (a0_value), "=r" (a1_value)
+        :
+        : "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory"
+    );
+
+    *coarse = a0_value;
+    *fine = a1_value;
+}
+
+void c3_bt_probe_time_read(uint32_t *coarse, uint32_t *fine)
+{
+    controller_time_read(coarse, fine);
+}
+
+/* One integer argument in a0, integer result in a0; no guessed C prototype. */
+static inline uint32_t
+connection_event_counter_read(uint32_t link_id)
+{
+    register uint32_t a0_value __asm__("a0") = link_id;
+
+    __asm__ volatile (
+        "call r_lld_con_event_counter_get"
+        : "+r" (a0_value)
+        :
+        : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory"
+    );
+
+    return a0_value;
+}
+
+static bool
+ring_push(const probe_record_t *record)
+{
+    bool stored = false;
+    uint8_t next;
+
+    portENTER_CRITICAL(&s_ring_mux);
+    next = (uint8_t)((s_ring_head + 1u) % PROBE_RING_CAPACITY);
+    if (next != s_ring_tail) {
+        s_ring[s_ring_head] = *record;
+        s_ring_head = next;
+        stored = true;
+    } else {
+        ++s_ring_dropped;
+    }
+    portEXIT_CRITICAL(&s_ring_mux);
+
+    return stored;
+}
+
+static bool
+ring_pop(probe_record_t *record, uint32_t *dropped)
+{
+    bool available = false;
+
+    portENTER_CRITICAL(&s_ring_mux);
+    if (s_ring_tail != s_ring_head) {
+        *record = s_ring[s_ring_tail];
+        s_ring_tail = (uint8_t)((s_ring_tail + 1u) % PROBE_RING_CAPACITY);
+        available = true;
+    }
+    *dropped = s_ring_dropped;
+    portEXIT_CRITICAL(&s_ring_mux);
+
+    return available;
+}
+
+static uint16_t
+connected_handle_get(void)
+{
+    uint16_t handle;
+
+    portENTER_CRITICAL(&s_link_mux);
+    handle = s_hci_handle;
+    portEXIT_CRITICAL(&s_link_mux);
+
+    return handle;
+}
+
+static void
+sample_task(void *arg)
+{
+    TickType_t wake = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(PROBE_SAMPLE_PERIOD_MS);
+
+    (void)arg;
+    ESP_LOGI(TAG, "read-only sample task started; waiting for ACL");
+
+    for (;;) {
+        uint16_t handle = connected_handle_get();
+
+        /* A NimBLE/HCI handle is an identifier, not a zero-based slot count. */
+        if (handle != NO_CONNECTION_HANDLE) {
+            probe_record_t record;
+
+#if CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE
+            if (!s_llcp_table_dumped) {
+                llcp_handler_table_probe();
+                s_llcp_table_dumped = true;
+            }
+#endif
+
+            record.hci_handle = handle;
+            /* Static peripheral setup evidence maps this handle to LLD slot. */
+            record.lld_link_id = handle;
+            controller_time_read(&record.controller_coarse_half_slots,
+                                 &record.controller_fine_hus);
+            record.controller_time_us =
+                (((uint64_t)record.controller_coarse_half_slots * 625u) +
+                 record.controller_fine_hus) / 2u;
+            record.event_counter = connection_event_counter_read(handle);
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+            c3_kernel_dispatch_probe_snapshot(
+                &record.kernel_dispatch_hook_installed,
+                &record.kernel_dispatch_hook_calls,
+                &record.kernel_dispatch_rx020b_seen,
+                &record.kernel_dispatch_stock_override,
+                &record.kernel_dispatch_handler_match,
+                &record.kernel_dispatch_handler_mismatch,
+                &record.kernel_dispatch_selected,
+                &record.kernel_dispatch_delegated,
+                &record.kernel_dispatch_last_dest_source);
+#endif
+            record.esp_time_us = esp_timer_get_time();
+            (void)ring_push(&record);
+        }
+
+        vTaskDelayUntil(&wake, period);
+    }
+}
+
+static void
+log_task(void *arg)
+{
+    probe_record_t record;
+    uint32_t dropped;
+    uint32_t logged_records = 0;
+    uint32_t minimum_free_stack_bytes = UINT32_MAX;
+    uint32_t minimum_sample_free_stack_bytes = UINT32_MAX;
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+    bool kernel_hook_reported = false;
+#endif
+
+    (void)arg;
+    ESP_LOGI(TAG, "record logger task started");
+
+    for (;;) {
+        bool available = ring_pop(&record, &dropped);
+
+        if (available) {
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+            if (!kernel_hook_reported && record.kernel_dispatch_hook_calls != 0u) {
+                ESP_LOGI(TAG,
+                         "kernel dispatch installed=%" PRIu32
+                         " getter_calls=%" PRIu32
+                         " rx020b_selected=%" PRIu32
+                         " rx020b_delegated=%" PRIu32,
+                         record.kernel_dispatch_hook_installed,
+                         record.kernel_dispatch_hook_calls,
+                         record.kernel_dispatch_selected,
+                         record.kernel_dispatch_delegated);
+                kernel_hook_reported = true;
+            }
+#endif
+            ESP_LOGI(TAG,
+                     "ACL handle=%u link_id=%u event=%u ctrl=(%u,%u) ctrl_us=%llu esp_us=%lld dropped=%u",
+                     (unsigned)record.hci_handle,
+                     (unsigned)record.lld_link_id,
+                     (unsigned)record.event_counter,
+                     (unsigned)record.controller_coarse_half_slots,
+                     (unsigned)record.controller_fine_hus,
+                     (unsigned long long)record.controller_time_us,
+                     (long long)record.esp_time_us,
+                     (unsigned)dropped);
+            uint32_t free_stack_bytes =
+                (uint32_t)uxTaskGetStackHighWaterMark(NULL);
+            if (free_stack_bytes < minimum_free_stack_bytes) {
+                minimum_free_stack_bytes = free_stack_bytes;
+            }
+            if (++logged_records % 50u == 0u) {
+                uint32_t sample_free_stack_bytes =
+                    (uint32_t)uxTaskGetStackHighWaterMark(s_sample_task);
+                if (sample_free_stack_bytes < minimum_sample_free_stack_bytes) {
+                    minimum_sample_free_stack_bytes = sample_free_stack_bytes;
+                }
+                ESP_LOGI(TAG, "logger minimum free stack=%" PRIu32 " bytes",
+                         minimum_free_stack_bytes);
+                ESP_LOGI(TAG, "sampler minimum free stack=%" PRIu32 " bytes",
+                         minimum_sample_free_stack_bytes);
+#if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
+    CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+                ESP_LOGI(TAG,
+                         "kernel dispatch totals getter=%" PRIu32
+                         " rx020b=%" PRIu32 " stock_override=%" PRIu32
+                         " handler_match=%" PRIu32
+                         " handler_mismatch=%" PRIu32
+                         " selected=%" PRIu32 " delegated=%" PRIu32
+                         " last_dest=0x%04" PRIx32 " last_src=0x%04" PRIx32,
+                         record.kernel_dispatch_hook_calls,
+                         record.kernel_dispatch_rx020b_seen,
+                         record.kernel_dispatch_stock_override,
+                         record.kernel_dispatch_handler_match,
+                         record.kernel_dispatch_handler_mismatch,
+                         record.kernel_dispatch_selected,
+                         record.kernel_dispatch_delegated,
+                         record.kernel_dispatch_last_dest_source & UINT32_C(0xffff),
+                         record.kernel_dispatch_last_dest_source >> 16);
+#endif
+            }
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+}
+
+void
+c3_bt_probe_start(void)
+{
+    if (s_sample_task != NULL || s_log_task != NULL) {
+        return;
+    }
+
+#if CONFIG_C3_CIS_RE_LLCP_FORMAT_ANCHOR
+    /* This task-side diagnostic reference retains the descriptor in the ELF. */
+    ESP_LOGI(TAG, "offline LLCP format anchor=%p", (const void *)c3_cis_re_llcp_rsp_format);
+#endif
+
+#if CONFIG_C3_CIS_RE_LLCP_PACK_PROBE
+    c3_llcp_pack_probe_run();
+#endif
+
+#if CONFIG_C3_CIS_RE_ALLOCATOR_OBSERVER
+    c3_allocator_observer_start();
+#endif
+
+    s_log_task = xTaskCreateStatic(log_task, "c3_probe_log",
+                                   sizeof(s_log_task_stack), NULL,
+                                   PROBE_TASK_PRIORITY, s_log_task_stack,
+                                   &s_log_task_tcb);
+    s_sample_task = xTaskCreateStatic(sample_task, "c3_probe_sample",
+                                      sizeof(s_sample_task_stack), NULL,
+                                      PROBE_TASK_PRIORITY, s_sample_task_stack,
+                                      &s_sample_task_tcb);
+    if (s_log_task == NULL || s_sample_task == NULL) {
+        ESP_LOGE(TAG, "static task creation failed");
+    }
+}
+
+void
+c3_bt_probe_link_up(uint16_t hci_handle)
+{
+    portENTER_CRITICAL(&s_link_mux);
+    s_hci_handle = hci_handle;
+    portEXIT_CRITICAL(&s_link_mux);
+}
+
+void
+c3_bt_probe_link_down(void)
+{
+    portENTER_CRITICAL(&s_link_mux);
+    s_hci_handle = NO_CONNECTION_HANDLE;
+    portEXIT_CRITICAL(&s_link_mux);
+}

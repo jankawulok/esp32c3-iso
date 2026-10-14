@@ -1,0 +1,758 @@
+option(C3_CIS_RE_NATIVE_PAYLOAD_ONLY "Deliver native BIS SDUs without compiling LC3" OFF)
+idf_build_get_property(c3_payload_build C3_CIS_RE_PAYLOAD_ONLY_BUILD)
+if(c3_payload_build)
+    set(C3_CIS_RE_NATIVE_PAYLOAD_ONLY ON)
+endif()
+option(C3_CIS_RE_NATIVE_CONTRACT_PROBE "Compile native header validator and task relay probe" OFF)
+option(C3_CIS_RE_NATIVE_BACKEND "Build restricted native ISO receiver backend without requiring self-tests" OFF)
+if(C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+    set(C3_CIS_RE_NATIVE_BACKEND ON)
+endif()
+set(c3_native_dependencies "")
+if(C3_CIS_RE_NATIVE_BACKEND)
+    list(APPEND c3_native_dependencies bt)
+endif()
+option(C3_CIS_RE_NRF_NATIVE_SOURCE "Exclusive synthetic nRF source with native callbacks" OFF)
+if(C3_CIS_RE_NRF_NATIVE_SOURCE)
+    if(NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST OR
+       CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST OR CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED OR
+       C3_CIS_RE_BIS_CLOCK_TRACK)
+        message(FATAL_ERROR "nRF native fixture requires triple live RX, no codec/BASE/clock tracking")
+    endif()
+endif()
+set(C3_CIS_RE_RX_FIXED_CHANNEL "-1" CACHE STRING "Exclusive synthetic source channel; -1 disables")
+if(NOT C3_CIS_RE_RX_FIXED_CHANNEL STREQUAL "-1")
+    if(NOT C3_CIS_RE_RX_FIXED_CHANNEL MATCHES "^(17|31|32|33)$" OR
+       NOT CONFIG_C3_CIS_RE_RX_NORMAL_FORMAT_PROBE OR NOT CONFIG_C3_CIS_RE_RX_WINDOW_PROBE OR
+       CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+        message(FATAL_ERROR "Fixed-channel cross-check requires idle non-live normal-format/window fixture; channel17/31/32/33")
+    endif()
+endif()
+option(C3_CIS_RE_RX_ADJACENT_PAIR "Experimental first/middle prequeued pair" OFF)
+option(C3_CIS_RE_RX_GROUP_TRIPLE "Experimental three-copy native submission" OFF)
+option(C3_CIS_RE_BIG_CONTROL_DROP_FIRST "Fault injection: suppress first map procedure in task" OFF)
+if(C3_CIS_RE_BIG_CONTROL_DROP_FIRST AND NOT C3_CIS_RE_BIG_CONTROL_FOUR_JOBS)
+    message(FATAL_ERROR "Control-loss injection requires four-job receive fixture")
+endif()
+option(C3_CIS_RE_BIG_CONTROL_FOUR_JOBS "Three audio copies plus separate control activity" OFF)
+if(C3_CIS_RE_BIG_CONTROL_FOUR_JOBS)
+    if(NOT C3_CIS_RE_BIG_CONTROL_RX_PROBE OR NOT CONFIG_BT_CTRL_BLE_MAX_ACT_EFF GREATER_EQUAL 5)
+        message(FATAL_ERROR "Four jobs require BIG control probe and five logical activities")
+    endif()
+endif()
+option(C3_CIS_RE_BIG_CONTROL_RX_PROBE "Bounded first/middle/control receive experiment" OFF)
+if(C3_CIS_RE_BIG_CONTROL_RX_PROBE)
+    if(NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST OR C3_CIS_RE_NRF_NATIVE_SOURCE)
+        message(FATAL_ERROR "BIG control probe requires real-source triple live RX")
+    endif()
+endif()
+option(C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY "Bounded BIS1/BIS2 first-copy reception plus BIG control" OFF)
+option(C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT "Decode diagnostic second BIS in task context" ON)
+if(C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY)
+    if(NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT C3_CIS_RE_BIG_CONTROL_RX_PROBE OR C3_CIS_RE_BIG_CONTROL_FOUR_JOBS OR C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+        message(FATAL_ERROR "Dual BIS proof requires triple/control slots, no fourth slot, and codec enabled")
+    endif()
+endif()
+set(C3_CIS_RE_TWO_BIS_RESERVATION_US "9000" CACHE STRING "Two-BIS group reservation in microseconds")
+if(NOT C3_CIS_RE_TWO_BIS_RESERVATION_US MATCHES "^[0-9]+$" OR C3_CIS_RE_TWO_BIS_RESERVATION_US LESS 1000 OR C3_CIS_RE_TWO_BIS_RESERVATION_US GREATER 9500)
+    message(FATAL_ERROR "Two-BIS reservation must be1000..9500us; runtime validates actual window fit")
+endif()
+option(C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC "Allow known-failing tight long-PDU source for bounded trace only" OFF)
+option(C3_CIS_RE_RX_LONG_PDU_PROBE "Traced200-byte PDU triple occupancy930/deadline900" OFF)
+if(C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC AND NOT C3_CIS_RE_RX_LONG_PDU_PROBE)
+    message(FATAL_ERROR "Tight spacing diagnostic requires traced long-PDU mode")
+endif()
+option(C3_CIS_RE_RX_TAIL_MARGIN_PROBE "Isolated triple occupancy800/deadline770 experiment" OFF)
+set(rx_triple_window "780")
+set(rx_triple_deadline "750")
+if(C3_CIS_RE_RX_TAIL_MARGIN_PROBE)
+    if(NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT C3_CIS_RE_RX_COMPLETION_TRACE)
+        message(FATAL_ERROR "Tail margin experiment requires traced three-copy mode")
+    endif()
+    set(rx_triple_window "800")
+    set(rx_triple_deadline "770")
+endif()
+if(C3_CIS_RE_RX_LONG_PDU_PROBE)
+    if(C3_CIS_RE_RX_TAIL_MARGIN_PROBE OR NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT C3_CIS_RE_RX_COMPLETION_TRACE)
+        message(FATAL_ERROR "Long PDU mode requires traced triple mode without tail-margin mode")
+    endif()
+    set(rx_triple_window "930")
+    set(rx_triple_deadline "900")
+endif()
+if(C3_CIS_RE_RX_GROUP_TRIPLE)
+    if(NOT C3_CIS_RE_RX_ADJACENT_PAIR OR NOT C3_CIS_RE_RX_GROUP_PAIR OR
+       NOT CONFIG_BT_CTRL_BLE_MAX_ACT_EFF GREATER_EQUAL 4 OR
+       NOT C3_CIS_RE_RX_PAIR_WINDOW_US STREQUAL rx_triple_window OR
+       NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL rx_triple_deadline)
+        message(FATAL_ERROR "Three-copy timing must match780/750, tail800/770 or long-PDU930/900")
+    endif()
+endif()
+set(c3_codec_dependencies "")
+if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    list(APPEND c3_codec_dependencies esp_audio_codec)
+endif()
+idf_component_register(
+    SRCS "c3_sync_probe.c" "c3_dtm_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
+    INCLUDE_DIRS "include"
+    PRIV_REQUIRES bt
+    REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
+)
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC=$<BOOL:${C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC}>)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_LONG_PDU_PROBE=$<BOOL:${C3_CIS_RE_RX_LONG_PDU_PROBE}>)
+
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NRF_NATIVE_SOURCE=$<BOOL:${C3_CIS_RE_NRF_NATIVE_SOURCE}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_FIXED_CHANNEL=${C3_CIS_RE_RX_FIXED_CHANNEL})
+
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_FOUR_JOBS=$<BOOL:${C3_CIS_RE_BIG_CONTROL_FOUR_JOBS}>)
+
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_RX_PROBE=$<BOOL:${C3_CIS_RE_BIG_CONTROL_RX_PROBE}>)
+
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY=$<BOOL:${C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT=$<BOOL:${C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT}>)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_TWO_BIS_RESERVATION_US=${C3_CIS_RE_TWO_BIS_RESERVATION_US})
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_GROUP_TRIPLE=$<BOOL:${C3_CIS_RE_RX_GROUP_TRIPLE}>)
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_llcp_pack_source.c" "c3_llcp_record.c" "c3_llcp_tx_route.c" "c3_cis_procedure.c")
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_DROP_FIRST=$<BOOL:${C3_CIS_RE_BIG_CONTROL_DROP_FIRST}>)
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_crypto.c" "c3_big_control_watch.c" "c3_bis_pdu.c" "c3_biginfo.c" "c3_big_control.c" "c3_bis_channel.c" "c3_bis_plan.c" "c3_radio_jobs.c" "c3_radio_group.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_program_re.c" "c3_rx_record_re.c" "c3_rx_deadline.c" "c3_bis_clock.c" "c3_bis_sequence.c" "c3_bis_sdu_queue.c" "c3_bis_sdu_task.c" "c3_bis_sdu_view.c" "c3_bis_receiver.c" "c3_bis_receiver_service.c" "c3_bis_receiver_owner.c" "c3_bis_owner_task.c" "c3_bis_reacquire.c" "c3_bis_timing.c")
+option(C3_CIS_RE_RX_BIS_PROBE "Synthetic unframed BIS header receive diagnostic" OFF)
+if(C3_CIS_RE_RX_BIS_PROBE)
+    if(NOT C3_CIS_RE_RX_STREAM_PROBE)
+        message(FATAL_ERROR "BIS diagnostic requires fixed RX stream probe")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_BIS_PROBE=1)
+endif()
+
+if(CONFIG_C3_CIS_RE_LLCP_PACK_PROBE)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_llcp_pack_probe.c")
+endif()
+
+if(CONFIG_C3_CIS_RE_ALLOCATOR_OBSERVER)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_allocator_observer.c")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ble_con_funcs_reset")
+endif()
+
+if(CONFIG_C3_CIS_RE_LLCP_FORMAT_ANCHOR)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_llcp_patch_anchor.c")
+endif()
+
+if(CONFIG_C3_CIS_RE_LLCP_WRAP)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_lld_llcp_rx_ind_handler_hack")
+endif()
+
+if(CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE OR
+   CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=ble_con_funcs_reset")
+endif()
+
+if(CONFIG_C3_CIS_RE_ACL_TRACE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_lld_con_evt_start_cbk_eco"
+        "-Wl,--wrap=r_lld_con_frm_cbk"
+        "-Wl,--wrap=r_lld_con_tx_prog"
+        "-Wl,--wrap=r_lld_con_rx"
+        "-Wl,--wrap=r_rwip_timer_hus_set"
+        "-Wl,--wrap=r_sch_arb_insert")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_sch_prog_rx_isr"
+        "-Wl,--wrap=r_sch_prog_tx_isr"
+        "-Wl,--wrap=r_sch_prog_skip_isr"
+        "-Wl,--wrap=r_sch_prog_end_isr_hack")
+    if(CONFIG_C3_CIS_RE_TX_STATE_TRACE)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_lld_con_tx_eco")
+    endif()
+    if(CONFIG_C3_CIS_RE_ARB_REMOVE_TRACE)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_sch_arb_remove")
+    endif()
+    if(CONFIG_C3_CIS_RE_PROGRAM_TRACE)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_sch_prog_push")
+    endif()
+endif()
+
+if(CONFIG_C3_CIS_RE_DTM_DESCRIPTOR_PROBE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_rxdesc_check_hack")
+endif()
+
+if(CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_sync_trunc_ind" "-Wl,--wrap=r_lld_calc_aux_rx" "-Wl,--wrap=r_lld_sync_process_pkt_rx_pkt_check")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_sch_prog_push"
+        "-Wl,--wrap=r_lld_rxdesc_check_hack")
+endif()
+
+if(CONFIG_C3_CIS_RE_RX_PARAM_PROBE)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_param_probe.c")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_sch_arb_insert"
+        "-Wl,--wrap=r_sch_prog_end_isr_hack")
+endif()
+
+if(CONFIG_C3_CIS_RE_RX_NORMAL_FORMAT_PROBE)
+    option(C3_CIS_RE_RX_ACTIVITY_ID_ONLY
+        "Idle RX experiment: clear inherited bit11 of activity identity" OFF)
+    set(C3_CIS_RE_RX_ACTIVITY_ID_VALUE "0" CACHE STRING
+        "Guarded idle RX identity experiment:0,1,2")
+    if(NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE MATCHES "^[012]$")
+        message(FATAL_ERROR "RX identity experiment accepts0,1,2 only")
+    endif()
+    if(NOT C3_CIS_RE_RX_ACTIVITY_ID_ONLY AND
+       NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL "0")
+        message(FATAL_ERROR "Nonzero RX identity requires guarded identity probe")
+    endif()
+    option(C3_CIS_RE_RX_BACKING_SLOT1 "Exclusive idle RX backing1/2 selected by identity" OFF)
+    option(C3_CIS_RE_RX_JOB_CALLBACK "Exclusive single-job callback qualification" OFF)
+    if(C3_CIS_RE_RX_JOB_CALLBACK)
+        if(NOT C3_CIS_RE_RX_BACKING_SLOT1 OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+            message(FATAL_ERROR "Job callback probe requires live BIS backing experiment")
+        endif()
+        target_sources(${COMPONENT_LIB} PRIVATE "c3_radio_callback_probe.c")
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_sch_arb_remove" "-Wl,--wrap=r_lld_rxdesc_free")
+    endif()
+    if(C3_CIS_RE_RX_BACKING_SLOT1 AND
+       (NOT C3_CIS_RE_RX_ACTIVITY_ID_ONLY OR
+        C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL "0"))
+        message(FATAL_ERROR "Backing experiment requires identity1 or2 probe")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        C3_CIS_RE_RX_BACKING_SLOT1=$<BOOL:${C3_CIS_RE_RX_BACKING_SLOT1}>
+        C3_CIS_RE_RX_JOB_CALLBACK=$<BOOL:${C3_CIS_RE_RX_JOB_CALLBACK}>
+        C3_CIS_RE_RX_ACTIVITY_ID_VALUE=${C3_CIS_RE_RX_ACTIVITY_ID_VALUE}
+        C3_CIS_RE_RX_ACTIVITY_ID_ONLY=$<BOOL:${C3_CIS_RE_RX_ACTIVITY_ID_ONLY}>)
+    set(C3_CIS_RE_RX_FORMAT_CONTROL "42" CACHE STRING
+        "Raw RX fixture control: stock periodic 42 or stock DTM RX 29")
+    if(NOT C3_CIS_RE_RX_FORMAT_CONTROL STREQUAL "42" AND
+       NOT C3_CIS_RE_RX_FORMAT_CONTROL STREQUAL "29")
+        message(FATAL_ERROR "RX fixture control must be recovered value 42 or 29")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        C3_CIS_RE_RX_FORMAT_CONTROL=${C3_CIS_RE_RX_FORMAT_CONTROL})
+    option(C3_CIS_RE_RX_REQUEST_EVENT_END
+        "Idle RX hypothesis: request bounded hardware ends after copied payloads" OFF)
+    if(C3_CIS_RE_RX_REQUEST_EVENT_END)
+        if(NOT CONFIG_C3_CIS_RE_RX_WINDOW_PROBE OR
+           NOT C3_CIS_RE_RX_FORMAT_CONTROL STREQUAL "29")
+            message(FATAL_ERROR "Hardware end probe requires idle window and control29")
+        endif()
+        set(C3_CIS_RE_RX_END_QUOTA "1" CACHE STRING "RX end quota;0 means sustained reception")
+        if(NOT C3_CIS_RE_RX_END_QUOTA MATCHES "^[0-9]+$" OR
+           C3_CIS_RE_RX_END_QUOTA GREATER 1000000)
+            message(FATAL_ERROR "Hardware end quota must be0..1000000")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            C3_CIS_RE_RX_REQUEST_EVENT_END=1
+            C3_CIS_RE_RX_END_QUOTA=${C3_CIS_RE_RX_END_QUOTA})
+    endif()
+    option(C3_CIS_RE_RX_DEADLINE_PROBE
+        "Idle RX experiment: GPTimer hardware-end deadline from callback" OFF)
+    set(C3_CIS_RE_RX_DEADLINE_US "8000" CACHE STRING "Diagnostic stop-request delay, microseconds")
+    if(C3_CIS_RE_RX_DEADLINE_PROBE)
+        option(C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR
+            "Diagnostic: receive deadline measured from scheduled BIS anchor" OFF)
+        if(C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR)
+            if(NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+                message(FATAL_ERROR "Anchor deadline requires qualified live BIS fine-time patch")
+            endif()
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR=1)
+        endif()
+        option(C3_CIS_RE_RX_SHORT_DEADLINE_PROBE
+            "Isolated single-copy 400/500/750us stop-request experiment" OFF)
+        set(rx_deadline_min 1000)
+        if(C3_CIS_RE_RX_SHORT_DEADLINE_PROBE)
+            if((C3_CIS_RE_RX_GROUP_PAIR AND NOT C3_CIS_RE_RX_ADJACENT_PAIR) OR NOT C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR)
+                message(FATAL_ERROR "Short deadline requires single-copy RX and anchor timing")
+            endif()
+            set(rx_deadline_min 400)
+        endif()
+        if(NOT C3_CIS_RE_RX_DEADLINE_US MATCHES "^[0-9]+$" OR
+           C3_CIS_RE_RX_DEADLINE_US LESS rx_deadline_min OR C3_CIS_RE_RX_DEADLINE_US GREATER 8000 OR
+           (C3_CIS_RE_RX_DEADLINE_US LESS 1000 AND
+            NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL "750" AND
+            NOT (C3_CIS_RE_RX_TAIL_MARGIN_PROBE AND C3_CIS_RE_RX_DEADLINE_US STREQUAL "770") AND
+            NOT (C3_CIS_RE_RX_LONG_PDU_PROBE AND C3_CIS_RE_RX_DEADLINE_US STREQUAL "900") AND
+            NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL "500" AND
+            NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL "400"))
+            message(FATAL_ERROR "Deadline requires1000..8000us, or isolated400/500/750us experiment")
+        endif()
+        if(NOT C3_CIS_RE_RX_REQUEST_EVENT_END OR
+           NOT CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM OR
+           NOT CONFIG_GPTIMER_ISR_CACHE_SAFE)
+            message(FATAL_ERROR "Deadline requires end request and cache-safe GPTimer controls")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            C3_CIS_RE_RX_DEADLINE_PROBE=1
+            C3_CIS_RE_RX_DEADLINE_US=${C3_CIS_RE_RX_DEADLINE_US})
+    endif()
+    option(C3_CIS_RE_RX_END_ON_PACKET
+        "Idle RX experiment: copied-packet end plus deadline fallback" OFF)
+    if(C3_CIS_RE_RX_END_ON_PACKET)
+        if(NOT C3_CIS_RE_RX_REQUEST_EVENT_END OR
+           NOT C3_CIS_RE_RX_DEADLINE_PROBE)
+            message(FATAL_ERROR "Combined end requires request and deadline probes")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            C3_CIS_RE_RX_END_ON_PACKET=1)
+    endif()
+    option(C3_CIS_RE_RX_END_AFTER_CAPTURE
+        "Idle RX experiment: continue guarded packet end after four-copy quota" OFF)
+    if(C3_CIS_RE_RX_END_AFTER_CAPTURE)
+        if(NOT C3_CIS_RE_RX_END_ON_PACKET OR NOT CONFIG_C3_CIS_RE_RX_WINDOW_PROBE)
+            message(FATAL_ERROR "Post-capture end requires packet end and window probes")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_END_AFTER_CAPTURE=1)
+    endif()
+    option(C3_CIS_RE_RX_STREAM_PROBE "Idle RX: fixed four-slot SPSC payload delivery" OFF)
+    if(C3_CIS_RE_RX_STREAM_PROBE)
+        if(NOT C3_CIS_RE_RX_END_AFTER_CAPTURE)
+            message(FATAL_ERROR "Stream probe requires guarded post-capture packet completion")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_STREAM_PROBE=1)
+    endif()
+    option(C3_CIS_RE_RX_RESERVATION_PROBE "Idle RX: configurable bounded reservation" OFF)
+    set(C3_CIS_RE_RX_RESERVATION_HUS "18000" CACHE STRING "RX reservation in half microseconds")
+    if(C3_CIS_RE_RX_RESERVATION_PROBE)
+        if(NOT C3_CIS_RE_RX_STREAM_PROBE)
+            message(FATAL_ERROR "Reservation experiment requires bounded stream probe")
+        endif()
+        if(NOT C3_CIS_RE_RX_RESERVATION_HUS MATCHES "^[0-9]+$" OR
+           C3_CIS_RE_RX_RESERVATION_HUS LESS 625 OR C3_CIS_RE_RX_RESERVATION_HUS GREATER 18000)
+            message(FATAL_ERROR "RX reservation must be 625..18000 half microseconds")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_RESERVATION_PROBE=1
+            C3_CIS_RE_RX_RESERVATION_HUS=${C3_CIS_RE_RX_RESERVATION_HUS})
+    endif()
+    option(C3_CIS_RE_RX_CHANNEL_PROBE "Idle RX: one off-channel event per eight events" OFF)
+    if(C3_CIS_RE_RX_CHANNEL_PROBE)
+        if(NOT C3_CIS_RE_RX_RESERVATION_PROBE)
+            message(FATAL_ERROR "Channel experiment requires reserved bounded stream")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_CHANNEL_PROBE=1)
+    endif()
+    option(C3_CIS_RE_RX_CLEAR_DTM_CONTROL
+        "Idle RX hypothesis: clear stock DTM register bit27" OFF)
+    if(C3_CIS_RE_RX_CLEAR_DTM_CONTROL)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            C3_CIS_RE_RX_CLEAR_DTM_CONTROL=1)
+    endif()
+
+endif()
+
+if(CONFIG_C3_CIS_RE_RX_BOUND_END_PROBE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_sch_prog_push")
+endif()
+
+if(CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE AND CONFIG_C3_CIS_RE_DTM_DESCRIPTOR_PROBE
+   AND NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+    message(FATAL_ERROR "Combined periodic/DTM wrappers require explicit BIS live handoff")
+endif()
+if(CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+    set(C3_CIS_RE_RX_RUN_SECONDS "0" CACHE STRING "Live RX task duration;0 has no time limit")
+    if(NOT C3_CIS_RE_RX_RUN_SECONDS MATCHES "^[0-9]+$" OR
+       C3_CIS_RE_RX_RUN_SECONDS GREATER 3600)
+        message(FATAL_ERROR "Live RX duration must be0..3600seconds")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        C3_CIS_RE_RX_RUN_SECONDS=${C3_CIS_RE_RX_RUN_SECONDS})
+    if(NOT C3_CIS_RE_RX_STREAM_PROBE OR NOT C3_CIS_RE_RX_DEADLINE_PROBE OR
+       NOT C3_CIS_RE_RX_REQUEST_EVENT_END OR NOT C3_CIS_RE_RX_RESERVATION_PROBE OR
+       NOT C3_CIS_RE_RX_CLEAR_DTM_CONTROL OR C3_CIS_RE_RX_CHANNEL_PROBE OR
+       NOT C3_CIS_RE_RX_FORMAT_CONTROL STREQUAL "29")
+        message(FATAL_ERROR "Live BIS requires the proven guarded RX stream/end fixture")
+    endif()
+endif()
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_handoff.c")
+if(CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+    target_include_directories(${COMPONENT_LIB} PRIVATE
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/src")
+endif()
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_base.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_profile.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_rx_loop.c" "c3_bis_rx_session.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_rx_candidate.c" "c3_bis_sync_request.c" "c3_bis_periodic_reports.c" "c3_bis_gap_sync.c" "c3_bis_acquisition_drain.c" "c3_bis_acquisition_task.c" "c3_bis_acquisition.c" "c3_bis_acquisition_handoff.c")
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_rx_policy.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_audio_ingress.c")
+if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_lc3_decoder.c" "c3_lc3_stereo.c" "c3_lc3_session.c" "c3_lc3_stereo_probe.c")
+endif()
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_repetition.c")
+
+# Native sync producer activity+26 encoding; antenna units remain unqualified.
+set(C3_CIS_RE_RX_WINDOW_INPUT "8000" CACHE STRING "Diagnostic native short-window input; no asserted RF units")
+if(NOT C3_CIS_RE_RX_WINDOW_INPUT MATCHES "^[0-9]+$" OR
+   C3_CIS_RE_RX_WINDOW_INPUT LESS 100 OR C3_CIS_RE_RX_WINDOW_INPUT GREATER 16000)
+    message(FATAL_ERROR "RX window input must be100..16000 (native short encoding only)")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RX_WINDOW_INPUT=${C3_CIS_RE_RX_WINDOW_INPUT})
+
+option(C3_CIS_RE_BIS_FIRST_THIRD "Bounded missed-first retry on third opportunity" OFF)
+if(C3_CIS_RE_BIS_FIRST_THIRD)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_BIS_FIRST_THIRD=1)
+endif()
+set(C3_CIS_RE_BIS_SUBEVENT "1" CACHE STRING "Diagnostic BIS subevent:1..3,0 rotates per event")
+if(C3_CIS_RE_RX_JOB_CALLBACK AND NOT C3_CIS_RE_BIS_SUBEVENT MATCHES "^[13]$")
+    message(FATAL_ERROR "Job callback qualification supports first or third subevent only")
+endif()
+if(NOT C3_CIS_RE_BIS_SUBEVENT MATCHES "^[0-3]$")
+    message(FATAL_ERROR "BIS diagnostic subevent must be0..3")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_BIS_SUBEVENT=${C3_CIS_RE_BIS_SUBEVENT})
+
+option(C3_CIS_RE_FIRST_BROADCAST "Select first periodic broadcast announcement instead of fixed ID" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_FIRST_BROADCAST=$<BOOL:${C3_CIS_RE_FIRST_BROADCAST}>)
+set(C3_CIS_RE_BROADCAST_ID "-1" CACHE STRING "Requested decimal24bit Broadcast_ID; -1 retains diagnostic first-candidate mode")
+if(NOT C3_CIS_RE_BROADCAST_ID MATCHES "^(-1|[0-9]+)$")
+    message(FATAL_ERROR "Broadcast_ID must be decimal0..16777215 or -1")
+endif()
+if(C3_CIS_RE_BROADCAST_ID GREATER 16777215)
+    message(FATAL_ERROR "Broadcast_ID exceeds24bits")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BROADCAST_ID=${C3_CIS_RE_BROADCAST_ID})
+target_sources(${COMPONENT_LIB} PRIVATE "c3_broadcast_select.c")
+set(C3_CIS_RE_BROADCAST_ADDRESS "" CACHE STRING "Optional conventional broadcast advertiser address")
+set(C3_CIS_RE_BROADCAST_ADDRESS_TYPE "0" CACHE STRING "Broadcast address type public0/random1")
+set(C3_CIS_RE_BROADCAST_SID "0" CACHE STRING "Broadcast advertiser SID0..15")
+if(NOT C3_CIS_RE_BROADCAST_ADDRESS_TYPE MATCHES "^[01]$" OR
+   NOT C3_CIS_RE_BROADCAST_SID MATCHES "^([0-9]|1[0-5])$")
+    message(FATAL_ERROR "Invalid broadcast address type or SID")
+endif()
+if(NOT C3_CIS_RE_BROADCAST_ADDRESS STREQUAL "")
+    if(C3_CIS_RE_BROADCAST_ID LESS 0)
+        message(FATAL_ERROR "Address filter requires a requested Broadcast_ID")
+    endif()
+    string(REPLACE ":" ";" address_parts "${C3_CIS_RE_BROADCAST_ADDRESS}")
+    list(LENGTH address_parts address_count)
+    if(NOT address_count EQUAL 6)
+        message(FATAL_ERROR "Broadcast address must have six hexadecimal octets")
+    endif()
+    foreach(part IN LISTS address_parts)
+        if(NOT part MATCHES "^[0-9a-fA-F][0-9a-fA-F]$")
+            message(FATAL_ERROR "Invalid broadcast address octet")
+        endif()
+    endforeach()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_BROADCAST_ADDRESS="${C3_CIS_RE_BROADCAST_ADDRESS}"
+    C3_CIS_RE_BROADCAST_ADDRESS_TYPE=${C3_CIS_RE_BROADCAST_ADDRESS_TYPE}
+    C3_CIS_RE_BROADCAST_SID=${C3_CIS_RE_BROADCAST_SID})
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_adv_reassembly.c")
+option(C3_CIS_RE_PERIODIC_CHAIN_RESERVE "Diagnostic: reserve5ms for owned idle periodic sync" OFF)
+option(C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE "Diagnostic: clear one activity channel mode bit for one idle periodic event" OFF)
+set(C3_CIS_RE_PERIODIC_CHANNEL_CLEAR_BIT "15" CACHE STRING "One-event channel bit experiment: 14 or 15")
+option(C3_CIS_RE_PERIODIC_EXPLICIT_CHANNEL_PROBE "One event: use software CSA2 channel with native4000 mode" OFF)
+if(C3_CIS_RE_PERIODIC_EXPLICIT_CHANNEL_PROBE)
+    if(NOT C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE OR NOT C3_CIS_RE_PERIODIC_EVENT_TRACE)
+        message(FATAL_ERROR "Explicit channel requires guarded mutation and event trace")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_EXPLICIT_CHANNEL_PROBE=1)
+endif()
+option(C3_CIS_RE_PERIODIC_EVENT_TRACE "Diagnostic: capture packets/EOF around periodic program4..6" OFF)
+if(C3_CIS_RE_PERIODIC_EVENT_TRACE)
+    if(NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
+        message(FATAL_ERROR "Event capture requires periodic sync trace")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_EVENT_TRACE=1)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_rwble_isr_hack" "-Wl,--wrap=r_rwbtdm_isr_wrapper_hack")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_sync_frm_eof_isr")
+endif()
+if(C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE)
+    if(NOT C3_CIS_RE_PERIODIC_CHANNEL_CLEAR_BIT MATCHES "^(14|15)$")
+        message(FATAL_ERROR "Channel experiment accepts only recovered mode field bits14/15")
+    endif()
+    if(NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+        message(FATAL_ERROR "Channel bit experiment requires traced idle BIS fixture")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE=1 C3_CIS_RE_PERIODIC_CHANNEL_CLEAR_BIT=${C3_CIS_RE_PERIODIC_CHANNEL_CLEAR_BIT})
+endif()
+if(C3_CIS_RE_PERIODIC_CHAIN_RESERVE)
+    if(NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST OR NOT C3_CIS_RE_RX_RESERVATION_PROBE)
+        message(FATAL_ERROR "Periodic chain reservation requires traced existing arbiter wrapper")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_CHAIN_RESERVE=1)
+endif()
+
+option(C3_CIS_RE_PERIODIC_END_PROBE "Diagnostic: one guarded periodic hardware completion request" OFF)
+if(C3_CIS_RE_PERIODIC_END_PROBE)
+    if(NOT C3_CIS_RE_PERIODIC_EVENT_TRACE OR C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE)
+        message(FATAL_ERROR "Periodic end probe requires event trace and channel mutation OFF")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_END_PROBE=1)
+endif()
+
+option(C3_CIS_RE_RX_REPLACE_START "Reconstructed single RX event start" OFF)
+if(C3_CIS_RE_RX_REPLACE_START)
+    if(NOT C3_CIS_RE_RX_JOB_CALLBACK OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
+        message(FATAL_ERROR "Replacement start requires BIS live job callback")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_REPLACE_START=1)
+endif()
+
+option(C3_CIS_RE_RX_LEGACY_DIAGNOSTIC_CADENCE "Fault isolation: first8-only diagnostics" OFF)
+option(C3_CIS_RE_RX_OWNED_STOP "Quiesce owned event before native HCI cleanup" OFF)
+option(C3_CIS_RE_RX_STATIC_OWNER "Preallocated receive constructor object" OFF)
+option(C3_CIS_RE_RX_REPLACE_CONSTRUCTOR "Reconstructed RX-only constructor" OFF)
+option(C3_CIS_RE_RX_REPLACE_CLEANUP "Component-owned inactive RX cleanup" OFF)
+option(C3_CIS_RE_RX_GROUP_PAIR "Bounded first/third pair under one reservation" OFF)
+set(C3_CIS_RE_RX_PAIR_WINDOW_US "1000" CACHE STRING "Paired occupancy: qualified1000/1200 or adjacent600/700/750/780/800us")
+if(NOT C3_CIS_RE_RX_PAIR_WINDOW_US MATCHES "^(600|700|750|780|800|930|1000|1200)$")
+    message(FATAL_ERROR "Paired occupancy accepts1000/1200 or isolated adjacent600/700/750/780/800us")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RX_PAIR_WINDOW_US=${C3_CIS_RE_RX_PAIR_WINDOW_US})
+set(C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY "0" CACHE STRING "Diagnostic: miss first every0/8 BIG events")
+if(NOT C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY MATCHES "^(0|8)$" OR
+   (NOT C3_CIS_RE_RX_GROUP_PAIR AND NOT C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY STREQUAL "0"))
+    message(FATAL_ERROR "Forced first miss accepts0/8 and requires group pair")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY=${C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY})
+if(C3_CIS_RE_RX_GROUP_PAIR)
+    if(NOT C3_CIS_RE_RX_ADJACENT_PAIR AND NOT C3_CIS_RE_RX_PAIR_WINDOW_US STREQUAL C3_CIS_RE_RX_DEADLINE_US)
+        message(FATAL_ERROR "Paired programmer occupancy and anchor deadline must match")
+    endif()
+    if(NOT C3_CIS_RE_RX_REPLACE_CLEANUP OR NOT C3_CIS_RE_RX_REPLACE_START OR
+       NOT C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR OR C3_CIS_RE_BIS_FIRST_THIRD OR
+       NOT C3_CIS_RE_BIS_SUBEVENT STREQUAL "1" OR
+       NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL "1")
+        message(FATAL_ERROR "Group pair requires replacement lifecycle, first/activity1 and anchor deadline; reactive retry OFF")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_GROUP_PAIR=1)
+endif()
+if(C3_CIS_RE_RX_REPLACE_CLEANUP)
+    if(NOT C3_CIS_RE_RX_REPLACE_CONSTRUCTOR)
+        message(FATAL_ERROR "Replacement cleanup requires replacement constructor")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_REPLACE_CLEANUP=1)
+endif()
+if(C3_CIS_RE_RX_REPLACE_CONSTRUCTOR)
+    if(NOT C3_CIS_RE_RX_STATIC_OWNER)
+        message(FATAL_ERROR "Replacement constructor requires static owner")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_REPLACE_CONSTRUCTOR=1)
+endif()
+if(C3_CIS_RE_RX_STATIC_OWNER)
+    if(NOT C3_CIS_RE_RX_OWNED_STOP)
+        message(FATAL_ERROR "Static owner requires qualified owned stop")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_owner.c")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_STATIC_OWNER=1)
+endif()
+if(C3_CIS_RE_RX_OWNED_STOP)
+    if(NOT C3_CIS_RE_RX_REPLACE_START OR NOT C3_CIS_RE_RX_JOB_CALLBACK)
+        message(FATAL_ERROR "Owned stop requires replacement start and job callback")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_OWNED_STOP=1)
+endif()
+if(C3_CIS_RE_RX_LEGACY_DIAGNOSTIC_CADENCE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_LEGACY_DIAGNOSTIC_CADENCE=1)
+endif()
+
+option(C3_CIS_RE_BIS_CLOCK_TRACK "Experimental task-side BIS clock tracking" OFF)
+if(C3_CIS_RE_BIS_CLOCK_TRACK)
+ target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIS_CLOCK_TRACK=1)
+endif()
+
+# Smaller acquisition margins are bounded single-copy experiments only.
+set(C3_CIS_RE_RX_EARLY_US "400" CACHE STRING "Experimental BIS acquisition margin in microseconds")
+if(NOT C3_CIS_RE_RX_EARLY_US MATCHES "^[0-9]+$" OR
+   C3_CIS_RE_RX_EARLY_US LESS 0 OR C3_CIS_RE_RX_EARLY_US GREATER 400)
+    message(FATAL_ERROR "RX acquisition margin must be 0..400 us")
+endif()
+if(NOT C3_CIS_RE_RX_EARLY_US STREQUAL "400" AND C3_CIS_RE_RX_GROUP_PAIR AND NOT C3_CIS_RE_RX_ADJACENT_PAIR)
+    message(FATAL_ERROR "Reduced acquisition margin is single-copy only")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RX_EARLY_US=${C3_CIS_RE_RX_EARLY_US})
+
+option(C3_CIS_RE_RX_COMPLETION_TRACE "Bounded ISR completion records drained in task" OFF)
+if(C3_CIS_RE_RX_COMPLETION_TRACE)
+    if(NOT C3_CIS_RE_RX_JOB_CALLBACK OR NOT C3_CIS_RE_RX_DEADLINE_PROBE OR
+       (C3_CIS_RE_RX_GROUP_PAIR AND NOT C3_CIS_RE_RX_GROUP_TRIPLE))
+        message(FATAL_ERROR "Completion trace requires single-copy or three-copy job/deadline probe")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_completion_trace.c")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_COMPLETION_TRACE=1)
+endif()
+
+option(C3_CIS_RE_RX_PENDING_END_PROBE "Adjacent750us deadline causal experiment" OFF)
+if(C3_CIS_RE_RX_PENDING_END_PROBE)
+    if(NOT C3_CIS_RE_RX_ADJACENT_PAIR OR NOT C3_CIS_RE_RX_SUBMIT_TRACE OR
+       NOT C3_CIS_RE_RX_SKIP_TRACE OR NOT C3_CIS_RE_RX_SKIP_RETIRE OR
+       NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL rx_triple_deadline OR
+       NOT C3_CIS_RE_RX_PAIR_WINDOW_US STREQUAL rx_triple_window)
+        message(FATAL_ERROR "Pending-end experiment timing must match default or explicit tail probe")
+    endif()
+endif()
+if(C3_CIS_RE_RX_ADJACENT_PAIR)
+    if(NOT C3_CIS_RE_RX_GROUP_PAIR OR NOT C3_CIS_RE_RX_SHORT_DEADLINE_PROBE OR
+       NOT C3_CIS_RE_RX_EARLY_US STREQUAL "0" OR
+       (NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL "400" AND NOT C3_CIS_RE_RX_PENDING_END_PROBE) OR
+       NOT C3_CIS_RE_RX_PAIR_WINDOW_US MATCHES "^(600|700|750|780|800|930)$" OR NOT C3_CIS_RE_RX_WINDOW_INPUT STREQUAL "500")
+        message(FATAL_ERROR "Adjacent pair requires group, deadline400 or explicit pending-end probe, margin0, occupancy600/700/750/780/800 and input500")
+    endif()
+elseif(C3_CIS_RE_RX_PAIR_WINDOW_US MATCHES "^(600|700|750|780|800|930)$")
+    message(FATAL_ERROR "600/700/750/780/800us occupancy is adjacent-pair experiment only")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_ADJACENT_PAIR=$<BOOL:${C3_CIS_RE_RX_ADJACENT_PAIR}>)
+
+option(C3_CIS_RE_RX_SKIP_TRACE "Read-only native skip queue observation" OFF)
+if(C3_CIS_RE_RX_SKIP_TRACE)
+    if(NOT C3_CIS_RE_RX_ADJACENT_PAIR OR NOT C3_CIS_RE_RX_JOB_CALLBACK OR CONFIG_C3_CIS_RE_ACL_TRACE)
+        message(FATAL_ERROR "Skip trace requires adjacent/job probe and ACL trace OFF")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SKIP_TRACE=1)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_skip_isr")
+endif()
+
+option(C3_CIS_RE_RX_SUBMIT_TRACE "Bounded read-only middle submission trace" OFF)
+if(C3_CIS_RE_RX_SUBMIT_TRACE)
+    if(NOT C3_CIS_RE_RX_SKIP_TRACE)
+        message(FATAL_ERROR "Submission trace requires adjacent skip observation")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SUBMIT_TRACE=1)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_et_state_reset")
+endif()
+
+option(C3_CIS_RE_RX_SKIP_RETIRE "Qualify observed two-job skipped-tail retirement" OFF)
+if(C3_CIS_RE_RX_SKIP_RETIRE)
+    if(NOT C3_CIS_RE_RX_SKIP_TRACE)
+        message(FATAL_ERROR "Skip retirement requires qualified skip trace")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SKIP_RETIRE=1)
+endif()
+
+
+option(C3_CIS_RE_SDU_LIFECYCLE_PROBE "Task-only SDU stop/restart check" OFF)
+if(C3_CIS_RE_SDU_LIFECYCLE_PROBE)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_sdu_lifecycle_probe.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_SDU_LIFECYCLE_PROBE=$<BOOL:${C3_CIS_RE_SDU_LIFECYCLE_PROBE}>)
+
+set(C3_CIS_RE_RX_PHASE_TRIM_US "0" CACHE STRING "Bounded clock baseline timing experiment")
+if(NOT C3_CIS_RE_RX_PHASE_TRIM_US MATCHES "^(0|12)$")
+    message(FATAL_ERROR "Qualified timing experiment permits only0/12us trim")
+endif()
+if(NOT C3_CIS_RE_RX_PHASE_TRIM_US STREQUAL "0" AND
+   (NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT C3_CIS_RE_BIS_CLOCK_TRACK OR
+    C3_CIS_RE_NRF_NATIVE_SOURCE))
+    message(FATAL_ERROR "Phase trim requires clock-tracked triple real-source fixture")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_PHASE_TRIM_US=${C3_CIS_RE_RX_PHASE_TRIM_US})
+
+set(C3_CIS_RE_RX_SESSIONS "1" CACHE STRING "Receive sessions;0 enables continuous recovery")
+if(NOT C3_CIS_RE_RX_SESSIONS MATCHES "^[012]$")
+    message(FATAL_ERROR "RX sessions must be0,1 or2")
+endif()
+if(NOT C3_CIS_RE_RX_SESSIONS STREQUAL "1" AND
+   (NOT CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST OR
+    C3_CIS_RE_NRF_NATIVE_SOURCE))
+    message(FATAL_ERROR "Two-session probe requires live BIS acquisition")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_SESSIONS=${C3_CIS_RE_RX_SESSIONS})
+
+set(C3_CIS_RE_RX_SILENCE_MS "0" CACHE STRING "Task-only audio silence recovery policy;0 disables")
+if(NOT C3_CIS_RE_RX_SILENCE_MS MATCHES "^[0-9]+$" OR
+   (NOT C3_CIS_RE_RX_SILENCE_MS STREQUAL "0" AND
+    (C3_CIS_RE_RX_SILENCE_MS LESS 500 OR C3_CIS_RE_RX_SILENCE_MS GREATER 10000)))
+    message(FATAL_ERROR "RX silence timeout must be0 or500..10000ms")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_SILENCE_MS=${C3_CIS_RE_RX_SILENCE_MS})
+
+if(C3_CIS_RE_RX_SESSIONS STREQUAL "0" AND C3_CIS_RE_RX_SILENCE_MS STREQUAL "0")
+    message(FATAL_ERROR "Continuous recovery requires an audio silence timeout")
+endif()
+
+set(C3_CIS_RE_APP_STOP_FRAMES "0" CACHE STRING "Session1 application stop probe after valid frames;0 disables")
+if(NOT C3_CIS_RE_APP_STOP_FRAMES MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "Invalid application stop frame count")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_STOP_FRAMES=${C3_CIS_RE_APP_STOP_FRAMES})
+
+option(C3_CIS_RE_APP_CANCEL_ACQUISITION "Session1 application PA cancellation probe" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_CANCEL_ACQUISITION=$<BOOL:${C3_CIS_RE_APP_CANCEL_ACQUISITION}>)
+
+option(C3_CIS_RE_APP_CANCEL_PENDING "Session1 cancellation after CreateSync before established" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_CANCEL_PENDING=$<BOOL:${C3_CIS_RE_APP_CANCEL_PENDING}>)
+
+if(C3_CIS_RE_NATIVE_BACKEND)
+    if(NOT CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST OR (NOT CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST AND NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY) OR NOT C3_CIS_RE_BIG_CONTROL_RX_PROBE)
+        message(FATAL_ERROR "Native backend requires live encoded-SDU or LC3/control receiver")
+    endif()
+    if(CONFIG_BT_ISO)
+        message(FATAL_ERROR "Native probe uses isolated backend; stock ISO symbols must be disabled")
+    endif()
+    set(c3_iso_root "${IDF_PATH}/components/bt/esp_ble_iso")
+    target_include_directories(${COMPONENT_LIB} PUBLIC
+        "${c3_iso_root}/api/include" "${c3_iso_root}/host/common/include"
+        "${c3_iso_root}/include/subsys/bluetooth" "${c3_iso_root}/include/subsys/bluetooth/host"
+        "${c3_iso_root}/include" "${c3_iso_root}/host/adapter/nimble/include")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_BT_ISO_MAX_CHAN=0)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_scan.c")
+    if(C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+        target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_BACKEND=$<BOOL:${C3_CIS_RE_NATIVE_BACKEND}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_CONTRACT_PROBE=$<BOOL:${C3_CIS_RE_NATIVE_CONTRACT_PROBE}>)
+
+option(C3_CIS_RE_NATIVE_PATH_TOGGLE_TEST "Toggle native path once during live reception" OFF)
+if(C3_CIS_RE_NATIVE_PATH_TOGGLE_TEST AND NOT C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+    message(FATAL_ERROR "Native path toggle requires native probe")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_NATIVE_PATH_TOGGLE_TEST=$<BOOL:${C3_CIS_RE_NATIVE_PATH_TOGGLE_TEST}>)
+
+option(C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL "Use owner-task BIG sync in live probe for comparison" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL=$<BOOL:${C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL}>)
+
+option(C3_CIS_RE_APP_RESTART_PROBE "Foreign application stop/idle/restart proof" OFF)
+if(C3_CIS_RE_APP_RESTART_PROBE)
+    if(NOT C3_CIS_RE_RX_SESSIONS STREQUAL "0" OR NOT C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+        message(FATAL_ERROR "Application restart probe requires continuous native receiver")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_bis_application_restart_probe.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_RESTART_PROBE=$<BOOL:${C3_CIS_RE_APP_RESTART_PROBE}>)
+
+option(C3_CIS_RE_I2S_PLAYBACK "Board WS1/BCLK2/DATA3/Gain4 listening image" OFF)
+set(C3_CIS_RE_PCM_PREBUFFER_FRAMES "2" CACHE STRING "PCM startup prebuffer: one or two10ms frames")
+set(C3_CIS_RE_I2S_DMA_BUFFERS "4" CACHE STRING "I2S DMA descriptor count: two to four")
+if(NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES MATCHES "^[12]$" OR
+   NOT C3_CIS_RE_I2S_DMA_BUFFERS MATCHES "^[234]$")
+    message(FATAL_ERROR "Invalid PCM prebuffer or I2S DMA buffer count")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_PCM_PREBUFFER_FRAMES=${C3_CIS_RE_PCM_PREBUFFER_FRAMES}
+    C3_CIS_RE_I2S_DMA_BUFFERS=${C3_CIS_RE_I2S_DMA_BUFFERS})
+if(C3_CIS_RE_I2S_PLAYBACK)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_pcm_output.c")
+    idf_component_get_property(c3_i2s_lib esp_driver_i2s COMPONENT_LIB)
+    idf_component_get_property(c3_gpio_lib esp_driver_gpio COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PUBLIC ${c3_i2s_lib} ${c3_gpio_lib})
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_I2S_PLAYBACK=$<BOOL:${C3_CIS_RE_I2S_PLAYBACK}>)
+
+set(C3_CIS_RE_SDU_DELAY_US "8000" CACHE STRING "Task SDU recovery deadline in microseconds")
+if(NOT C3_CIS_RE_SDU_DELAY_US MATCHES "^[0-9]+$" OR
+   C3_CIS_RE_SDU_DELAY_US LESS 8000 OR C3_CIS_RE_SDU_DELAY_US GREATER 20000)
+    message(FATAL_ERROR "SDU recovery deadline must be8000..20000us")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SDU_DELAY_US=${C3_CIS_RE_SDU_DELAY_US})
+
+option(C3_CIS_RE_NATIVE_PAYLOAD_ONLY "Deliver native BIS SDUs without opening/decoding LC3" OFF)
+if(C3_CIS_RE_NATIVE_PAYLOAD_ONLY AND (NOT C3_CIS_RE_NATIVE_BACKEND OR C3_CIS_RE_I2S_PLAYBACK))
+    message(FATAL_ERROR "Payload-only mode requires native backend and I2S disabled")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_PAYLOAD_ONLY=$<BOOL:${C3_CIS_RE_NATIVE_PAYLOAD_ONLY}>)

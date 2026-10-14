@@ -1,0 +1,17 @@
+# API and integration
+
+Public application API: `esp_ble_iso_common_api.h` from ESP-IDF. `c3_native_receiver.h` and related attachment/profile/session helpers supply the current backend integration; they are component extensions, not Espressif APIs. Internal `c3_*` headers contain recovered controller ABI and must remain version-pinned.
+
+Current common/BIG API subset supports receiver initialization, callback registration, one selected receive channel, sync/termination and receive data-path operations. All 21 official header symbols are defined; only eight are functional within the admitted receiver subset. Other functions return unsupported errors. This is not full ISO feature coverage. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_unsupported.c` and `docs/reverse_engineering/native_iso_api_plan.md` for exact contracts.
+
+Channel/QoS/callback storage must outlive attachment. Receive payloads are borrowed for callback duration only. Controller callbacks write compact records to preallocated storage; normal tasks perform parsing and application delivery. Do not close/reuse state after an unconfirmed radio retirement.
+
+Use `examples/bis_player/main/native_bis_app.c` for official-header application calls; `main.c` still owns discovery, profile preparation, handoff and playback orchestration. Copying only the public API calls is insufficient to start reception. Future work is moving this remaining orchestration into a reusable backend service.
+
+The receiver currently releases stock scanning/periodic activities and requires ACL idle before taking radio ownership. ISO receive timestamps are not yet valid (`ts=0`); presentation timing is estimated. Do not use them as a synchronized multi-speaker clock.
+
+## Project build setup
+
+Before including IDF's `project.cmake`, include the component's shared `cmake/receiver_defaults.cmake` profile and register the component directory in `EXTRA_COMPONENT_DIRS`. Use the example's compact `sdkconfig.defaults` as the controller/NimBLE configuration reference. Override cache options with `-D` rather than editing recovered source. The player separately enables I2S; the shared backend profile leaves I2S at its component default (off). Set `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON` for a project that delivers encoded SDUs and does not use the vendor LC3 codec.
+
+The backend attachment/service lifecycle still needs the initialization shown in the example. This packaging does not remove that remaining implementation work.

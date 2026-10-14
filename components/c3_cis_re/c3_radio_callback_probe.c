@@ -1,0 +1,593 @@
+#include "c3_radio_callback_probe.h"
+#include "c3_radio_jobs.h"
+#include "c3_radio_group.h"
+#include "c3_rx_param_probe.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include <inttypes.h>
+#include <stdatomic.h>
+
+extern uint8_t *lld_test_env, *p_lld_env;
+/* Byte loads at offsets12/13 are evidenced in native frame ISR. */
+extern const uint8_t rwip_priority[];
+/* ROM linker symbol; event-start stores the dispatched object at byte+8,
+ * remove(mode1) clears that word only when it matches the supplied object.
+ * See scheduler_layout.md. No native structure declaration or writes. */
+extern uint8_t sch_arb_env[];
+static DRAM_ATTR c3_radio_jobs_t s_pool;
+static DRAM_ATTR uintptr_t s_native_callback;
+static DRAM_ATTR uint32_t s_current_token;
+static DRAM_ATTR uint32_t s_rx, s_eof, s_skip, s_released, s_rejected;
+static DRAM_ATTR uint32_t s_claimed, s_retired, s_retire_bad;
+static DRAM_ATTR bool s_remove_ok;
+static DRAM_ATTR bool s_dispatch_cleared;
+static DRAM_ATTR uint32_t s_remove_transition, s_remove_no_transition;
+static DRAM_ATTR bool s_in_callback;
+static DRAM_ATTR uint32_t s_drained, s_drain_limit;
+static DRAM_ATTR uint32_t s_eof_polls, s_eof_drained;
+static DRAM_ATTR uintptr_t s_object;
+static DRAM_ATTR uint32_t s_owned_eof, s_requeued, s_terminal, s_completion_bad;
+static DRAM_ATTR c3_radio_packet_metadata_t s_metadata[C3_RADIO_JOB_CAPACITY];
+static DRAM_ATTR uint32_t s_metadata_reads, s_metadata_bad;
+static DRAM_ATTR uint32_t s_queue_retired, s_queue_bad;
+#if C3_CIS_RE_RX_GROUP_PAIR
+static DRAM_ATTR c3_radio_group_t s_group;
+#define NATIVE_JOB_COUNT (C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : C3_CIS_RE_RX_GROUP_TRIPLE ? 3u : 2u)
+static DRAM_ATTR uint32_t s_tail_program[NATIVE_JOB_COUNT-1u][8];
+static DRAM_ATTR uint8_t s_active_job_index;
+static DRAM_ATTR uint32_t s_groups, s_group_bad;
+static DRAM_ATTR uintptr_t s_group_status;
+static DRAM_ATTR c3_radio_queue_snapshot_t s_first_before;
+extern uintptr_t __real_r_sch_prog_push(uintptr_t descriptor);
+#endif
+static DRAM_ATTR atomic_bool s_stop_requested, s_stop_retired;
+
+void c3_radio_callback_probe_request_stop(void)
+{
+    atomic_store_explicit(&s_stop_retired, false, memory_order_relaxed);
+    atomic_store_explicit(&s_stop_requested, true, memory_order_release);
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_stop_retired(void)
+{
+    return atomic_load_explicit(&s_stop_retired, memory_order_acquire);
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_owner_begin(void)
+{
+    if (!c3_radio_jobs_reusable(&s_pool)) return false;
+    atomic_store_explicit(&s_stop_requested, false, memory_order_release);
+    atomic_store_explicit(&s_stop_retired, false, memory_order_release);
+    return true;
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_owns_activity(uintptr_t activity)
+{
+    return s_in_callback && s_current_token != 0u && (s_current_token & 3u)<s_pool.active_count &&
+        activity == s_pool.jobs[s_current_token & 3u].spec.activity;
+}
+
+extern uint8_t sch_prog_env[];
+static void frame_callback(uintptr_t coarse, uintptr_t token, uintptr_t status);
+/* Read-only ownership gate for a global hardware end request. The public
+ * event label alone cannot prove which native queue entry is active. */
+bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)
+{
+    if (!event || s_object != (uintptr_t)lld_test_env ||
+        *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) return false;
+    uint8_t consumer = *(volatile uint8_t *)(sch_prog_env + 256u);
+    if (consumer >= 16u) return false;
+    volatile uint32_t *entry = (volatile uint32_t *)(sch_prog_env + consumer * 16u);
+    if (!*(volatile uint8_t *)((uintptr_t)entry + 12u) ||
+        entry[1] != (uintptr_t)frame_callback) return false;
+    /* A skipped tail callback can be the last callback while the first job
+     * remains active. Native queue head, not last callback token, owns deadline. */
+    uint32_t token=entry[2];
+    if (!token || (token & 3u)>=s_pool.active_count) return false;
+    const c3_radio_job_t *job = &s_pool.jobs[token & 3u];
+    return job->token == token && job->state == C3_RADIO_JOB_QUEUED &&
+        job->native_pending && s_metadata[token & 3u].event == event;
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_packet_end_allowed(void)
+{
+    if (!s_in_callback || !s_current_token || (s_current_token & 3u)>=s_pool.active_count) return false;
+    const c3_radio_job_t *job = &s_pool.jobs[s_current_token & 3u];
+    return job->token == s_current_token && job->state == C3_RADIO_JOB_QUEUED;
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_metadata(uintptr_t activity,
+                                               c3_radio_packet_metadata_t *metadata)
+{
+    if (!metadata || !c3_radio_callback_probe_owns_activity(activity) ||
+        s_pool.rx_owner_token != s_current_token) {
+        ++s_metadata_bad;
+        return false;
+    }
+    const c3_radio_packet_metadata_t *source = &s_metadata[s_current_token & 3u];
+    if (source->activity != activity) { ++s_metadata_bad; return false; }
+    *metadata = *source;
+    ++s_metadata_reads;
+    return true;
+}
+
+static void IRAM_ATTR drain_rx(uintptr_t activity)
+{
+    /* Same check/free sequence as native DTM RX ISR, with our job identity.
+     * Ten descriptors is the recovered native ring extent. */
+    for (unsigned i = 0; i < 10u; ++i) {
+        register uintptr_t av0 __asm__("a0") = activity;
+        __asm__ volatile("call c3_dtm_probe_rx_check" : "+r"(av0) : :
+            "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+        if (!av0) return;
+        __asm__ volatile("call __wrap_r_lld_rxdesc_free" : : :
+            "ra", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+        ++s_drained;
+        if (s_pool.rx_owner_token) return;
+    }
+    ++s_drain_limit;
+}
+
+static inline bool IRAM_ATTR cursor_read(uint8_t *cursor)
+{
+    uintptr_t env = (uintptr_t)p_lld_env;
+    if (env < 0x3fc80000u || env > 0x3fce0000u - 217u) return false;
+    *cursor = *(volatile uint8_t *)(env + 216u);
+    return *cursor < 10u;
+}
+
+static bool IRAM_ATTR complete_owned(uint32_t token, uintptr_t status)
+{
+    /* Normal RX EOF only. Stop-state2 stays with the qualified native handler.
+     * Raw offsets/order recovered from r_lld_test_frm_isr[_hack]. */
+    if (s_pool.rx_owner_token || s_object != (uintptr_t)lld_test_env ||
+        s_object < 0x3fc80000u || s_object > 0x3fce0000u - 44u ||
+        *(volatile uint8_t *)(s_object + 42u) != 1u) {
+        ++s_completion_bad;
+        return false;
+    }
+    *(volatile uint32_t *)0x600310d0u = 0u;
+    register uintptr_t av0 __asm__("a0") = s_object;
+    register uintptr_t av1 __asm__("a1") = 1u;
+    __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
+        "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    if (av0 || !c3_radio_jobs_released(&s_pool, token, s_dispatch_cleared)) {
+        ++s_completion_bad;
+        return false;
+    }
+    ++s_released;
+    ++s_owned_eof;
+    if (atomic_load_explicit(&s_stop_requested, memory_order_acquire)) {
+        /* Keep backing ownership until the separate queue retirement hook. */
+        *(volatile uint8_t *)(s_object + 42u) = 0u;
+        return true;
+    }
+    uint8_t increment = rwip_priority[13];
+    volatile uint8_t *priority = (volatile uint8_t *)(s_object + 22u);
+    *priority = status ? (uint8_t)(*priority + increment) : rwip_priority[12];
+    *(volatile uint16_t *)(s_object + 20u) = 0x6000u | (increment & 15u);
+    av0 = s_object;
+    /* Retain the qualified wrapper's BIG timing/channel plan for now. */
+    __asm__ volatile("call __wrap_r_sch_arb_insert" : "+r"(av0) : :
+        "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    if (av0) { ++s_completion_bad; return false; }
+    *(volatile uint8_t *)(s_object + 42u) = 0u;
+    ++s_requeued;
+    return true;
+}
+
+static void IRAM_ATTR frame_callback(uintptr_t coarse, uintptr_t token, uintptr_t status)
+{
+    c3_radio_job_action_t action;
+    /* Active count is explicitly prepared before native publication. */
+    if (!token || (token & 3u)>=s_pool.active_count) { ++s_rejected; return; }
+#if C3_CIS_RE_RX_GROUP_PAIR
+    if (token && s_pool.jobs[token & 3u].token == token &&
+        s_pool.jobs[token & 3u].state == C3_RADIO_JOB_QUEUED)
+        s_current_token = (uint32_t)token;
+#endif
+    if (token != s_current_token ||
+        !c3_radio_jobs_frame(&s_pool, token, status, &action)) {
+        ++s_rejected;
+        return;
+    }
+    if (status == 2u) ++s_rx;
+    else if (status == 4u) ++s_skip;
+    else ++s_eof;
+    s_remove_ok = false;
+    s_dispatch_cleared = false;
+    s_in_callback = true;
+    if (status == 2u) {
+        drain_rx(action.activity);
+        s_in_callback = false;
+        return;
+    }
+    if (status == 4u) {
+#if C3_CIS_RE_RX_GROUP_PAIR
+#if C3_CIS_RE_RX_SKIP_RETIRE
+        if (!c3_radio_group_skipped(&s_group, &s_pool, token, status)) {
+            ++s_group_bad; ++s_completion_bad;
+        }
+        s_in_callback=false;
+        return;
+#else
+        (void)c3_radio_group_eof(&s_group, &s_pool, token, status);
+        ++s_group_bad;
+#endif
+#endif
+        /* Native DTM callback accepts only0/1/2; delegating skip4 asserts.
+         * No qualified skip-release receipt exists yet. Keep FINISHING and
+         * native_pending ownership rather than requeue or free this object.
+         * Counters are drained by the task logger. */
+        ++s_completion_bad;
+        ++s_rejected;
+        s_in_callback = false;
+        return;
+    }
+    if (action.poll_rx) {
+        /* EOF also requests a final matching-descriptor drain. The core has
+         * entered FINISHING and still owns backing/queue state. Native free
+         * must advance the shared cursor before release can succeed. */
+        uint32_t before = s_drained;
+        drain_rx(action.activity);
+        ++s_eof_polls;
+        s_eof_drained += s_drained - before;
+    }
+#if C3_CIS_RE_RX_GROUP_PAIR
+    if (status <= 1u && s_group.reservation_owned) {
+        if (c3_radio_group_eof(&s_group, &s_pool, token, status)) {
+            ++s_released; ++s_owned_eof;
+            s_group_status = status;
+        } else { ++s_group_bad; ++s_rejected; }
+        s_in_callback = false;
+        return;
+    }
+#endif
+    if (status <= 1u && s_object == (uintptr_t)lld_test_env &&
+        s_object >= 0x3fc80000u && s_object <= 0x3fce0000u - 44u &&
+        *(volatile uint8_t *)(s_object + 42u) != 2u) {
+        if (!complete_owned((uint32_t)token, status)) ++s_rejected;
+        s_in_callback = false;
+        return;
+    }
+    /* Terminal shutdown keeps native HCI message/destructor ownership.
+     * Context token is ours; original DTM consumer context was zero. */
+    ++s_terminal;
+    register uintptr_t av0 __asm__("a0") = coarse;
+    register uintptr_t av1 __asm__("a1") = 0;
+    register uintptr_t av2 __asm__("a2") = status;
+    __asm__ volatile("jalr ra, %3, 0" : "+r"(av0), "+r"(av1), "+r"(av2)
+        : "r"(s_native_callback) : "ra", "a3", "a4", "a5", "a6", "a7",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    s_in_callback = false;
+    if (action.finish) {
+        if (c3_radio_jobs_released(&s_pool, token, s_remove_ok)) ++s_released;
+        else ++s_rejected;
+    }
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t channel)
+{
+    if (descriptor < 0x3fc80000u || descriptor > 0x3fce0000u - 32u ||
+        (descriptor & 3u) || channel > 36u) return false;
+    volatile uint32_t *words = (volatile uint32_t *)descriptor;
+    volatile uint8_t *bytes = (volatile uint8_t *)descriptor;
+    uint8_t activity = bytes[24];
+    if (activity < 1u || activity > 2u || !words[0] || words[2] >= 625u) return false;
+    uint8_t subevent = c3_rx_param_probe_bis_subevent();
+    if (subevent != 0u && subevent != 2u) return false;
+    unsigned selected = subevent / 2u;
+    c3_radio_job_spec_t specs[C3_RADIO_JOB_CAPACITY] = {
+        {.coarse=words[1], .fine=words[2], .bis_counter=c3_rx_param_probe_bis_counter(),
+         .activity=selected == 0u ? activity : (uint8_t)(3u - activity),
+         .subevent=0, .channel=selected == 0u ? channel : 0u},
+        {.coarse=words[1], .fine=words[2], .bis_counter=c3_rx_param_probe_bis_counter(),
+         .activity=selected == 1u ? activity : (uint8_t)(3u - activity),
+         .subevent=2, .channel=selected == 1u ? channel : 0u}
+    };
+    uint64_t payload_count;
+    if(c3_rx_param_probe_payload_count(&payload_count)) for(unsigned i=0;i<2u;++i) {
+        specs[i].payload_count=payload_count;specs[i].payload_count_valid=true;
+    }
+#if C3_CIS_RE_RX_GROUP_PAIR
+    if (selected != 0u || activity != 1u ||
+#if C3_CIS_RE_RX_GROUP_TRIPLE
+        !c3_rx_param_probe_triple_specs(specs) ||
+        !c3_rx_param_probe_third_backing(specs[2].channel) ||
+#if C3_CIS_RE_BIG_CONTROL_FOUR_JOBS
+        !c3_rx_param_probe_control_spec(&specs[3]) ||
+        !c3_rx_param_probe_control_backing(specs[3].channel) ||
+#endif
+#else
+        !c3_rx_param_probe_pair_specs(specs) ||
+#endif
+        !c3_rx_param_probe_pair_backing(specs[0].channel, specs[1].channel)) return false;
+#endif
+    #if C3_CIS_RE_RX_GROUP_TRIPLE
+    if (!c3_radio_jobs_prepare_set(&s_pool,specs,NATIVE_JOB_COUNT)) { ++s_rejected; return false; }
+#elif C3_CIS_RE_RX_ADJACENT_PAIR
+    if (!c3_radio_jobs_prepare_adjacent(&s_pool, specs)) { ++s_rejected; return false; }
+#else
+    if (!c3_radio_jobs_prepare(&s_pool, specs)) { ++s_rejected; return false; }
+#endif
+    /* A later stream may reuse the constructor's address after HCI cleanup. */
+    if (atomic_load_explicit(&s_stop_retired, memory_order_acquire)) {
+        atomic_store_explicit(&s_stop_requested, false, memory_order_release);
+        atomic_store_explicit(&s_stop_retired, false, memory_order_release);
+    }
+    /* Prepare the entire group before its first native publication. */
+#if C3_CIS_RE_RX_GROUP_PAIR
+#if C3_CIS_RE_RX_GROUP_TRIPLE
+    bool group_begun = c3_radio_group_begin(&s_group,&s_pool);
+#elif C3_CIS_RE_RX_ADJACENT_PAIR
+    bool group_begun = c3_radio_group_begin_adjacent(&s_group, &s_pool);
+#else
+    bool group_begun = c3_radio_group_begin(&s_group, &s_pool);
+#endif
+    if (!group_begun ||
+        !c3_radio_group_acquire(&s_group,
+            *(volatile uint32_t *)(sch_arb_env + 8u) == (uintptr_t)lld_test_env)) {
+        ++s_group_bad;
+        return false;
+    }
+#else
+    (void)c3_radio_jobs_discard_prepared(&s_pool, s_pool.jobs[selected ^ 1u].token);
+#endif
+    s_native_callback = words[0];
+    s_object = (uintptr_t)lld_test_env;
+    s_current_token = s_pool.jobs[selected].token;
+    c3_radio_packet_metadata_t *metadata = &s_metadata[s_current_token & 3u];
+    metadata->event = c3_rx_param_probe_event_number();
+    metadata->applied_hus = c3_rx_param_probe_bis_correction();
+    metadata->bis_counter = c3_rx_param_probe_bis_counter();
+    metadata->payload_count=specs[selected].payload_count;
+    metadata->payload_count_valid=specs[selected].payload_count_valid;
+    metadata->subevent = c3_rx_param_probe_bis_subevent();
+    metadata->activity = activity;
+    metadata->channel = specs[selected].channel;
+    c3_rx_param_probe_bis_anchor(&metadata->anchor_coarse, &metadata->anchor_fine,
+                                &metadata->uncertainty_hus);
+#if C3_CIS_RE_RX_GROUP_PAIR
+    s_active_job_index=0u;
+    for (unsigned job=1u;job<NATIVE_JOB_COUNT;++job) {
+        c3_radio_packet_metadata_t *tail=&s_metadata[job];
+        *tail=*metadata;
+        tail->event=metadata->event+job;
+        tail->activity=(uint8_t)(job+1u);
+        tail->subevent=specs[job].subevent; tail->channel=specs[job].channel;
+        uint32_t *program=s_tail_program[job-1u];
+        for(unsigned i=0;i<8u;++i) program[i]=0u;
+        volatile uint8_t *raw_tail=(volatile uint8_t *)program;
+        program[0]=(uintptr_t)frame_callback;
+        program[1]=specs[job].coarse; program[2]=specs[job].fine;
+        program[3]=2u*c3_rx_param_probe_window_us();
+        program[4]=s_pool.jobs[job].token;
+        raw_tail[20]=bytes[20]; raw_tail[23]=15u;
+        raw_tail[24]=(uint8_t)(job+1u); raw_tail[26]=1u;
+    }
+    words[3] = 2u * c3_rx_param_probe_window_us();
+#endif
+    words[0] = (uintptr_t)frame_callback;
+    words[4] = s_current_token;
+    return true;
+}
+
+uint32_t IRAM_ATTR c3_radio_callback_probe_queue_token(uintptr_t callback, uintptr_t context)
+{
+    if (callback != (uintptr_t)frame_callback || !context || context > UINT32_MAX ||
+        (context & 3u)>=s_pool.active_count)
+        return 0u;
+    const c3_radio_job_t *job = &s_pool.jobs[context & 3u];
+    return job->token == context && job->state == C3_RADIO_JOB_QUEUED ? (uint32_t)context : 0u;
+}
+
+void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confirmed)
+{
+    if (!token) return;
+#if C3_CIS_RE_RX_GROUP_PAIR
+    if (!c3_radio_group_retire(&s_group, &s_pool, token, confirmed)) {
+        ++s_queue_bad; ++s_group_bad; return;
+    }
+#else
+    if (!c3_radio_jobs_native_retired(&s_pool, token, confirmed)) {
+        ++s_queue_bad;
+        return;
+    }
+#endif
+    ++s_queue_retired;
+#if C3_CIS_RE_RX_GROUP_PAIR
+    if ((token&3u)==s_active_job_index) {
+        for(unsigned next=s_active_job_index+1u;next<s_group.count;++next) {
+            if(!s_pool.jobs[next].native_pending ||
+               s_pool.jobs[next].state!=C3_RADIO_JOB_QUEUED) continue;
+            s_active_job_index=(uint8_t)next;
+            s_current_token=s_group.token[next];
+            c3_rx_param_probe_job_activate(s_pool.jobs[next].spec.coarse,
+                s_pool.jobs[next].spec.fine,s_pool.jobs[next].spec.subevent,
+                s_metadata[next].event);
+            break;
+        }
+    }
+    if (c3_radio_group_can_release(&s_group, &s_pool)) {
+        /* Both native entries and RX claims have retired. Shared release is
+         * deliberately deferred until AFTER the native end handler. */
+        s_dispatch_cleared = false;
+        s_in_callback = true;
+        *(volatile uint32_t *)0x600310d0u = 0u;
+        register uintptr_t av0 __asm__("a0") = s_object;
+        register uintptr_t av1 __asm__("a1") = 1u;
+        __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
+            "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+        s_in_callback = false;
+        if (av0 || !c3_radio_group_released(&s_group, &s_pool, s_dispatch_cleared)) {
+            ++s_group_bad; return;
+        }
+        ++s_groups;
+        if (!atomic_load_explicit(&s_stop_requested, memory_order_acquire)) {
+            uint8_t increment = rwip_priority[13];
+            volatile uint8_t *priority = (volatile uint8_t *)(s_object + 22u);
+            *priority = s_group_status ? (uint8_t)(*priority + increment) : rwip_priority[12];
+            *(volatile uint16_t *)(s_object + 20u) = 0x6000u | (increment & 15u);
+            av0 = s_object;
+            __asm__ volatile("call __wrap_r_sch_arb_insert" : "+r"(av0) : :
+                "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+                "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+            if (av0) { ++s_group_bad; return; }
+            ++s_requeued;
+        }
+        *(volatile uint8_t *)(s_object + 42u) = 0u;
+    }
+#endif
+    if (atomic_load_explicit(&s_stop_requested, memory_order_acquire) &&
+        token == s_current_token && c3_radio_jobs_reusable(&s_pool) &&
+        s_object == (uintptr_t)lld_test_env &&
+        *(volatile uint8_t *)(s_object + 42u) == 0u &&
+        *(volatile uint32_t *)(sch_arb_env + 8u) == 0u) {
+        atomic_store_explicit(&s_stop_retired, true, memory_order_release);
+    }
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_publish_pair_tail(void)
+{
+#if C3_CIS_RE_RX_GROUP_PAIR
+    for(unsigned job=1u;job<s_group.count;++job) {
+    uint32_t token = s_group.token[job];
+    uint32_t *program=s_tail_program[job-1u];
+    if (!c3_radio_jobs_publication_begin(&s_pool, token)) { ++s_group_bad; return false; }
+    c3_radio_queue_snapshot_t before = {
+        *(volatile uint8_t *)(sch_prog_env + 257u),
+        *(volatile uint8_t *)(sch_prog_env + 258u)};
+#if C3_CIS_RE_RX_SUBMIT_TRACE
+    c3_rx_param_probe_submit_begin(program, token);
+#endif
+    register uintptr_t av0 __asm__("a0") = (uintptr_t)program;
+    __asm__ volatile("call __real_r_sch_prog_push" : "+r"(av0) : :
+        "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+#if C3_CIS_RE_RX_SUBMIT_TRACE
+    c3_rx_param_probe_submit_end();
+#endif
+    c3_radio_queue_snapshot_t after = {
+        *(volatile uint8_t *)(sch_prog_env + 257u),
+        *(volatile uint8_t *)(sch_prog_env + 258u)};
+    if (!c3_radio_jobs_publication_confirm(&s_pool, token, before, after)) {
+        ++s_group_bad; return false;
+    }
+    }
+#endif
+    return true;
+}
+
+void IRAM_ATTR c3_radio_callback_probe_commit(bool published)
+{
+    /* Backend excludes callbacks across queue publication and this commit. */
+#if C3_CIS_RE_RX_GROUP_PAIR
+    c3_radio_queue_snapshot_t after = {
+        *(volatile uint8_t *)(sch_prog_env + 257u),
+        *(volatile uint8_t *)(sch_prog_env + 258u)};
+    if (!published || !c3_radio_jobs_publication_confirm(&s_pool, s_current_token,
+                                                         s_first_before, after)) {
+        ++s_rejected; ++s_group_bad;
+    }
+#else
+    if (!published || !c3_radio_jobs_queued(&s_pool, s_current_token)) ++s_rejected;
+#endif
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_publication_begin(void)
+{
+#if C3_CIS_RE_RX_GROUP_PAIR
+    s_first_before.producer = *(volatile uint8_t *)(sch_prog_env + 257u);
+    s_first_before.outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
+    return c3_radio_jobs_publication_begin(&s_pool, s_current_token);
+#else
+    return true;
+#endif
+}
+
+void IRAM_ATTR c3_radio_callback_probe_claim(uint8_t cursor, uint8_t activity)
+{
+    if (!s_in_callback) return;
+    if (c3_radio_jobs_rx_claim(&s_pool, s_current_token, cursor, activity)) ++s_claimed;
+    else ++s_retire_bad;
+}
+
+uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object, uintptr_t mode)
+{
+    bool observed = s_in_callback && object == (uintptr_t)lld_test_env && mode == 1u;
+    uintptr_t active_before = observed ? *(volatile uint32_t *)(sch_arb_env + 8u) : 0u;
+    register uintptr_t av0 __asm__("a0") = object;
+    register uintptr_t av1 __asm__("a1") = mode;
+    __asm__ volatile("call __real_r_sch_arb_remove" : "+r"(av0), "+r"(av1)
+        : : "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    if (observed) {
+        uintptr_t active_after = *(volatile uint32_t *)(sch_arb_env + 8u);
+        /* Terminal native teardown retains its existing result observation;
+         * normal owned EOF requires the independently observed slot clear. */
+        if (av0 == 0u) s_remove_ok = true;
+        if (av0 == 0u && active_before == object && active_after == 0u) {
+            s_dispatch_cleared = true;
+            ++s_remove_transition;
+        } else
+            ++s_remove_no_transition;
+    }
+    return av0;
+}
+
+void IRAM_ATTR __wrap_r_lld_rxdesc_free(void)
+{
+    uint32_t token = s_pool.rx_owner_token;
+    uint8_t before = 0, after = 0;
+    bool observed = token && cursor_read(&before) && before == s_pool.rx_cursor;
+    __asm__ volatile("call __real_r_lld_rxdesc_free" : : : "ra", "a0", "a1",
+        "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    if (token) {
+        if (observed && cursor_read(&after) && c3_radio_jobs_rx_retired(&s_pool, token, after))
+            ++s_retired;
+        else ++s_retire_bad;
+    }
+}
+
+/* Error-only component state; no controller helpers or allocation. */
+void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
+{
+    if (!out) return;
+    uint32_t token = s_current_token;
+    out[0] = token;
+    out[1] = token && (token & 3u)<s_pool.active_count ? s_pool.jobs[token & 3u].state : UINT32_MAX;
+    out[2] = s_rx; out[3] = s_claimed;
+    out[4] = s_retired; out[5] = s_retire_bad;
+}
+
+void c3_radio_callback_probe_log(void)
+{
+#if C3_CIS_RE_RX_GROUP_PAIR
+    ESP_LOGI("c3_radio_jobs", "paired groups=%" PRIu32 " bad=%" PRIu32
+             " owned=%u eof_mask=%u retired_mask=%u blocked=%u",
+             s_groups, s_group_bad, (unsigned)s_group.reservation_owned,
+             s_group.eof_mask, s_group.retired_mask, (unsigned)s_group.blocked);
+#endif
+    ESP_LOGI("c3_radio_jobs", "single job rx=%" PRIu32 " eof=%" PRIu32 " skip=%" PRIu32
+             " released=%" PRIu32 " rejected=%" PRIu32 " claimed=%" PRIu32
+             " retired=%" PRIu32 " retire_bad=%" PRIu32,
+             s_rx, s_eof, s_skip, s_released, s_rejected, s_claimed, s_retired, s_retire_bad);
+    ESP_LOGI("c3_radio_jobs", "owned RX drained=%" PRIu32 " limit=%" PRIu32,
+             s_drained, s_drain_limit);
+    ESP_LOGI("c3_radio_jobs", "EOF RX polls=%" PRIu32 " descriptors=%" PRIu32,
+             s_eof_polls, s_eof_drained);
+    ESP_LOGI("c3_radio_jobs", "owned EOF=%" PRIu32 " requeued=%" PRIu32
+             " native_terminal=%" PRIu32 " completion_bad=%" PRIu32,
+             s_owned_eof, s_requeued, s_terminal, s_completion_bad);
+    ESP_LOGI("c3_radio_jobs", "job metadata reads=%" PRIu32 " bad=%" PRIu32,
+             s_metadata_reads, s_metadata_bad);
+    ESP_LOGI("c3_radio_jobs", "arbiter dispatch cleared=%" PRIu32 " unconfirmed=%" PRIu32,
+             s_remove_transition, s_remove_no_transition);
+    ESP_LOGI("c3_radio_jobs", "matched queue retired=%" PRIu32 " bad=%" PRIu32,
+             s_queue_retired, s_queue_bad);
+}

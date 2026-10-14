@@ -1,0 +1,11 @@
+# Packaging validation
+
+2026-10-14, ESP-IDF commit fff9895c82d744c7237be8847347bdd1b07c6643:
+
+- Fresh BIS player project build from the standalone repository: PASS.
+- Compile commands resolve controller-extension sources to this repository, not the original investigation component.
+- Fourteen host receiver suites: PASS. These do not test the radio.
+- Generated firmware/captures are ignored and excluded from the initial commit.
+- No hardware flashing performed for packaging; normal BIS2 speaker image remains installed.
+
+Known runtime limitations and diagnostic results are recorded in status.md. A standalone build is not a new interoperability or radio stability qualification.

@@ -1,0 +1,2486 @@
+#include "c3_native_iso_relay.h"
+#include "c3_bis_audio_ingress.h"
+#include "c3_big_control_watch.h"
+#include "c3_big_control.h"
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+#include "c3_rx_completion_trace.h"
+#endif
+#include "c3_bis_sdu_task.h"
+#include "c3_bis_receiver.h"
+#include "c3_bis_receiver_service.h"
+#include "c3_bis_receiver_owner.h"
+#include "c3_bis_owner_task.h"
+#include "c3_bis_reacquire.h"
+#include "c3_bis_acquisition_owner.h"
+#include "c3_bis_periodic_reports.h"
+#include "c3_bis_gap_sync.h"
+#include "c3_bis_acquisition_drain.h"
+#include "c3_bis_acquisition.h"
+#include "c3_bis_frame_sink.h"
+#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+#include "c3_native_iso_probe.h"
+#endif
+#include "c3_native_receiver_client.h"
+#include "c3_native_receiver_session.h"
+#include "c3_native_receiver_profile.h"
+#include "c3_native_receiver_rx.h"
+#include "c3_native_receiver.h" /* Consumer compile check for native public types. */
+#include "c3_native_gap_nimble.h"
+#endif
+#include "c3_bis_channel.h"
+#include "c3_bis_sequence.h"
+#include <string.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdbool.h>
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "nvs_flash.h"
+#include "c3_bt_probe.h"
+#include "c3_acl_trace.h"
+#include "c3_llcp_hook.h"
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+#include "c3_lc3_decoder.h"
+#include "c3_lc3_stereo.h"
+#include "c3_lc3_session.h"
+#endif
+#if C3_CIS_RE_I2S_PLAYBACK
+#include "c3_bis_pcm_output.h"
+#endif
+#include "c3_sched.h"
+#include "c3_dtm_probe.h"
+#if C3_CIS_RE_RX_STATIC_OWNER
+#include "c3_rx_owner.h"
+#endif
+#if C3_CIS_RE_RX_OWNED_STOP
+#include "c3_radio_callback_probe.h"
+#endif
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+#include "c3_rx_param_probe.h"
+#endif
+#include "c3_sync_probe.h"
+#include "c3_bis_handoff.h"
+#include "c3_bis_acquisition_handoff.h"
+#define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
+#define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+#define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+#include "c3_base.h"
+#include "c3_bis_rx_loop.h"
+#include "c3_bis_rx_policy.h"
+#include "c3_broadcast_select.h"
+#include "c3_adv_reassembly.h"
+#include "c3_task_handoff.h"
+#if CONFIG_C3_CIS_RE_LC3_SMOKE_TEST && !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+#include "encoder/esp_audio_enc.h"
+#include "encoder/impl/esp_lc3_enc.h"
+#endif
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#if CONFIG_C3_CIS_RE_LARGE_GATT_READ
+#include "host/ble_att.h"
+#endif
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
+#define C3_TEST_SERVICE_UUID 0xFFF0
+#define C3_TEST_VALUE_UUID 0xFFF1
+
+static const char *TAG = "c3_cis_baseline";
+#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+static c3_native_receiver_client_t receiver_native_client;
+#define receiver_native_application receiver_native_client.application
+static esp_ble_iso_big_t *receiver_native_big;
+static unsigned receiver_native_valid,receiver_native_missing,receiver_native_errors;
+static unsigned receiver_native_connections,receiver_native_disconnections;
+#else
+#include "native_bis_app.h"
+static native_bis_app_t receiver_native_application;
+#define receiver_native_big receiver_native_application.big
+#define receiver_native_valid receiver_native_application.valid
+#define receiver_native_missing receiver_native_application.missing
+#define receiver_native_errors receiver_native_application.errors
+#define receiver_native_connections receiver_native_application.connections
+#define receiver_native_disconnections receiver_native_application.disconnections
+#define receiver_native_path_error receiver_native_application.path_error
+#endif
+static void receiver_native_result(esp_err_t rc)
+{
+    if(rc!=ESP_OK) ++receiver_native_errors;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_result(rc);
+#endif
+}
+#endif
+
+static uint8_t own_addr_type;
+static uint16_t connection_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t test_value_handle;
+static uint32_t test_read_count;
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+static c3_bis_acquisition_t periodic_acquisition;
+static void start_periodic_sync_probe(void);
+#endif
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+static bool dtm_test_active;
+static unsigned rx_session_number = 1u;
+#endif
+#if CONFIG_C3_CIS_RE_PASSIVE_SCAN_TEST
+static uint32_t passive_scan_reports;
+static bool passive_scan_started;
+
+#if CONFIG_C3_CIS_RE_SCAN_AA_TEST
+/* Raw ABI evidence: controller vshci_task.o splits the vendor command's four
+ * bytes into two 16-bit halves, calls esp_ble_scan_aa_setting in that order,
+ * and treats return 0 as success. The controller wrapper tail-calls
+ * ble_ll_scan_aa_setting. This is a controller QA setting, not a public IDF
+ * API. */
+extern int esp_ble_scan_aa_setting(uint16_t aa_low, uint16_t aa_high);
+
+static uint8_t scan_aa_test_stage;
+
+static void start_scan_aa_test_stage(uint8_t stage);
+#endif
+
+static int
+passive_scan_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_DISC:
+        ++passive_scan_reports;
+        return 0;
+
+    case BLE_GAP_EVENT_DISC_COMPLETE:
+        passive_scan_started = false;
+#if CONFIG_C3_CIS_RE_SCAN_AA_TEST
+        ESP_LOGI(TAG,
+                 "scan AA A/B stage=%u complete; reason=%d reports=%" PRIu32,
+                 (unsigned)scan_aa_test_stage, event->disc_complete.reason,
+                 passive_scan_reports);
+        if (event->disc_complete.reason == 0 && scan_aa_test_stage < 2u) {
+            start_scan_aa_test_stage((uint8_t)(scan_aa_test_stage + 1u));
+        } else if (scan_aa_test_stage >= 2u) {
+            ESP_LOGI(TAG, "scan AA A/B complete; standard advertising AA restored");
+        }
+#else
+        ESP_LOGI(TAG, "passive coexistence scan complete; reason=%d reports=%" PRIu32,
+                 event->disc_complete.reason, passive_scan_reports);
+#endif
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+#if CONFIG_C3_CIS_RE_SCAN_AA_TEST
+static void
+start_scan_aa_test_stage(uint8_t stage)
+{
+    const struct ble_gap_disc_params params = {
+        .itvl = 0x20,
+        .window = 0x10,
+        .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
+        .passive = 1,
+        .filter_duplicates = 1,
+    };
+    const uint32_t aa = stage == 1u ? UINT32_C(0x71764129) : UINT32_C(0x8e89bed6);
+    int rc;
+
+    scan_aa_test_stage = stage;
+    passive_scan_reports = 0;
+    rc = esp_ble_scan_aa_setting((uint16_t)aa, (uint16_t)(aa >> 16));
+    if (rc != 0) {
+        ESP_LOGE(TAG, "scan AA QA setter rejected stage=%u aa=%08" PRIx32 " rc=%d",
+                 (unsigned)stage, aa, rc);
+        (void)esp_ble_scan_aa_setting(UINT16_C(0xbed6), UINT16_C(0x8e89));
+        return;
+    }
+
+    rc = ble_gap_disc(own_addr_type, 2000, &params, passive_scan_event, NULL);
+    if (rc == 0) {
+        passive_scan_started = true;
+        ESP_LOGI(TAG, "started scan AA A/B stage=%u aa=%08" PRIx32,
+                 (unsigned)stage, aa);
+    } else {
+        ESP_LOGE(TAG, "scan AA A/B start failed at stage=%u rc=%d; restoring stock AA",
+                 (unsigned)stage, rc);
+        (void)esp_ble_scan_aa_setting(UINT16_C(0xbed6), UINT16_C(0x8e89));
+    }
+}
+#endif
+
+static void
+start_passive_scan_test(void)
+{
+#if CONFIG_C3_CIS_RE_SCAN_AA_TEST
+    if (passive_scan_started) {
+        return;
+    }
+    start_scan_aa_test_stage(0u);
+#else
+    const struct ble_gap_disc_params params = {
+        .itvl = 0x20,
+        .window = 0x10,
+        .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
+        .passive = 1,
+        .filter_duplicates = 1,
+    };
+    int rc;
+
+    if (passive_scan_started) {
+        return;
+    }
+    passive_scan_reports = 0;
+    rc = ble_gap_disc(own_addr_type, 2000, &params, passive_scan_event, NULL);
+    if (rc == 0) {
+        passive_scan_started = true;
+        ESP_LOGI(TAG, "started 2s NimBLE passive scan during ACL; interval=20ms window=10ms");
+    } else {
+        ESP_LOGW(TAG, "passive coexistence scan start failed: %d", rc);
+    }
+#endif
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_LC3_SMOKE_TEST && !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+static c3_lc3_decoder_t s_lc3_smoke_decoder = C3_LC3_DECODER_INITIALIZER;
+static int16_t s_lc3_smoke_input[C3_LC3_PCM_SAMPLES];
+static uint8_t s_lc3_smoke_encoded[C3_LC3_FRAME_BYTES];
+
+static void
+run_lc3_decoder_smoke_test(void)
+{
+    const int16_t *pcm = NULL;
+    size_t pcm_bytes = 0u;
+    esp_audio_err_t rc;
+    void *encoder = NULL;
+    esp_lc3_enc_config_t enc_config = ESP_LC3_ENC_CONFIG_DEFAULT();
+    esp_audio_enc_in_frame_t input = {
+        .buffer = (uint8_t *)s_lc3_smoke_input,
+        .len = sizeof(s_lc3_smoke_input),
+    };
+    esp_audio_enc_out_frame_t encoded = {
+        .buffer = s_lc3_smoke_encoded,
+        .len = sizeof(s_lc3_smoke_encoded),
+    };
+
+    for (size_t i = 0; i < C3_LC3_PCM_SAMPLES; ++i) {
+        int32_t ramp = (int32_t)(i % 64u) - 32;
+        s_lc3_smoke_input[i] = (int16_t)(ramp * 512);
+    }
+
+    enc_config.channel = ESP_AUDIO_MONO;
+    enc_config.nbyte = C3_LC3_FRAME_BYTES;
+    rc = esp_lc3_enc_open(&enc_config, sizeof(enc_config), &encoder);
+    if (rc != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "LC3 encoder open failed: %d", (int)rc);
+        return;
+    }
+
+    rc = esp_lc3_enc_process(encoder, &input, &encoded);
+    esp_lc3_enc_close(encoder);
+    if (rc != ESP_AUDIO_ERR_OK || encoded.encoded_bytes != C3_LC3_FRAME_BYTES) {
+        ESP_LOGE(TAG, "LC3 encoder smoke failed: rc=%d bytes=%u",
+                 (int)rc, (unsigned)encoded.encoded_bytes);
+        return;
+    }
+
+    rc = c3_lc3_decoder_open(&s_lc3_smoke_decoder);
+
+    if (rc != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "LC3 decoder open failed: %d", (int)rc);
+        return;
+    }
+
+    c3_lc3_decode_result_t decode_rc = c3_lc3_decoder_decode(
+        &s_lc3_smoke_decoder, s_lc3_smoke_encoded, encoded.encoded_bytes,
+        false, &pcm, &pcm_bytes);
+    ESP_LOGI(TAG, "LC3 roundtrip smoke: encode_bytes=%u decode_rc=%d pcm_bytes=%u",
+             (unsigned)encoded.encoded_bytes, (int)decode_rc, (unsigned)pcm_bytes);
+
+    decode_rc = c3_lc3_decoder_decode(
+        &s_lc3_smoke_decoder, NULL, 0u, true, &pcm, &pcm_bytes);
+    ESP_LOGI(TAG, "LC3 PLC smoke: decode_rc=%d pcm_bytes=%u",
+             (int)decode_rc, (unsigned)pcm_bytes);
+    (void)pcm;
+
+    rc = c3_lc3_decoder_close(&s_lc3_smoke_decoder);
+    if (rc != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "LC3 decoder close failed: %d", (int)rc);
+    }
+}
+#endif
+
+static int
+test_value_access(uint16_t conn_handle, uint16_t attr_handle,
+                  struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    uint8_t value[4];
+    uint32_t count;
+    int rc;
+
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    count = ++test_read_count;
+    value[0] = (uint8_t)count;
+    value[1] = (uint8_t)(count >> 8);
+    value[2] = (uint8_t)(count >> 16);
+    value[3] = (uint8_t)(count >> 24);
+    rc = os_mbuf_append(ctxt->om, value, sizeof(value));
+#if CONFIG_C3_CIS_RE_LARGE_GATT_READ
+    /* Normal Host-task diagnostic. Static padding; stock NimBLE owns mbufs.
+     * A 255-byte value gives 260 bytes with ATT/L2CAP headers, exceeding a
+     * negotiated 251-octet LL data PDU. Confirm fragmentation on the air. */
+    static const uint8_t padding[251] = {0};
+    uint16_t mtu = ble_att_mtu(conn_handle);
+    uint16_t length = mtu > 256u ? 255u : (mtu > 5u ? mtu - 1u : 4u);
+    if (rc == 0 && length > sizeof(value))
+        rc = os_mbuf_append(ctxt->om, padding, length - sizeof(value));
+#endif
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static const struct ble_gatt_svc_def test_gatt_services[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(C3_TEST_SERVICE_UUID),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid = BLE_UUID16_DECLARE(C3_TEST_VALUE_UUID),
+                .access_cb = test_value_access,
+                .val_handle = &test_value_handle,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            { 0 },
+        },
+    },
+    { 0 },
+};
+
+static void start_advertising(void);
+
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+
+
+typedef struct { int64_t previous_payload_us; unsigned payloads_drained; } periodic_observation_t;
+static periodic_observation_t periodic_observation;
+static void observe_periodic_report(const c3_bis_periodic_report_t *record,void *context)
+{
+    periodic_observation_t *observer=context;
+    int64_t now=esp_timer_get_time();
+    if(observer->payloads_drained<4u || now-observer->previous_payload_us>=1000000) {
+        ESP_LOGI(TAG,"periodic payload handle=%u len=%u copied=%u status=%u sequence=%" PRIu32 " rssi=%d ts_us=%" PRId64,
+            record->handle,record->length,(unsigned)record->copied,(unsigned)record->status,
+            record->sequence,(int)record->rssi,record->timestamp_us);
+        unsigned dump_length=record->copied>64u?16u:record->copied;
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG,record->data,dump_length,ESP_LOG_INFO);
+        observer->previous_payload_us=now;
+    }
+    ++observer->payloads_drained;
+}
+static void observe_candidate(c3_bis_rx_candidate_result_t result,const c3_bis_rx_candidate_t *candidate,void *context)
+{
+    (void)context;
+    if(result==C3_BIS_RX_CANDIDATE_ACCEPTED && candidate) {
+        const c3_base_selection_t *selection=&candidate->base;
+        ESP_LOGI(TAG,"BASE BIS=%u rate=%" PRIu32 " frame=%u presentation_delay_us=%" PRIu32,
+            selection->bis_index,selection->sample_rate_hz,selection->frame_bytes,selection->presentation_delay_us);
+    } else if(result==C3_BIS_RX_CANDIDATE_MALFORMED) ESP_LOGW(TAG,"Malformed periodic AdvData rejected");
+    else if(result==C3_BIS_RX_CANDIDATE_UNSUPPORTED) ESP_LOGW(TAG,"BASE selection rejected or incompatible with BIGInfo");
+}
+static void observe_announcement(const c3_bis_announcement_t *record,void *context)
+{
+    (void)context;
+    ESP_LOGI(TAG,"extended report address_raw=%02x:%02x:%02x:%02x:%02x:%02x type=%u sid=%u pa_interval=%u phy=%u/%u rssi=%d",
+        record->address[0],record->address[1],record->address[2],record->address[3],record->address[4],record->address[5],
+        record->address_type,record->sid,record->periodic_interval,record->primary_phy,record->secondary_phy,(int)record->rssi);
+}
+static void observe_source(const c3_bis_announcement_t *record,uint32_t id,bool selected,void *context)
+{
+    (void)context;
+    ESP_LOGI(TAG,"broadcast announcement id=%06" PRIx32 " sid=%u",id,record->sid);
+    if(selected) ESP_LOGI(TAG,"selected broadcast id=%06" PRIx32 " sid=%u",id,record->sid);
+}
+static const c3_bis_acquisition_observers_t periodic_observers={
+    .report=observe_periodic_report,.candidate=observe_candidate,
+    .announcement=observe_announcement,.source=observe_source};
+
+static void
+periodic_metrics(void *arg)
+{
+    static bool previous_established = false;
+    static uint32_t previous_reports = 0;
+    static unsigned previous_ext_reports = 0;
+    static unsigned previous_candidates = 0;
+    static unsigned previous_error = 0;
+    static unsigned previous_sync_status = UINT_MAX;
+    static int64_t previous_summary_us = 0;
+    static int64_t previous_stack_log_us = 0;
+    (void)arg;
+    bool established=atomic_load_explicit(&periodic_acquisition.owner.sync_established,memory_order_acquire);
+    uint32_t reports = atomic_load_explicit(&periodic_acquisition.gap.report_count,
+                                            memory_order_relaxed);
+    unsigned ext_reports = atomic_load_explicit(&periodic_acquisition.gap.ext_report_count,
+                                                memory_order_relaxed);
+    unsigned candidates = atomic_load_explicit(&periodic_acquisition.gap.ext_candidate_count,
+                                               memory_order_relaxed);
+    unsigned error = atomic_load_explicit(&periodic_acquisition.drain.callback_error,
+                                          memory_order_relaxed);
+    unsigned sync_status = atomic_load_explicit(&periodic_acquisition.gap.status,
+                                                memory_order_relaxed);
+    bool requested = atomic_load_explicit(&periodic_acquisition.owner.sync_requested,
+                                          memory_order_acquire);
+    unsigned tail = atomic_load_explicit(&periodic_acquisition.reports.tail,
+                                         memory_order_relaxed);
+    unsigned head = atomic_load_explicit(&periodic_acquisition.reports.head,
+                                         memory_order_acquire);
+    bool have_report = tail != head;
+    int64_t now_us = esp_timer_get_time();
+    if (now_us - previous_stack_log_us >= 5000000) {
+        ESP_LOGI(TAG, "periodic logger minimum free stack=%u bytes",
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        previous_stack_log_us = now_us;
+    }
+    if (now_us - previous_summary_us >= 1000000 &&
+        (established != previous_established || reports != previous_reports ||
+        ext_reports != previous_ext_reports || candidates != previous_candidates ||
+        error != previous_error || sync_status != previous_sync_status ||
+        have_report)) {
+        ESP_LOGI(TAG,
+                 "periodic sync established=%u handle=%u reports=%" PRIu32
+                 " failed=%u dropped=%u ext_reports=%u candidates=%u requested=%u attempts=%u sync_status=%u request_error=%u",
+                 (unsigned)established,
+                 atomic_load_explicit(&periodic_acquisition.owner.sync_handle, memory_order_relaxed),
+                 reports,
+                 atomic_load_explicit(&periodic_acquisition.gap.report_fail_count,
+                                      memory_order_relaxed),
+                 atomic_load_explicit(&periodic_acquisition.reports.dropped,
+                                      memory_order_relaxed), ext_reports,
+                 candidates, (unsigned)requested,
+                 atomic_load_explicit(&periodic_acquisition.owner.sync_attempts,
+                                      memory_order_relaxed),
+                 sync_status, error);
+        previous_established = established;
+        previous_reports = reports;
+        previous_ext_reports = ext_reports;
+        previous_candidates = candidates;
+        previous_sync_status = sync_status;
+        previous_error = error;
+        previous_summary_us = now_us;
+    }
+}
+
+static void
+start_periodic_sync_probe(void)
+{
+    int rc=c3_bis_acquisition_begin(&periodic_acquisition,&periodic_observers,
+        &periodic_observation,periodic_metrics,own_addr_type,
+        CONFIG_C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER);
+    ESP_LOGI(TAG,"periodic-sync extended scan start rc=%d",rc);
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+/* Called only from the main acquisition wait, never from the GAP callback or
+ * logger. Main cannot simultaneously be handing off that PA slot to RX. */
+static bool acquisition_acl_idle(void *context)
+{
+    (void)context;
+    return connection_handle == BLE_HS_CONN_HANDLE_NONE;
+}
+#endif
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && C3_CIS_RE_RX_SESSIONS == 0
+static bool acquisition_restart_scan(void *context)
+{
+    (void)context;
+    if (!c3_bis_acquisition_prepare_rescan(&periodic_acquisition)) return false;
+    ESP_LOGI(TAG,"Acquisition lost periodic sync; restarting discovery");
+    start_periodic_sync_probe();
+    return ble_gap_disc_active();
+}
+static bool service_reacquire_lost_sync(void)
+{
+    return c3_bis_acquisition_recover_owned(&periodic_acquisition,
+        acquisition_acl_idle,acquisition_restart_scan,NULL);
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+/* Main task only: logger receipt excludes an in-flight CreateSync call. */
+static bool cancel_periodic_acquisition(void)
+{
+    return c3_bis_acquisition_cancel_owned(&periodic_acquisition);
+}
+
+#endif
+
+static void
+log_connection_parameters(uint16_t handle, const char *event_name, bool new_session)
+{
+    struct ble_gap_conn_desc desc;
+    int rc = ble_gap_conn_find(handle, &desc);
+
+    if (rc != 0) {
+        ESP_LOGW(TAG, "%s; handle=%u; ble_gap_conn_find rc=%d",
+                 event_name, (unsigned)handle, rc);
+        return;
+    }
+
+    c3_llcp_link_policy_publish(handle, desc.conn_itvl,
+                                 desc.sec_state.encrypted != 0, new_session);
+    ESP_LOGI(TAG,
+             "%s; handle=%u interval=%u*1.25ms latency=%u supervision=%u*10ms",
+             event_name, (unsigned)handle, (unsigned)desc.conn_itvl,
+             (unsigned)desc.conn_latency,
+             (unsigned)desc.supervision_timeout);
+}
+
+static int
+gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            connection_handle = event->connect.conn_handle;
+            c3_bt_probe_link_up(connection_handle);
+            c3_sched_test_link_up();
+            ESP_LOGI(TAG, "ACL connected; public HCI handle=%u",
+                     (unsigned)connection_handle);
+            ESP_LOGI(TAG, "GATT test service ready; read value handle=%u",
+                     (unsigned)test_value_handle);
+            log_connection_parameters(connection_handle, "ACL parameters", true);
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST && CONFIG_BT_NIMBLE_EXT_ADV
+            /* Advertising has completed as a consequence of this connection.
+             * Remove its now-unused set before allocating scan/sync state. */
+            int adv_rc = ble_gap_ext_adv_remove(0);
+            ESP_LOGI(TAG, "remove completed advertising set after ACL connect rc=%d",
+                     adv_rc);
+#endif
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+            start_periodic_sync_probe();
+#endif
+#if CONFIG_C3_CIS_RE_PASSIVE_SCAN_TEST
+            start_passive_scan_test();
+#endif
+            /* A 420 ms central timeout covers fewer than nine ACL intervals.
+             * Request a normal BLE timeout with more margin for RF gaps while
+             * preserving the negotiated interval and latency. */
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(connection_handle, &desc) == 0 &&
+                desc.supervision_timeout < 400u) {
+                struct ble_gap_upd_params params = {
+                    .itvl_min = desc.conn_itvl,
+                    .itvl_max = desc.conn_itvl,
+                    .latency = desc.conn_latency,
+                    .supervision_timeout = 400u,
+                    .min_ce_len = 0u,
+                    .max_ce_len = 0u,
+                };
+                int rc = ble_gap_update_params(connection_handle, &params);
+                ESP_LOGI(TAG, "request ACL supervision timeout=4000ms; rc=%d", rc);
+            }
+        } else {
+            ESP_LOGW(TAG, "connection failed; status=%d",
+                     event->connect.status);
+            start_advertising();
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        c3_llcp_link_policy_publish(BLE_HS_CONN_HANDLE_NONE, 0u, false, true);
+        c3_bt_probe_link_down();
+        c3_sched_test_link_down();
+        ESP_LOGI(TAG, "ACL disconnected; handle=%u reason=%u",
+                 (unsigned)event->disconnect.conn.conn_handle,
+                 (unsigned)event->disconnect.reason);
+        connection_handle = BLE_HS_CONN_HANDLE_NONE;
+        start_advertising();
+        return 0;
+
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        ESP_LOGI(TAG, "connection parameters updated; handle=%u status=%d",
+                 (unsigned)event->conn_update.conn_handle,
+                 event->conn_update.status);
+        if (event->conn_update.status == 0) {
+            log_connection_parameters(event->conn_update.conn_handle,
+                                      "updated ACL parameters", false);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        log_connection_parameters(event->enc_change.conn_handle,
+                                  "ACL encryption state", false);
+        return 0;
+
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+        if (dtm_test_active) {
+            ESP_LOGI(TAG, "advertising stopped for DTM RX test");
+            return 0;
+        }
+#endif
+        ESP_LOGI(TAG, "advertising complete; restarting");
+        start_advertising();
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+static void
+start_advertising(void)
+{
+#if CONFIG_BT_NIMBLE_EXT_ADV
+    static const uint8_t adv_data[] = {
+        0x02, 0x01, 0x06,
+        0x03, 0x03, 0xf0, 0xff,
+        0x10, 0x09, 'C', '3', '-', 'C', 'I', 'S', '-',
+        'b', 'a', 's', 'e', 'l', 'i', 'n', 'e',
+    };
+    const struct ble_gap_ext_adv_params ext_params = {
+        .connectable = 1,
+        .scannable = 1,
+        .legacy_pdu = 1,
+        .itvl_min = BLE_GAP_ADV_FAST_INTERVAL1_MIN,
+        .itvl_max = BLE_GAP_ADV_FAST_INTERVAL1_MAX,
+        .channel_map = 0x07,
+        .own_addr_type = own_addr_type,
+        .primary_phy = BLE_HCI_LE_PHY_1M,
+        .secondary_phy = BLE_HCI_LE_PHY_1M,
+        .tx_power = 127,
+        .sid = 0,
+    };
+    struct os_mbuf *data;
+    int rc;
+
+    rc = ble_gap_ext_adv_configure(0, &ext_params, NULL, gap_event, NULL);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "configuring legacy extended advertising failed: %d", rc);
+        return;
+    }
+    data = os_msys_get_pkthdr(sizeof(adv_data), 0);
+    if (data == NULL || os_mbuf_append(data, adv_data, sizeof(adv_data)) != 0) {
+        if (data != NULL) {
+            os_mbuf_free_chain(data);
+        }
+        ESP_LOGE(TAG, "allocating legacy extended advertising data failed");
+        return;
+    }
+    rc = ble_gap_ext_adv_set_data(0, data);
+    if (rc == 0) {
+        rc = ble_gap_ext_adv_start(0, 0, 0);
+    }
+    if (rc != 0) {
+        ESP_LOGE(TAG, "starting legacy extended advertising failed: %d", rc);
+    } else {
+        ESP_LOGI(TAG, "connectable advertising started (extended API, legacy PDUs)");
+    }
+#else
+    struct ble_hs_adv_fields fields;
+    struct ble_gap_adv_params params;
+    const char *name = "C3-CIS-baseline";
+    int rc;
+
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = (uint8_t *)name;
+    fields.name_len = strlen(name);
+    fields.name_is_complete = 1;
+    fields.uuids16 = (ble_uuid16_t[]) { BLE_UUID16_INIT(C3_TEST_SERVICE_UUID) };
+    fields.num_uuids16 = 1;
+    fields.uuids16_is_complete = 1;
+
+    rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "setting advertising fields failed: %d", rc);
+        return;
+    }
+
+    memset(&params, 0, sizeof(params));
+    params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER,
+                           &params, gap_event, NULL);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "starting advertising failed: %d", rc);
+    } else {
+        ESP_LOGI(TAG, "connectable advertising started");
+    }
+#endif
+}
+
+static void
+on_sync(void)
+{
+    int rc = ble_hs_id_infer_auto(0, &own_addr_type);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "address type inference failed: %d", rc);
+        return;
+    }
+#if C3_CIS_RE_NRF_NATIVE_SOURCE || (CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
+    ESP_LOGI(TAG, "host synchronized; advertising deferred for idle DTM test");
+#elif CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST
+    ESP_LOGI(TAG, "host synchronized; starting connectable advertising for ACL coexistence test");
+    start_advertising();
+#else
+#if C3_CIS_RE_NATIVE_BACKEND
+    ESP_LOGI(TAG, "host synchronized; scan deferred until native callback registration");
+#else
+    ESP_LOGI(TAG, "host synchronized; starting read-only periodic-sync scan");
+    start_periodic_sync_probe();
+#endif
+#endif
+#else
+    start_advertising();
+#endif
+}
+
+static void
+host_task(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "NimBLE host task started");
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+#if C3_CIS_RE_RX_BIS_PROBE
+#include "c3_bis_pdu.h"
+#endif
+static uint32_t rx_sink_count, rx_sink_bad_time, rx_sink_bad_shape;
+static unsigned rx_expected_length = 37;
+static int64_t rx_last_audio_us;
+static bool rx_silence_timeout;
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+static uint32_t rx_prbs_good,rx_prbs_bad;
+#endif
+static uint32_t rx_sink_coarse, rx_sink_fine;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+#if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+/* Diagnostic zeros only: no codec object, PCM storage, or vendor headers. */
+static struct { struct { uint32_t decoded_frames,concealed_frames,decode_errors;
+    void *handle; } channel[2]; } rx_encoded_codec_metrics;
+#define rx_lc3_stereo rx_encoded_codec_metrics
+#else
+static c3_lc3_session_t rx_codec_session;
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+static c3_lc3_decoder_t rx_dual_right;
+static unsigned rx_dual_left_packets,rx_dual_right_packets,rx_dual_pairs,rx_dual_bad;
+static uint16_t rx_dual_left_counter;
+static bool rx_dual_left_seen;
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+#define RX_DUAL_RING_COUNT 8u
+static uint8_t rx_dual_ring[RX_DUAL_RING_COUNT][100];
+static atomic_uint rx_dual_write,rx_dual_read,rx_dual_command,rx_dual_ack;
+static atomic_uint rx_dual_decoded,rx_dual_errors,rx_dual_peak,rx_dual_drops;
+static StaticTask_t rx_dual_task_state;
+static StackType_t rx_dual_task_stack[4096u/sizeof(StackType_t)];
+static TaskHandle_t rx_dual_task_handle;
+static void rx_dual_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        unsigned command=atomic_exchange_explicit(&rx_dual_command,0u,memory_order_acquire);
+        if(command) {
+            esp_audio_err_t rc=command==1u ? c3_lc3_decoder_open_profile(&rx_dual_right,48000u,100u) :
+                c3_lc3_decoder_close(&rx_dual_right);
+            atomic_store_explicit(&rx_dual_ack,rc==ESP_AUDIO_ERR_OK?1u:2u,memory_order_release);
+        }
+        for (;;) {
+            unsigned read=atomic_load_explicit(&rx_dual_read,memory_order_relaxed);
+            if(read==atomic_load_explicit(&rx_dual_write,memory_order_acquire))break;
+            const int16_t *pcm=NULL;size_t bytes=0;
+            if(c3_lc3_decoder_decode(&rx_dual_right,rx_dual_ring[read%RX_DUAL_RING_COUNT],100u,false,&pcm,&bytes)!=C3_LC3_DECODE_OK)
+                atomic_fetch_add_explicit(&rx_dual_errors,1u,memory_order_relaxed);
+            else {
+                unsigned peak=atomic_load_explicit(&rx_dual_peak,memory_order_relaxed);
+                for(unsigned i=0;i<bytes/2u;i++){unsigned magnitude=pcm[i]<0?-(int32_t)pcm[i]:pcm[i];if(magnitude>peak)peak=magnitude;}
+                atomic_store_explicit(&rx_dual_peak,peak,memory_order_relaxed);
+                atomic_fetch_add_explicit(&rx_dual_decoded,1u,memory_order_relaxed);
+            }
+            /* Publish retirement only after decoding the borrowed ring slot. */
+            atomic_store_explicit(&rx_dual_read,read+1u,memory_order_release);
+        }
+    }
+}
+static bool rx_dual_codec_command(unsigned command)
+{
+    if(!rx_dual_task_handle)rx_dual_task_handle=xTaskCreateStatic(rx_dual_worker,"bis2_decode",
+        sizeof(rx_dual_task_stack),NULL,4u,
+        rx_dual_task_stack,&rx_dual_task_state);
+    if(!rx_dual_task_handle)return false;
+    atomic_store_explicit(&rx_dual_ack,0u,memory_order_relaxed);
+    atomic_store_explicit(&rx_dual_command,command,memory_order_release);
+    xTaskNotifyGive(rx_dual_task_handle);
+    int64_t deadline=esp_timer_get_time()+250000;
+    while(!atomic_load_explicit(&rx_dual_ack,memory_order_acquire) && esp_timer_get_time()<deadline)vTaskDelay(1);
+    return atomic_load_explicit(&rx_dual_ack,memory_order_acquire)==1u;
+}
+static bool rx_dual_worker_close(void)
+{
+    int64_t deadline=esp_timer_get_time()+250000;
+    while(atomic_load_explicit(&rx_dual_read,memory_order_acquire)!=atomic_load_explicit(&rx_dual_write,memory_order_acquire) && esp_timer_get_time()<deadline)vTaskDelay(1);
+    if(atomic_load_explicit(&rx_dual_read,memory_order_acquire)!=atomic_load_explicit(&rx_dual_write,memory_order_acquire))return false;
+    return rx_dual_codec_command(2u);
+}
+#endif
+#endif
+#define rx_lc3_stereo rx_codec_session.decoder
+#endif
+#define rx_lc3_decoder rx_lc3_stereo.channel[0]
+static unsigned rx_audio_channels=1;
+static uint32_t rx_stereo_distinct,rx_stereo_pair_errors;
+static uint32_t rx_lc3_max_us, rx_lc3_pcm_bytes, rx_lc3_peak;
+static c3_bis_delivery_sequence_t rx_delivery_sequence;
+static uint32_t rx_lc3_missing, rx_lc3_duplicates, rx_lc3_resync;
+static uint32_t rx_lc3_gap_bursts[8], rx_lc3_stale, rx_lc3_long_gaps;
+static uint32_t rx_lc3_selected_sub[3], rx_lc3_forced_recovered, rx_lc3_forced_first_hits;
+static uint32_t rx_timing_samples, rx_timing_bad, rx_timing_late;
+static uint64_t rx_queue_sum, rx_queue_max, rx_ready_max;
+static c3_bis_sdu_task_stats_t rx_sdu_stats;
+static uint32_t rx_sdu_consumed;
+static c3_bis_timing_t rx_stream_timing;
+static uint32_t rx_presentation_late;
+static int64_t rx_presentation_min_margin=INT64_MAX;
+static uint32_t rx_lc3_loss_run;
+static uint8_t rx_loss_channel_map[5];
+static uint32_t rx_loss_aa,rx_loss_map_bad;
+static uint32_t rx_loss_channel_valid[37],rx_loss_channel_lost[37];
+/* Task-only bounded diagnostic. Fingerprints identify fixture frames, not CRC validity. */
+static struct {
+    uint32_t before,after;
+    uint16_t counter,count;
+    uint8_t before_valid,after_valid;
+} rx_loss_bursts[256];
+static unsigned rx_loss_burst_count,rx_loss_burst_overflow;
+static uint32_t rx_last_frame_fingerprint;
+static bool rx_last_frame_seen;
+static uint32_t rx_frame_fingerprint(const uint8_t *payload,unsigned length)
+{
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<length;++i) hash=(hash^payload[i])*16777619u;
+    return hash;
+}
+static c3_bis_frame_sink_t rx_app_sink;
+#if C3_CIS_RE_APP_STOP_FRAMES > 0
+static bool rx_app_stop_sent;
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+static void receiver_native_poll(void)
+{
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_poll(); /* Optional diagnostic foreign-task activity. */
+#endif
+    c3_native_receiver_service_t service;
+    receiver_native_result(c3_native_receiver_service(esp_timer_get_time(),&service));
+}
+#endif
+static void rx_application_frame(const c3_bis_receiver_frame_t *frame, void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_frame(frame);
+#endif
+    receiver_native_result(c3_native_receiver_frame(frame));
+#endif
+    (void)c3_bis_frame_sink_accept(&rx_app_sink,frame);
+#if C3_CIS_RE_APP_STOP_FRAMES > 0
+    if (!rx_app_stop_sent && rx_session_number==1u && rx_app_sink.valid>=C3_CIS_RE_APP_STOP_FRAMES) {
+        rx_app_stop_sent=true;
+#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE && !C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL
+        if (!c3_native_iso_probe_terminate())
+#else
+        if (!receiver_native_big || esp_ble_iso_big_terminate(receiver_native_big)!=ESP_OK)
+#endif
+            ESP_LOGE(TAG,"native BIG terminate rejected");
+#else
+        (void)c3_bis_receiver_request_stop();
+#endif
+    }
+#endif
+}
+static void rx_sdu_drain(void)
+{
+    c3_bis_sdu_delivery_t delivery;
+    /* One decode per service call: return to the RF record drain between frames. */
+    if (!c3_bis_rx_sdu_take(&delivery)) return;
+    c3_bis_sdu_slot_t out=delivery.sdu;
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    uint64_t reference=delivery.anchor_hus;
+#endif
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+    c3_rx_completion_trace_sdu(out.counter,out.valid);
+#endif
+    ++rx_sdu_consumed;
+    uint16_t missing=0;
+    c3_bis_sequence_result_t sequence;
+    if(!c3_bis_receiver_delivery(&rx_delivery_sequence,&delivery,&sequence,&missing)) {
+        ++rx_sink_bad_shape;
+        return;
+    }
+    if (sequence==C3_BIS_SEQUENCE_DUPLICATE) { ++rx_lc3_duplicates; return; }
+    if (sequence==C3_BIS_SEQUENCE_STALE) { ++rx_lc3_stale; return; }
+    /* A gap here means the handoff lost records, not ordinary RF loss. */
+    if (missing) { ++rx_lc3_resync; ++rx_lc3_long_gaps; }
+    c3_bis_channel_t channel_state;
+    uint8_t first_channel;
+    if(c3_bis_channel_event(&channel_state,rx_loss_channel_map,rx_loss_aa,out.counter,&first_channel)) {
+        if(out.valid) ++rx_loss_channel_valid[first_channel];
+        else ++rx_loss_channel_lost[first_channel];
+    } else ++rx_loss_map_bad;
+    if (!out.valid) {
+        if(!rx_lc3_loss_run) {
+            if(rx_loss_burst_count<256u) {
+                rx_loss_bursts[rx_loss_burst_count].counter=out.counter;
+                rx_loss_bursts[rx_loss_burst_count].before=rx_last_frame_fingerprint;
+                rx_loss_bursts[rx_loss_burst_count].before_valid=rx_last_frame_seen;
+            } else ++rx_loss_burst_overflow;
+        }
+        ++rx_lc3_missing; ++rx_lc3_loss_run;
+        if(rx_loss_burst_count<256u)
+            rx_loss_bursts[rx_loss_burst_count].count=rx_lc3_loss_run;
+    }
+    else if (rx_lc3_loss_run) {
+        if(rx_loss_burst_count<256u) {
+            rx_loss_bursts[rx_loss_burst_count].after=rx_frame_fingerprint(out.payload,out.length);
+            rx_loss_bursts[rx_loss_burst_count].after_valid=1;
+            ++rx_loss_burst_count;
+        }
+        unsigned bucket=rx_lc3_loss_run<8u ? rx_lc3_loss_run-1u : 7u;
+        ++rx_lc3_gap_bursts[bucket];
+        rx_lc3_loss_run=0;
+    }
+    if(out.valid) {
+        rx_last_frame_fingerprint=rx_frame_fingerprint(out.payload,out.length);
+        rx_last_frame_seen=true;
+    }
+    if (out.valid && out.subevent<3u) ++rx_lc3_selected_sub[out.subevent];
+#if C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY
+    if (out.valid && (C3_CIS_RE_RX_GROUP_TRIPLE ?
+        (out.subevent>0u && out.subevent<3u) :
+        out.subevent==(C3_CIS_RE_RX_ADJACENT_PAIR ? 1u : 2u)) &&
+        out.counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
+        ++rx_lc3_forced_recovered;
+    if (out.valid && out.subevent==0u && out.counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
+        ++rx_lc3_forced_first_hits;
+#endif
+#if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    /* Public native SDU callback already ran above. No codec calls in this mode. */
+    return;
+#else
+    const int16_t *pcm=NULL;
+    size_t bytes=0;
+    int64_t begin=esp_timer_get_time();
+    c3_lc3_decode_result_t rc=c3_lc3_session_decode(&rx_codec_session,
+        out.valid ? out.payload : NULL,out.valid ? out.length : 0,out.valid,&pcm,&bytes);
+    if (rx_audio_channels==2u) {
+        if (rc!=C3_LC3_DECODE_OK) ++rx_stereo_pair_errors;
+        else if (out.valid) {
+            for (unsigned i=0;i<rx_lc3_stereo.samples_per_channel;i++) {
+                if (pcm[2*i]!=pcm[2*i+1]) { ++rx_stereo_distinct;break; }
+            }
+        }
+    }
+    uint32_t elapsed=(uint32_t)(esp_timer_get_time()-begin);
+    if (elapsed>rx_lc3_max_us) rx_lc3_max_us=elapsed;
+    if (rc!=C3_LC3_DECODE_OK) return;
+#if C3_CIS_RE_I2S_PLAYBACK
+    (void)c3_bis_pcm_output_push(pcm,bytes);
+#endif
+    uint32_t coarse,fine;
+    c3_bt_probe_time_read(&coarse,&fine);
+    uint64_t ready=((uint64_t)coarse*625u+fine+C3_BT_CLOCK_WRAP_HUS-reference)%C3_BT_CLOCK_WRAP_HUS;
+    if (ready<200000u) {
+        if (ready>rx_ready_max) rx_ready_max=ready;
+        if (ready>20000u) ++rx_timing_late;
+        uint64_t target=(delivery.presentation_hus+C3_BT_CLOCK_WRAP_HUS-reference)%C3_BT_CLOCK_WRAP_HUS;
+        int64_t margin=(int64_t)target-(int64_t)ready;
+        if (margin<rx_presentation_min_margin) rx_presentation_min_margin=margin;
+        if (margin<0) ++rx_presentation_late;
+    } else ++rx_timing_bad;
+    rx_lc3_pcm_bytes+=bytes;
+    for (unsigned i=0;i<bytes/sizeof(int16_t);++i) {
+        int32_t value=pcm[i];
+        uint32_t magnitude=value<0 ? (uint32_t)-value : (uint32_t)value;
+        if (magnitude>rx_lc3_peak) rx_lc3_peak=magnitude;
+    }
+#endif
+}
+static int64_t rx_observe_min = INT64_MAX, rx_observe_max = INT64_MIN;
+static uint16_t rx_anchor_uncertainty;
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+static struct {
+    uint8_t payload[C3_BIS_SDU_BYTES], header, length;
+    uint32_t event;
+} rx_first_payloads[4];
+static unsigned rx_first_count;
+#endif
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+static c3_big_control_watch_t rx_control_watch;
+static bool rx_terminate_received;
+static c3_big_terminate_ind_t rx_termination;
+#if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
+static bool rx_drop_control_chosen;
+static uint16_t rx_drop_control_instant;
+#endif
+#endif
+static void rx_session_task_reset(void)
+{
+    rx_last_audio_us = 0;rx_silence_timeout=false;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    rx_sink_count = 0;
+    rx_sink_bad_time = 0;
+    rx_sink_bad_shape = 0;
+    rx_sink_coarse = 0;
+    rx_sink_fine = 0;
+    rx_lc3_max_us = 0;
+    rx_lc3_pcm_bytes = 0;
+    rx_lc3_peak = 0;
+    rx_delivery_sequence = (c3_bis_delivery_sequence_t){0};
+    rx_lc3_missing = 0;
+    rx_lc3_duplicates = 0;
+    rx_lc3_resync = 0;
+    rx_lc3_stale = 0;
+    rx_lc3_long_gaps = 0;
+    rx_lc3_forced_recovered = 0;
+    rx_lc3_forced_first_hits = 0;
+    rx_timing_samples = 0;
+    rx_timing_bad = 0;
+    rx_timing_late = 0;
+    rx_queue_sum = 0;
+    rx_queue_max = 0;
+    rx_ready_max = 0;
+    rx_sdu_consumed = 0;
+    rx_presentation_late = 0;
+    rx_lc3_loss_run = 0;
+    rx_loss_map_bad = 0;
+    rx_loss_burst_count = 0;
+    rx_loss_burst_overflow = 0;
+    rx_last_frame_fingerprint = 0;
+    rx_last_frame_seen = 0;
+    memset(&rx_lc3_gap_bursts, 0, sizeof rx_lc3_gap_bursts);
+    memset(&rx_lc3_selected_sub, 0, sizeof rx_lc3_selected_sub);
+    memset(&rx_sdu_stats, 0, sizeof rx_sdu_stats);
+    memset(&rx_loss_channel_valid, 0, sizeof rx_loss_channel_valid);
+    memset(&rx_loss_channel_lost, 0, sizeof rx_loss_channel_lost);
+    memset(&rx_loss_bursts, 0, sizeof rx_loss_bursts);
+    rx_presentation_min_margin = rx_observe_min = INT64_MAX;
+    rx_observe_max = INT64_MIN;
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    rx_first_count = 0;
+#endif
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    memset(&rx_control_watch, 0, sizeof rx_control_watch);
+    rx_terminate_received = false;
+    rx_termination = (c3_big_terminate_ind_t){0};
+#if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
+    rx_drop_control_chosen = false;
+#endif
+#endif
+}
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+static bool rx_publish_control_map(const c3_big_channel_map_ind_t *map,uint8_t cssn,void *context)
+{ (void)context;return c3_rx_param_probe_publish_map(map,cssn); }
+#endif
+static void rx_payload_sink(const uint8_t *payload, unsigned length,
+                            uint32_t event, uint32_t coarse, uint32_t fine,
+                            uint8_t header, uint16_t bis_counter,
+                            uint32_t anchor_coarse, uint32_t anchor_fine,
+                            uint16_t uncertainty_hus, uint8_t subevent, void *context)
+{
+    (void)context;
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    if (subevent == (C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 3u : 2u)) {
+        c3_big_control_packet_t control;
+        if (c3_big_control_packet_decode(header,payload,length,bis_counter,&control)) {
+            c3_bis_header_t control_header={.cssn=control.cssn};
+            c3_big_terminate_ind_t termination=control.termination;
+            if (control.kind==C3_BIG_CONTROL_TERMINATE) {
+                c3_big_control_apply_result_t applied=c3_big_control_apply(&control,
+                    &rx_control_watch,&rx_terminate_received,&rx_termination,rx_publish_control_map,NULL);
+                if (applied==C3_BIG_CONTROL_APPLY_TERMINATE) {
+                    ESP_LOGI("c3_big_control","BIG termination received counter=%u cssn=%u reason=%02x instant=%u",
+                        bis_counter,control_header.cssn,termination.reason,termination.instant);
+                }
+                return;
+            }
+            c3_big_channel_map_ind_t update=control.map;
+            c3_big_map_result_t result=control.map_result;
+            if(result==C3_BIG_MAP_OK) {
+#if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
+                if(!rx_drop_control_chosen) { rx_drop_control_chosen=true;rx_drop_control_instant=update.instant; }
+                if(rx_session_number == 1u && update.instant==rx_drop_control_instant) {
+                    ESP_LOGI("c3_big_control","injected control loss counter=%u cssn=%u instant=%u",bis_counter,control_header.cssn,update.instant);
+                    return;
+                }
+#endif
+                bool published=c3_big_control_apply(&control,&rx_control_watch,
+                    &rx_terminate_received,&rx_termination,rx_publish_control_map,NULL)==C3_BIG_CONTROL_APPLY_MAP;
+                if(!published) ESP_LOGE("c3_big_control", "map mailbox busy/fault counter=%u",bis_counter);
+                ESP_LOGI("c3_big_control", "map counter=%u cssn=%u instant=%u map=%02x%02x%02x%02x%02x",
+                    bis_counter,control_header.cssn,update.instant,update.channel_map[0],update.channel_map[1],
+                    update.channel_map[2],update.channel_map[3],update.channel_map[4]);
+            } else ESP_LOGI("c3_big_control", "control counter=%u cssn=%u opcode=%u length=%u result=%u",
+                    bis_counter,control_header.cssn,length?payload[0]:255u,length,result);
+        }
+        return; /* Control never enters the LC3 worker or audio phase tracker. */
+    }
+#endif
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    if (rx_terminate_received) return;
+#endif
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+    c3_bis_header_t dual_header;
+    c3_bis_header_decode((uint16_t)header|((uint16_t)length<<8),&dual_header);
+    if(subevent==1u) {
+        if(!payload || length!=100u || !c3_bis_header_is_unframed_audio(&dual_header)) {++rx_dual_bad;return;}
+        ++rx_dual_right_packets;
+        if(rx_dual_left_seen && rx_dual_left_counter==bis_counter)++rx_dual_pairs;
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+        unsigned write=atomic_load_explicit(&rx_dual_write,memory_order_relaxed);
+        if(write-atomic_load_explicit(&rx_dual_read,memory_order_acquire)>=RX_DUAL_RING_COUNT)
+            atomic_fetch_add_explicit(&rx_dual_drops,1u,memory_order_relaxed);
+        else {
+            memcpy(rx_dual_ring[write%RX_DUAL_RING_COUNT],payload,100u);
+            atomic_store_explicit(&rx_dual_write,write+1u,memory_order_release);
+            xTaskNotifyGive(rx_dual_task_handle);
+        }
+#endif
+        return; /* Do not misreport BIS2 as an extra BIS1 copy through public API. */
+    }
+    if(subevent==0u && payload && length==100u && c3_bis_header_is_unframed_audio(&dual_header)){
+        ++rx_dual_left_packets;rx_dual_left_counter=bis_counter;rx_dual_left_seen=true;
+    }
+#endif
+    (void)subevent;
+    bool header_ok;
+#if C3_CIS_RE_RX_BIS_PROBE
+    c3_bis_header_t bis;
+    c3_bis_header_decode((uint16_t)header | ((uint16_t)length << 8), &bis);
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    header_ok = c3_bis_header_is_unframed_audio(&bis);
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    if(header_ok) c3_big_control_watch_audio(&rx_control_watch,bis_counter,bis.cssn);
+    if(rx_control_watch.fault) return; /* Drain native ownership without decoding untrusted audio. */
+#endif
+#else
+    header_ok = bis.llid == 0u && bis.cssn == 0u && bis.cstf == 0u && bis.rfu == 0u;
+#endif
+#else
+    header_ok = header == 0x12u || header == 0x1au;
+#endif
+    if (payload == NULL || length != rx_expected_length || event == 0u || !header_ok)
+        ++rx_sink_bad_shape;
+    if (coarse > 0x0fffffffu || fine > 624u) ++rx_sink_bad_time;
+    if (rx_sink_count != 0u) {
+        uint32_t delta = (coarse - rx_sink_coarse) & 0x0fffffffu;
+        if (delta >= 0x08000000u || (delta == 0u && fine < rx_sink_fine))
+            ++rx_sink_bad_time;
+    }
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+    bool match=payload && length==155u;
+    uint16_t lfsr=0x1ff;
+    for (unsigned i=0; match && i<length; ++i) {
+        uint8_t value=0;
+        for (unsigned bit=0; bit<8; ++bit) {
+            value|=(lfsr&1u)<<bit;
+            unsigned feedback=(lfsr^(lfsr>>4))&1u;
+            lfsr=(lfsr>>1)|(feedback<<8);
+        }
+        if(payload[i]!=value) match=false;
+    }
+    if(match) ++rx_prbs_good; else ++rx_prbs_bad;
+#endif
+    rx_sink_coarse = coarse;
+    rx_sink_fine = fine;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    uint32_t task_coarse, task_fine;
+    c3_bt_probe_time_read(&task_coarse, &task_fine);
+    uint64_t observed = (uint64_t)coarse * 625u + fine;
+    uint64_t anchor = (uint64_t)anchor_coarse * 625u + anchor_fine;
+    uint64_t task_time = (uint64_t)task_coarse * 625u + task_fine;
+    uint64_t queued = (task_time + C3_BT_CLOCK_WRAP_HUS - observed) % C3_BT_CLOCK_WRAP_HUS;
+    uint64_t offset = (observed + C3_BT_CLOCK_WRAP_HUS - anchor) % C3_BT_CLOCK_WRAP_HUS;
+    int64_t signed_offset = offset < C3_BT_CLOCK_WRAP_HUS / 2 ?
+                            (int64_t)offset : (int64_t)offset - C3_BT_CLOCK_WRAP_HUS;
+    bool timing_ok = queued < 200000u && signed_offset > -20000 && signed_offset < 20000;
+    if (timing_ok) {
+        ++rx_timing_samples;
+        rx_queue_sum += queued;
+        if (queued > rx_queue_max) rx_queue_max = queued;
+        if (signed_offset < rx_observe_min) rx_observe_min = signed_offset;
+        if (signed_offset > rx_observe_max) rx_observe_max = signed_offset;
+        rx_anchor_uncertainty = uncertainty_hus;
+    } else ++rx_timing_bad;
+    if (payload != NULL && length == rx_expected_length && header_ok &&
+        (C3_CIS_RE_NATIVE_PAYLOAD_ONLY || rx_lc3_decoder.handle != NULL)) {
+        /* Task-only source liveness, distinct from presentation/PLC timing.
+         * A duplicate is still evidence that this broadcast is present. */
+        if (coarse <= 0x0fffffffu && fine <= 624u)
+            rx_last_audio_us = esp_timer_get_time();
+#if C3_BIS_COMPONENT_RX_START
+        (void)c3_bis_audio_offer(header,payload,length,rx_expected_length,
+            bis_counter,anchor,subevent);
+#else
+        c3_bis_sdu_task_submit(bis_counter,anchor,subevent,payload,(uint8_t)length);
+#endif
+
+    }
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    if (rx_first_count < 4 && payload != NULL && length <= sizeof(rx_first_payloads[0].payload)) {
+        unsigned index = rx_first_count++;
+        memcpy(rx_first_payloads[index].payload, payload, length);
+        rx_first_payloads[index].event = event;
+        rx_first_payloads[index].header = header;
+        rx_first_payloads[index].length = (uint8_t)length;
+    }
+#endif
+    ++rx_sink_count;
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+typedef struct { int64_t begin_us,next_summary_us; } rx_loop_context_t;
+static void rx_loop_poll(void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_BACKEND
+    receiver_native_poll();
+#endif
+}
+static void rx_loop_consume(void *context)
+{
+    (void)context;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    rx_sdu_drain();
+#endif
+}
+static uint32_t rx_session_timeout_ms(void)
+{
+#if C3_CIS_RE_NATIVE_BACKEND
+    return c3_native_receiver_timeout_ms();
+#else
+    return C3_CIS_RE_RX_SILENCE_MS;
+#endif
+}
+static bool rx_loop_stop(void *context)
+{
+    rx_loop_context_t *state=context;
+    c3_bis_rx_policy_input_t policy={.begin_us=state->begin_us,
+        .now_us=esp_timer_get_time(),.silence_ms=rx_session_timeout_ms()};
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    policy.application_stop=c3_bis_receiver_stop_requested();
+#endif
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    policy.terminated=rx_terminate_received;
+    policy.map_fault=c3_rx_param_probe_map_fault();
+#endif
+#if C3_CIS_RE_RX_SILENCE_MS > 0 || C3_CIS_RE_NATIVE_BACKEND
+    policy.last_audio_us=rx_last_audio_us;
+#endif
+    c3_big_control_watch_t *watch=NULL;
+    uint16_t counter=0;
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    watch=&rx_control_watch;
+    counter=c3_rx_param_probe_bis_counter();
+#endif
+    c3_bis_rx_supervision_t supervision=c3_bis_rx_supervise(&policy,watch,counter);
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    if (supervision.control_fault) {
+        ESP_LOGE(TAG,"Unheard BIG control CSSN=%u first_counter=%u now=%u; stopping owned RX",
+            rx_control_watch.pending_cssn,rx_control_watch.first_counter,counter);
+        c3_rx_param_probe_map_fail();
+    }
+#endif
+    c3_bis_rx_stop_reason_t stop=supervision.reason;
+    if (stop!=C3_BIS_RX_CONTINUE) {
+        if (stop==C3_BIS_RX_STOP_APPLICATION) ESP_LOGI(TAG,"Application requested owned RX stop");
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+        else if (stop==C3_BIS_RX_STOP_TERMINATION)
+            ESP_LOGI(TAG,"BIG termination policy reason=%02x instant=%u; stopping owned RX",
+                rx_termination.reason,rx_termination.instant);
+#endif
+        else if (stop==C3_BIS_RX_STOP_MAP) ESP_LOGE(TAG,"BIG map instant missed/conflict; stopping owned RX");
+#if C3_CIS_RE_RX_SILENCE_MS > 0 || C3_CIS_RE_NATIVE_BACKEND
+        else if (stop==C3_BIS_RX_STOP_SILENCE) {
+            rx_silence_timeout=true;
+            int64_t reference=policy.last_audio_us ? policy.last_audio_us : policy.begin_us;
+            ESP_LOGW(TAG,"BIS audio silence policy elapsed_ms=%" PRId64 "; stopping owned RX",
+                (policy.now_us-reference)/1000);
+        }
+#endif
+        else ESP_LOGE(TAG,"RX policy invalid clock; stopping owned RX");
+        return true;
+    }
+    int64_t rx_now_us=policy.now_us;
+    (void)rx_now_us;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    if (rx_now_us >= state->next_summary_us) {
+        state->next_summary_us = rx_now_us + 2000000;
+        c3_rx_phase_stats_t phase;
+        c3_rx_param_probe_phase_stats(&phase);
+        ESP_LOGI(TAG, "RX progress events=%" PRIu32 " decoded=%" PRIu32
+                 " missing=%" PRIu32 " errors=%" PRIu32 " phase_hus=%" PRId32 " pcm_peak=%" PRIu32
+                 " scheduled_skips=%" PRIu32 " skip_batches=%" PRIu32 " skip_max=%" PRIu32,
+                 c3_rx_param_probe_event_number(), rx_lc3_decoder.decoded_frames,
+                 rx_lc3_missing, rx_lc3_decoder.decode_errors, phase.filtered_hus, rx_lc3_peak,
+                 phase.scheduled_skips,phase.skip_batches,phase.maximum_skip_batch);
+#if C3_CIS_RE_I2S_PLAYBACK
+        c3_bis_pcm_output_log_progress();
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+        ESP_LOGI(TAG,"BIS2 worker decoded=%u errors=%u peak=%u drops=%u pending=%u stack=%u",
+            atomic_load(&rx_dual_decoded),atomic_load(&rx_dual_errors),atomic_load(&rx_dual_peak),
+            atomic_load(&rx_dual_drops),atomic_load(&rx_dual_write)-atomic_load(&rx_dual_read),
+            (unsigned)uxTaskGetStackHighWaterMark(rx_dual_task_handle));
+#endif
+        ESP_LOGI(TAG,"Dual BIS first-copy left=%u right=%u pairs=%u bad=%u",rx_dual_left_packets,rx_dual_right_packets,rx_dual_pairs,rx_dual_bad);
+#endif
+#endif
+    }
+#else
+    (void)state->next_summary_us;
+#endif
+    return false;
+}
+#endif
+
+static bool
+run_dtm_rx_test(void)
+{
+    unsigned result = 0;
+    int rc;
+
+#if C3_BIS_COMPONENT_RX_START
+    /* Suppress advertising restart while any partial RX backing is retained. */
+    dtm_test_active=true;
+    c3_native_rx_receipt_t opened;
+    esp_err_t open_rc=c3_native_receiver_start_rx(&rx_stream_timing,rx_payload_sink,NULL,
+        acquisition_acl_idle,NULL,&opened);
+    if(open_rc!=ESP_OK) {
+        ESP_LOGE(TAG,"Native RX bootstrap refused rc=%d stage=%u worker=%u sink=%u listener=%u owner=%u event=%08" PRIx32 "; ownership retained",
+            open_rc,(unsigned)opened.stage,opened.worker_started,opened.sink_installed,
+            opened.open.listener_installed,opened.open.owner_installed,opened.open.start.result);
+        return false;
+    }
+    result=opened.open.start.result;
+    ESP_LOGI(TAG,"Component native RX ready stage=%u",(unsigned)opened.stage);
+#else
+    /* The diagnostic boot never starts advertising. Wait for host sync. */
+#if !CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    vTaskDelay(pdMS_TO_TICKS(8000u));
+#endif
+    if (!ble_hs_synced() || connection_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGW(TAG, "DTM RX skipped: host not idle and synchronized");
+        return false;
+    }
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+    esp_err_t probe_rc = c3_rx_param_probe_init();
+    if (probe_rc != ESP_OK) {
+        ESP_LOGE(TAG, "RX probe setup failed: %s", esp_err_to_name(probe_rc));
+        start_advertising();
+        return false;
+    }
+#endif
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    if (c3_bis_rx_sdu_start(&rx_stream_timing)!=ESP_OK) {
+        ESP_LOGE(TAG,"SDU task start failed");
+        return false;
+    }
+#endif
+    c3_dtm_probe_set_sink(rx_payload_sink, NULL);
+#endif
+#if C3_CIS_RE_RX_FIXED_CHANNEL >= 0
+    if(c3_dtm_probe_prepare_payload_capacity()<155u) {
+        ESP_LOGE(TAG,"Fixed-channel 155-byte payload capacity unavailable");
+        c3_rx_param_probe_stop_timer();
+        return false;
+    }
+    rx_expected_length=155u;
+    ESP_LOGI(TAG,"Synthetic fixed-channel source check: BLE channel=%u AA=57da3e36 CRC=9c64c0 length<=155",
+        (unsigned)C3_CIS_RE_RX_FIXED_CHANNEL);
+#endif
+    dtm_test_active = true;
+
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    c3_bis_rx_open_t open_receipt={0};
+    if (!c3_bis_rx_open(19u,2u,&open_receipt)) {
+        ESP_LOGE(TAG,"RX open refused listener=%d installed=%u owner=%u submit=%d confirmed=%u event=%08" PRIx32,
+            open_receipt.listener_rc,open_receipt.listener_installed,open_receipt.owner_installed,
+            open_receipt.start.submit_rc,open_receipt.start.confirmed,open_receipt.start.result);
+        /* Retain partial setup; no blind listener teardown or advertising. */
+        return false;
+    }
+    result=open_receipt.start.result;
+#else
+    rc = c3_bis_rx_host_listen_start();
+    if (rc != 0) {
+        dtm_test_active = false;
+        ESP_LOGE(TAG, "DTM listener registration failed: %d", rc);
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+        c3_rx_param_probe_stop_timer();
+#endif
+        return false;
+    }
+#if C3_CIS_RE_RX_STATIC_OWNER
+    if (!c3_rx_owner_install()) {
+        ESP_LOGE(TAG, "Static RX owner installation refused");
+        dtm_test_active = false;
+        c3_rx_param_probe_stop_timer();
+        c3_bis_rx_host_listen_stop();
+        start_advertising();
+        return false;
+    }
+#endif
+    c3_bis_rx_start_t start_receipt={0};
+    bool start_confirmed=c3_bis_rx_start(19u,2u,&start_receipt);
+    rc=start_receipt.submit_rc;
+    if (rc != 0) {
+        dtm_test_active = false;
+        ESP_LOGE(TAG, "DTM RX start failed: %d", rc);
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+        c3_rx_param_probe_stop_timer();
+#endif
+        c3_bis_rx_host_listen_stop();
+        start_advertising();
+        return false;
+    }
+    result=start_receipt.result;
+    if (!start_confirmed) {
+        ESP_LOGE(TAG, "DTM RX start not confirmed: event=%08x", result);
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+        c3_rx_param_probe_stop_timer();
+#endif
+        c3_bis_rx_host_listen_stop();
+        return false;
+    }
+#endif
+#endif
+    c3_bis_receiver_receiving();
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    ESP_LOGI(TAG, "live BIS RX started: PHY=2M run_seconds=%u (0=unlimited)",
+             (unsigned)C3_CIS_RE_RX_RUN_SECONDS);
+    const int64_t rx_begin_us = esp_timer_get_time();
+#if CONFIG_FREERTOS_HZ >= 1000
+    const unsigned drain_period_ms = 1;
+#else
+    const unsigned drain_period_ms = 10;
+#endif
+#else
+    ESP_LOGI(TAG, "DTM RX started: confirmed status=0 channel=19 PHY=2M window=15s");
+    const unsigned iterations = 1500;
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    rx_loop_context_t loop_context={rx_begin_us,rx_begin_us+2000000};
+    const c3_bis_rx_loop_hooks_t loop_hooks={rx_loop_poll,rx_loop_consume,rx_loop_stop};
+    c3_bis_rx_session_receipt_t session_receipt;
+    if(!c3_bis_rx_session_run(&loop_hooks,&loop_context,rx_begin_us,
+        C3_CIS_RE_RX_RUN_SECONDS,drain_period_ms,&rx_sdu_stats,rx_sdu_drain,&session_receipt)) {
+        ESP_LOGE(TAG,"Radio session refused stage=%u; retaining ownership",(unsigned)session_receipt.stage);
+        return false;
+    }
+    c3_bis_rx_finish_t finish=session_receipt.finish;
+#if C3_CIS_RE_I2S_PLAYBACK
+    if(c3_bis_pcm_output_end()!=ESP_OK) {
+        ESP_LOGE(TAG,"I2S drain failed; retaining session");return false;
+    }
+#endif
+    rc=finish.end.submit_rc;result=finish.end.result;
+    bool confirmed=true;
+#else
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    rx_loop_context_t loop_context={rx_begin_us,rx_begin_us+2000000};
+    const c3_bis_rx_loop_hooks_t loop_hooks={rx_loop_poll,rx_loop_consume,rx_loop_stop};
+    if (!c3_bis_rx_loop(&loop_hooks,&loop_context,rx_begin_us,
+            C3_CIS_RE_RX_RUN_SECONDS,drain_period_ms)) {
+        ESP_LOGE(TAG,"Live RX loop invocation refused; retaining ownership");return false;
+    }
+#else
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    for (;;) {
+#else
+    for (unsigned i = 0; i < iterations; ++i) {
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+        receiver_native_poll();
+#endif
+        c3_dtm_probe_drain();
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+        c3_rx_completion_trace_drain();
+#endif
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+        rx_sdu_drain();
+        if (c3_bis_receiver_stop_requested()) {
+            ESP_LOGI(TAG,"Application requested owned RX stop");
+            break;
+        }
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+        if (rx_terminate_received) {
+            ESP_LOGI(TAG,"BIG termination policy reason=%02x instant=%u; stopping owned RX",
+                rx_termination.reason,rx_termination.instant);
+            break;
+        }
+        if(!c3_big_control_watch_tick(&rx_control_watch,c3_rx_param_probe_bis_counter())) {
+            ESP_LOGE(TAG,"Unheard BIG control CSSN=%u first_counter=%u now=%u; stopping owned RX",
+                rx_control_watch.pending_cssn,rx_control_watch.first_counter,c3_rx_param_probe_bis_counter());
+            c3_rx_param_probe_map_fail();
+        }
+        if(c3_rx_param_probe_map_fault()) {
+            ESP_LOGE(TAG,"BIG map instant missed/conflict; stopping owned RX");
+            break;
+        }
+#endif
+        int64_t rx_now_us = esp_timer_get_time();
+#if C3_CIS_RE_RX_SILENCE_MS > 0 || C3_CIS_RE_NATIVE_BACKEND
+        int64_t live_reference_us = rx_last_audio_us ? rx_last_audio_us : rx_begin_us;
+        if (rx_now_us - live_reference_us >= (int64_t)rx_session_timeout_ms() * 1000) {
+            rx_silence_timeout=true;
+            ESP_LOGW(TAG,"BIS audio silence policy elapsed_ms=%" PRId64 "; stopping owned RX",
+                (rx_now_us-live_reference_us)/1000);
+            break;
+        }
+#endif
+        if (C3_CIS_RE_RX_RUN_SECONDS != 0u &&
+            rx_now_us - rx_begin_us >= (int64_t)C3_CIS_RE_RX_RUN_SECONDS * 1000000) {
+            ESP_LOGI(TAG, "RX configured time limit reached; requesting stock TestEnd");
+            break;
+        }
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+        if (rx_now_us >= rx_next_summary_us) {
+            rx_next_summary_us = rx_now_us + 2000000;
+            c3_rx_phase_stats_t phase;
+            c3_rx_param_probe_phase_stats(&phase);
+            ESP_LOGI(TAG, "RX progress events=%" PRIu32 " decoded=%" PRIu32
+                     " missing=%" PRIu32 " errors=%" PRIu32 " phase_hus=%" PRId32 " pcm_peak=%" PRIu32
+                 " scheduled_skips=%" PRIu32 " skip_batches=%" PRIu32 " skip_max=%" PRIu32,
+                     c3_rx_param_probe_event_number(), rx_lc3_decoder.decoded_frames,
+                     rx_lc3_missing, rx_lc3_decoder.decode_errors, phase.filtered_hus, rx_lc3_peak,
+                 phase.scheduled_skips,phase.skip_batches,phase.maximum_skip_batch);
+        }
+#else
+        (void)rx_next_summary_us;
+#endif
+        if (c3_rx_param_probe_completion_quota_reached()) {
+            ESP_LOGI(TAG, "RX completion quota reached; requesting stock TestEnd");
+            /* Stock stop branches on raw test state+42. Immediate quota
+             * stop missed its completion in a queued/start transition.
+             * Task-only settling experiment; not a hardware RX bound. */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            break;
+        }
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+        vTaskDelay(pdMS_TO_TICKS(drain_period_ms));
+#else
+        vTaskDelay(pdMS_TO_TICKS(10u));
+#endif
+    }
+#endif
+    c3_bis_receiver_stopping();
+    c3_bis_rx_host_receipt_clear();
+    result = 0u;
+#if C3_CIS_RE_RX_OWNED_STOP
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    if (!c3_bis_rx_retire(&loop_hooks,&loop_context)) {
+        ESP_LOGE(TAG,"Owned shutdown timed out; retaining receive object and ownership");
+        c3_dtm_probe_log();
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+        /* Read-only SPSC snapshot; retain all native ownership on failure. */
+        c3_rx_completion_trace_log();
+#endif
+        return false;
+    }
+#else
+    c3_radio_callback_probe_request_stop();
+    int64_t stop_deadline_us=esp_timer_get_time()+250000;
+    while (!c3_radio_callback_probe_stop_retired() && esp_timer_get_time()<stop_deadline_us) {
+        /* Final callbacks can copy payloads while ownership retires. Keep the
+         * producer handoff live before its8ms SDU deadline, not after HCI end. */
+#if C3_CIS_RE_NATIVE_BACKEND
+        receiver_native_poll();
+#endif
+        c3_dtm_probe_drain();
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+        c3_rx_completion_trace_drain();
+#endif
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+        rx_sdu_drain();
+#endif
+        vTaskDelay(pdMS_TO_TICKS(1u));
+    }
+    bool owned_retired = c3_radio_callback_probe_stop_retired();
+    ESP_LOGI(TAG, "Owned RX shutdown: queue_retired=%u", (unsigned)owned_retired);
+    if (!owned_retired) {
+        ESP_LOGE(TAG, "Owned shutdown timed out; retaining receive object and ownership");
+        c3_dtm_probe_log();
+        return false;
+    }
+    /* Receipt may already have been published before entering the wait loop. */
+    c3_dtm_probe_drain();
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+    c3_rx_completion_trace_drain();
+#endif
+    c3_rx_param_probe_stop_timer();
+#endif
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    c3_bis_rx_finish_t finish={0};
+    if (!c3_bis_rx_finish(&rx_sdu_stats,rx_sdu_drain,&finish)) {
+        ESP_LOGE(TAG,"RX finish refused end=%d confirmed=%u worker=%d ready=%u listener=%d; retaining state",
+            finish.end.submit_rc,finish.end.confirmed,finish.worker_rc,
+            finish.worker_restart_ready,finish.listener_rc);
+        return false;
+    }
+#if C3_CIS_RE_I2S_PLAYBACK
+    if(c3_bis_pcm_output_end()!=ESP_OK) {
+        ESP_LOGE(TAG,"I2S drain failed; retaining session");return false;
+    }
+#endif
+    rc=finish.end.submit_rc;result=finish.end.result;
+    bool confirmed=true;
+#elif CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    c3_bis_rx_end_t end_receipt={0};
+    bool end_clean=c3_bis_rx_end(&end_receipt);
+    rc=end_receipt.submit_rc;result=end_receipt.result;
+    bool confirmed=end_receipt.confirmed && end_clean;
+#else
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+    c3_rx_param_probe_begin_stop();
+#endif
+    rc = ble_gap_dtm_stop();
+    uint32_t end_result=0;
+    bool confirmed = rc == 0 && c3_bis_rx_host_wait(BLE_GAP_DTM_END_EVT,&end_result,3000u);
+    result=(unsigned)end_result;
+#if C3_CIS_RE_RX_STATIC_OWNER
+    if (confirmed && !c3_rx_owner_idle()) {
+        ESP_LOGE(TAG, "HCI end completed but static receive ownership remains");
+        confirmed = false;
+    }
+#endif
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+    c3_rx_param_probe_stop_timer();
+#endif
+#endif
+#endif
+    ESP_LOGI(TAG, "DTM RX ended: submit_rc=%d confirmed=%u status=%u received_packets=%u",
+             rc, (unsigned)confirmed, (result >> 16) & 0xffu, result & 0xffffu);
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    c3_dtm_probe_drain();
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+    ESP_LOGI(TAG,"nRF PRBS payloads matched=%" PRIu32 " mismatched=%" PRIu32,rx_prbs_good,rx_prbs_bad);
+#endif
+    c3_dtm_probe_set_sink(NULL, NULL);
+#endif
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    bool sdu_restart_ready=finish.worker_restart_ready;
+    esp_err_t sdu_stop=finish.worker_rc;
+#else
+    bool sdu_restart_ready=false;
+    esp_err_t sdu_stop=c3_bis_rx_sdu_stop(&rx_sdu_stats,rx_sdu_drain,
+                                          &sdu_restart_ready);
+#endif
+    if (rx_lc3_loss_run) {
+        if(rx_loss_burst_count<256u) ++rx_loss_burst_count;
+        unsigned bucket=rx_lc3_loss_run<8u ? rx_lc3_loss_run-1u : 7u;
+        ++rx_lc3_gap_bursts[bucket];
+        rx_lc3_loss_run=0;
+    }
+    ESP_LOGI(TAG,"SDU worker stop=%d consumed=%" PRIu32 " pending=%" PRIu32
+        " input_drops=%" PRIu32 " output_drops=%" PRIu32,
+        sdu_stop,rx_sdu_consumed,rx_sdu_stats.pending,
+        rx_sdu_stats.input_drops,rx_sdu_stats.output_drops);
+#endif
+    c3_dtm_probe_log();
+    vTaskDelay(1); /* Task-only cleanup diagnostics; let idle run between batches. */
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+    c3_rx_completion_trace_log();
+    vTaskDelay(1);
+#endif
+#if C3_CIS_RE_RX_STATIC_OWNER
+    c3_rx_owner_log();
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+    /* Task-only output after RX stops; UART writes must not stall ring drain. */
+    for (unsigned i = 0; i < rx_first_count; ++i) {
+        ESP_LOGI(TAG, "live BIS copied event=%" PRIu32 " header=%02x length=%u",
+                 rx_first_payloads[i].event, rx_first_payloads[i].header,
+                 rx_first_payloads[i].length);
+        ESP_LOG_BUFFER_HEX(TAG, rx_first_payloads[i].payload, rx_first_payloads[i].length);
+        vTaskDelay(1);
+    }
+#endif
+#if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
+    ESP_LOGI(TAG, "RX task sink delivered=%" PRIu32 " bad_time=%" PRIu32
+             " bad_shape=%" PRIu32, rx_sink_count, rx_sink_bad_time, rx_sink_bad_shape);
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+    ESP_LOGI(TAG,"nRF PRBS payloads matched=%" PRIu32 " mismatched=%" PRIu32,rx_prbs_good,rx_prbs_bad);
+#endif
+    c3_dtm_probe_set_sink(NULL, NULL);
+
+#endif
+    bool clean_stop = confirmed && ((result >> 16) & 0xffu) == 0u;
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    clean_stop = clean_stop && sdu_stop == ESP_OK &&
+                 rx_sdu_stats.pending == 0u && sdu_restart_ready;
+#endif
+    ESP_LOGI(TAG, "RX session cleanup receipt: clean=%u", (unsigned)clean_stop);
+#if !(CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+    c3_bis_rx_host_listen_stop();
+#endif
+    if (clean_stop) {
+        dtm_test_active = false;
+        start_advertising();
+    }
+    return clean_stop;
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if !C3_CIS_RE_NRF_NATIVE_SOURCE
+typedef struct { bool started;uint32_t passes; } receiver_selection_wait_t;
+static c3_bis_acquisition_wait_result_t receiver_selection_service(void *context)
+{
+    receiver_selection_wait_t *state=context;
+    (void)state;
+#if C3_CIS_RE_NATIVE_BACKEND
+        if (!c3_native_gap_nimble_drain_pa()) {
+            ESP_LOGE(TAG,"Native PA snapshot delivery failed");return C3_BIS_ACQUISITION_FAILED;
+        }
+#endif
+#if C3_CIS_RE_APP_CANCEL_PENDING
+        if (rx_session_number==1u && atomic_load(&periodic_acquisition.owner.sync_attempts)>0u &&
+            atomic_load(&periodic_acquisition.owner.sync_requested) && !atomic_load(&periodic_acquisition.owner.sync_established))
+            (void)c3_bis_receiver_request_stop();
+#endif
+#if C3_CIS_RE_APP_CANCEL_ACQUISITION
+        if (rx_session_number==1u && atomic_load(&periodic_acquisition.owner.sync_established))
+            (void)c3_bis_receiver_request_stop();
+#endif
+        if (c3_bis_receiver_stop_requested()) return C3_BIS_ACQUISITION_CANCELLED;
+#if C3_CIS_RE_RX_SESSIONS == 0
+        bool acquisition_enabled = atomic_load_explicit(&periodic_acquisition.owner.enabled,memory_order_acquire);
+        if (acquisition_enabled) state->started = true;
+        if (state->started && !acquisition_enabled) {
+            ESP_LOGE(TAG,"Acquisition service stopped by failed ownership gate"); return C3_BIS_ACQUISITION_FAILED;
+        }
+        if (atomic_exchange_explicit(&periodic_acquisition.owner.sync_lost_pending,false,memory_order_acquire) &&
+            !service_reacquire_lost_sync()) {
+            ESP_LOGE(TAG,"Lost-sync reacquisition failed; retaining controller state"); return C3_BIS_ACQUISITION_FAILED;
+        }
+        if (state->passes && state->passes % 1000u == 0u) ESP_LOGI(TAG,"BIS service waiting for accepted stream");
+#endif
+    ++state->passes;
+    return C3_BIS_ACQUISITION_WAITING;
+}
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+static bool receiver_native_handoff_request(const c3_biginfo_t *info,
+    const c3_bis_rx_candidate_t *candidate,uint16_t native_pa_handle,void *context)
+{
+    (void)context;(void)candidate;
+    if (!c3_native_gap_nimble_drain_pa()) {
+        ESP_LOGE(TAG,"Native PA snapshot delivery failed before handoff");return false;
+    }
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    if (!c3_native_iso_probe_candidate(candidate)) {
+        ESP_LOGE(TAG,"Native BASE observation disagrees with selected candidate");return false;
+    }
+#endif
+    if (c3_native_receiver_announcement(native_pa_handle,info)!=ESP_OK
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        || !c3_native_iso_probe_announcement(native_pa_handle,info)
+#endif
+        ) {
+        ESP_LOGE(TAG,"Native BIGInfo announcement refused"); return false;
+    }
+#if C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL || !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    esp_ble_iso_big_t *native_big=receiver_native_big;
+    if((!native_big && c3_native_receiver_request_sync(native_pa_handle,&native_big)!=ESP_OK) || !native_big) {
+        ESP_LOGE(TAG,"Native BIG request refused"); return false;
+    }
+    receiver_native_big=native_big;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_sync_received(native_big);
+#endif
+#else
+    /* Explicit foreign-task mailbox diagnostic, not the normal owner path. */
+    if (!c3_native_iso_probe_request(native_pa_handle)) {
+        ESP_LOGE(TAG,"Native BIG request refused"); return false;
+    }
+#endif
+    return true;
+}
+static bool receiver_native_handoff_notify(void *context)
+{
+    (void)context;
+    if(!c3_native_gap_nimble_drain_pa()) {
+        ESP_LOGE(TAG,"Native local PA stop delivery failed");return false;
+    }
+    return true;
+}
+#endif
+static bool run_bis_handoff_test(void)
+{
+    c3_biginfo_t info;
+    c3_bis_plan_t plan;
+    c3_bis_rx_candidate_t session_candidate={0};
+    uint32_t coarse=0,fine=0;
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+    for (unsigned i=0; i<300 && !ble_hs_synced(); ++i) vTaskDelay(pdMS_TO_TICKS(10));
+    if (!ble_hs_synced() || connection_handle != BLE_HS_CONN_HANDLE_NONE ||
+        ble_gap_disc_active() || !c3_sync_probe_controller_idle() ||
+        !c3_sync_probe_activity_released()) {
+        ESP_LOGE(TAG,"Synthetic source refused: controller not exclusively idle");
+        return false;
+    }
+    info=(c3_biginfo_t){.iso_interval=8,.max_sdu=155,.num_bis=1,.nse=3,
+        .bn=1,.irc=3,.max_pdu=155,.phy=1,.sub_interval_us=994,
+        .sdu_interval_us=10000,.channel_map={255,255,255,255,31}};
+    plan=(c3_bis_plan_t){.access_address=0x57da3e36,.crc_init=0x9c64c0,.count=3};
+    ESP_LOGI(TAG,"Synthetic nRF fixture: no BIG/codec; channels17/31/32/33, phase step50us");
+#else
+    receiver_selection_wait_t selection_wait={0};
+    c3_bis_acquisition_wait_result_t selected=c3_bis_acquisition_wait_selected(
+        &periodic_acquisition,&info,&plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+        &session_candidate,
+#else
+        NULL,
+#endif
+        C3_CIS_RE_RX_SESSIONS==0 ? 0u : 10000u,receiver_selection_service,&selection_wait);
+    if (selected==C3_BIS_ACQUISITION_CANCELLED) return cancel_periodic_acquisition();
+    if (selected!=C3_BIS_ACQUISITION_READY) {
+        ESP_LOGW(TAG,"BIS selection wait stopped result=%u",(unsigned)selected);
+        return false;
+    }
+#if C3_BIS_COMPONENT_HANDOFF
+    const c3_bis_acquisition_handoff_t handoff={.acquisition=&periodic_acquisition,
+        .before_release=receiver_native_handoff_request,.after_release=receiver_native_handoff_notify,
+        .acl_idle=acquisition_acl_idle,.lead_hus=40000u};
+    c3_bis_acquisition_handoff_result_t handoff_result;
+    if(!c3_bis_acquisition_handoff_run(&handoff,&info,&plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+        &session_candidate,
+#else
+        NULL,
+#endif
+        &handoff_result)) {
+        ESP_LOGE(TAG,"Component BIS handoff refused stage=%u; state retained",(unsigned)handoff_result.stage);
+        return false;
+    }
+    coarse=handoff_result.coarse;fine=handoff_result.fine;
+    ESP_LOGI(TAG,"Component BIS handoff ready stage=%u",(unsigned)handoff_result.stage);
+#else
+    /* Bounded acquisition freshness check: allow the 71.25ms fixture to
+     * supply another announcement, without extending real-time callbacks. */
+    (void)c3_bis_acquisition_wait_progress(&periodic_acquisition,&info,250u);
+    /* Candidate publication occurs inside the logger drain, before its normal
+     * scan cancellation. Stop acquisition explicitly before changing ownership. */
+#if C3_CIS_RE_NATIVE_BACKEND
+    if (!c3_native_gap_nimble_drain_pa()) {
+        ESP_LOGE(TAG,"Native PA snapshot delivery failed before handoff");return false;
+    }
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    if (!c3_native_iso_probe_candidate(&session_candidate)) {
+        ESP_LOGE(TAG,"Native BASE observation disagrees with selected candidate");return false;
+    }
+#endif
+    uint16_t native_pa_handle=atomic_load(&periodic_acquisition.owner.sync_handle);
+    if (c3_native_receiver_announcement(native_pa_handle,&info)!=ESP_OK
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        || !c3_native_iso_probe_announcement(native_pa_handle,&info)
+#endif
+        ) {
+        ESP_LOGE(TAG,"Native BIGInfo announcement refused"); return false;
+    }
+#if C3_CIS_RE_NATIVE_OWNER_SYNC_CONTROL || !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    esp_ble_iso_big_t *native_big=receiver_native_big;
+    if((!native_big && c3_native_receiver_request_sync(native_pa_handle,&native_big)!=ESP_OK) || !native_big) {
+        ESP_LOGE(TAG,"Native BIG request refused"); return false;
+    }
+    receiver_native_big=native_big;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_sync_received(native_big);
+#endif
+#else
+    /* Explicit foreign-task mailbox diagnostic, not the normal owner path. */
+    if (!c3_native_iso_probe_request(native_pa_handle)) {
+        ESP_LOGE(TAG,"Native BIG request refused"); return false;
+    }
+#endif
+#endif
+    if (!c3_bis_acquisition_release_owned(&periodic_acquisition)) return false;
+#if C3_CIS_RE_NATIVE_BACKEND
+    if (!c3_native_gap_nimble_drain_pa()) {
+        ESP_LOGE(TAG,"Native local PA stop delivery failed");return false;
+    }
+#endif
+    /* Refresh in the original controller time domain before any stock reset
+     * translates the plan. Only accept the same BIG/transport and nonolder count. */
+    c3_biginfo_t latest_info=info;
+    c3_bis_plan_t latest_plan=plan;
+    if(!c3_bis_handoff_refresh_selected(&latest_info,&latest_plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+                                      &session_candidate
+#else
+                                      NULL
+#endif
+                                      )) {
+        ESP_LOGW(TAG,"BIS handoff latest snapshot changed BIG/transport or became stale; RX skipped");
+        return false;
+    }
+    ESP_LOGI(TAG,"BIS snapshot refresh payload_count=%" PRIu64 "->%" PRIu64
+        " anchor_hus=%" PRIu64 "->%" PRIu64 " map=%02x%02x%02x%02x%02x",
+        info.payload_count,latest_info.payload_count,plan.anchor_hus,latest_plan.anchor_hus,
+        latest_info.channel_map[0],latest_info.channel_map[1],latest_info.channel_map[2],
+        latest_info.channel_map[3],latest_info.channel_map[4]);
+    info=latest_info;plan=latest_plan;
+    c3_sync_probe_set_established(false);
+    atomic_store_explicit(&periodic_acquisition.owner.sync_established, false, memory_order_release);
+#endif
+#endif
+#if C3_BIS_COMPONENT_HANDOFF
+    bool planned=true;
+#elif CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE
+    bool planned=c3_bis_handoff_prepare(&info,&plan,acquisition_acl_idle,NULL,
+                                        40000u,&coarse,&fine);
+#else
+    c3_bt_probe_time_read(&coarse, &fine);
+    uint64_t now = (uint64_t)coarse * 625 + fine;
+#if C3_CIS_RE_NRF_NATIVE_SOURCE
+    plan.anchor_hus=(now+40000u)%C3_BT_CLOCK_WRAP_HUS;
+    bool planned=true;
+#else
+    bool planned=c3_bis_plan_advance(&plan,&info,now,40000);
+#endif
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+    uint8_t selected_index=c3_native_iso_relay_bis_index();
+    if(!c3_bis_rx_candidate_select(&session_candidate,selected_index) ||
+       !c3_bis_plan_reselect(&info,&plan,selected_index)) {
+        ESP_LOGE(TAG,"Selected BIS%u unavailable in BASE/BIG",selected_index);return false;
+    }
+    ESP_LOGI(TAG,"Selected BIS%u location=%08" PRIx32,selected_index,
+        session_candidate.base.channel_allocation);
+#endif
+    ESP_LOGI(TAG, "BIS handoff released=1 future_plan=%u now=(%" PRIu32 ",%" PRIu32 ")"
+             " event=%u anchor=(%" PRIu64 ",%" PRIu64 ") channel=%u AA=%08" PRIx32 " CRC=%06" PRIx32
+             " uncertainty_hus=%u",
+             planned, coarse, fine, plan.event_counter, plan.anchor_hus / 625,
+             plan.anchor_hus % 625, plan.channel[0], plan.access_address, plan.crc_init, plan.uncertainty_hus);
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+    c3_bis_profile_t profile;
+#if C3_BIS_COMPONENT_PROFILE
+    c3_native_profile_result_t prepared={.stage=C3_NATIVE_PROFILE_ARGUMENT,
+        .radio_stage=C3_BIS_RX_PREPARE_ARGUMENT};
+    if(!planned || c3_native_receiver_prepare_profile(&info,&plan,&session_candidate.base,
+        &profile,&prepared)!=ESP_OK) {
+        ESP_LOGE(TAG,"Native profile preparation refused stage=%u radio_stage=%u; backing retained",
+            (unsigned)prepared.stage,(unsigned)prepared.radio_stage);return false;
+    }
+    ESP_LOGI(TAG,"Component native profile ready stage=%u radio_stage=%u",
+        (unsigned)prepared.stage,(unsigned)prepared.radio_stage);
+#else
+    c3_bis_rx_prepare_stage_t prepare_stage=C3_BIS_RX_PREPARE_ARGUMENT;
+    if (!planned || !c3_bis_rx_prepare(&info,&plan,&session_candidate.base,&profile,&prepare_stage)) {
+        ESP_LOGE(TAG,"BIS cold preparation refused stage=%u; retaining backing",(unsigned)prepare_stage);
+        return false;
+    }
+#endif
+#else
+    if (!planned || !c3_rx_param_probe_configure_bis(&info, &plan)) {
+        ESP_LOGW(TAG, "live BIS RX preparation rejected; no test started");
+        return false;
+    }
+    if (!c3_rx_param_probe_backing_inventory()) {
+        ESP_LOGW(TAG,"Read-only backing inventory rejected; RX skipped");
+        return false;
+    }
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+    if (!c3_rx_completion_trace_reset()) {
+        ESP_LOGE(TAG,"RX completion ring not empty before new session"); return false;
+    }
+#endif
+#endif
+    rx_session_task_reset();
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    rx_audio_channels=1;rx_stereo_distinct=rx_stereo_pair_errors=0;
+#endif
+    rx_expected_length = info.max_sdu;
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+    /* Maximum transport SDU and selected one-frame codec size are distinct. */
+    rx_expected_length = profile.sdu_bytes;
+    rx_audio_channels = profile.channels;
+#endif
+    if (!c3_bis_frame_sink_init(&rx_app_sink,rx_expected_length,NULL,NULL)) {
+        ESP_LOGE(TAG,"Application frame sink refused");return false;
+    }
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    memcpy(rx_loss_channel_map,info.channel_map,sizeof(rx_loss_channel_map));
+    rx_loss_aa=plan.access_address;
+#if CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST
+    unsigned selected_rate = CONFIG_C3_CIS_RE_BIS_LC3_SAMPLE_RATE;
+#else
+    unsigned selected_rate = 0; /* Encoded receiver does not select decoder rate. */
+#endif
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+    selected_rate = profile.sample_rate_hz;
+#endif
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+    rx_stream_timing=profile.timing;
+#else
+    if (!c3_bis_timing_build(&info,0,&rx_stream_timing)) {
+        ESP_LOGE(TAG,"BIS presentation timing configuration rejected");
+        return false;
+    }
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_BIS_COMPONENT_PROFILE
+    if (c3_native_receiver_configure(&info)!=ESP_OK
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        || !c3_native_iso_probe_configure(&info)
+#endif
+        ) {
+        ESP_LOGE(TAG,"Native transport configuration refused"); return false;
+    }
+#endif
+    ESP_LOGI(TAG,"BIS estimated timing BIG_sync_us=%" PRIu32 " presentation_delay_us=%" PRIu32,
+        rx_stream_timing.big_sync_delay_us,rx_stream_timing.presentation_delay_us);
+#if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    ESP_LOGI(TAG,"Native payload-only mode: LC3 decoder disabled rate=%u channels=%u SDU_bytes=%u",
+        selected_rate,rx_audio_channels,rx_expected_length);
+#else
+    esp_audio_err_t open_rc=c3_lc3_session_open(&rx_codec_session,selected_rate,
+        rx_audio_channels,rx_expected_length);
+    if (open_rc != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "LC3 RX decoder setup rejected; radio test skipped");
+        return false;
+    }
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+    if(selected_rate!=48000u || rx_expected_length!=100u || rx_audio_channels!=1u) {
+        (void)c3_lc3_session_close(&rx_codec_session);return false;
+    }
+    rx_dual_left_packets=rx_dual_right_packets=rx_dual_pairs=rx_dual_bad=0;
+    rx_dual_left_seen=false;
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+    atomic_store(&rx_dual_write,0u);atomic_store(&rx_dual_read,0u);
+    atomic_store(&rx_dual_decoded,0u);atomic_store(&rx_dual_errors,0u);
+    atomic_store(&rx_dual_peak,0u);atomic_store(&rx_dual_drops,0u);
+    if(!rx_dual_codec_command(1u)){(void)c3_lc3_session_close(&rx_codec_session);return false;}
+#endif
+#endif
+    ESP_LOGI(TAG, "LC3 RX profile rate=%u frame_bytes=%u pcm_samples=%u",
+             selected_rate,
+             rx_lc3_decoder.frame_bytes, rx_lc3_decoder.pcm_samples);
+    ESP_LOGI(TAG,"LC3 channel layout channels=%u SDU_bytes=%u",rx_audio_channels,rx_expected_length);
+#endif
+#endif
+#if C3_CIS_RE_I2S_PLAYBACK
+    if(c3_bis_pcm_output_begin(selected_rate,rx_audio_channels)!=ESP_OK) {
+        ESP_LOGE(TAG,"I2S playback setup refused");return false;
+    }
+#endif
+    bool rx_clean_stop = run_dtm_rx_test();
+
+    if (!rx_clean_stop) ESP_LOGE(TAG, "BIS session cannot be reused: cleanup unconfirmed");
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    unsigned burst_records=rx_loss_burst_count;
+    ESP_LOGI(TAG,"SDU loss bursts records=%u overflow=%u",burst_records,rx_loss_burst_overflow);
+    for(unsigned i=0;i<burst_records;++i) {
+        ESP_LOGI(TAG,"SDU loss burst counter=%u count=%u before=%08" PRIx32
+            " after=%08" PRIx32 " available=%u/%u",
+            rx_loss_bursts[i].counter,rx_loss_bursts[i].count,
+            rx_loss_bursts[i].before,rx_loss_bursts[i].after,
+            rx_loss_bursts[i].before_valid,rx_loss_bursts[i].after_valid);
+        vTaskDelay(1);
+    }
+    ESP_LOGI(TAG,"SDU loss map failures=%" PRIu32,rx_loss_map_bad);
+    for(unsigned channel=0;channel<37;++channel)
+        ESP_LOGI(TAG,"SDU first-channel=%u valid=%" PRIu32 " lost=%" PRIu32,
+            channel,rx_loss_channel_valid[channel],rx_loss_channel_lost[channel]);
+    ESP_LOGI(TAG, "LC3 RX decoded=%" PRIu32 " errors=%" PRIu32
+             " pcm_bytes=%" PRIu32 " peak=%" PRIu32 " max_decode_us=%" PRIu32
+             " free_stack=%u",
+             rx_lc3_decoder.decoded_frames, rx_lc3_decoder.decode_errors,
+             rx_lc3_pcm_bytes, rx_lc3_peak, rx_lc3_max_us,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    if (rx_audio_channels==2u) {
+        ESP_LOGI(TAG,"LC3 stereo pairs distinct=%" PRIu32 " errors=%" PRIu32,
+            rx_stereo_distinct,rx_stereo_pair_errors);
+        ESP_LOGI(TAG,"LC3 stereo right decoded=%" PRIu32 " concealed=%" PRIu32 " errors=%" PRIu32,
+            rx_lc3_stereo.channel[1].decoded_frames,rx_lc3_stereo.channel[1].concealed_frames,
+            rx_lc3_stereo.channel[1].decode_errors);
+    }
+#if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    int close_rc=0; /* No codec dependency in encoded-only builds. */
+#else
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+    if(rx_clean_stop && !rx_dual_worker_close()) {
+        rx_clean_stop=false;
+        ESP_LOGE(TAG,"BIS2 decoder retirement failed; retaining codec and refusing reuse");
+    }
+#endif
+#endif
+    esp_audio_err_t close_rc = rx_clean_stop ? c3_lc3_session_close(&rx_codec_session) :
+        ESP_AUDIO_ERR_INVALID_PARAMETER;
+#endif
+    if (!rx_clean_stop) ESP_LOGE(TAG,"Decoder retained: radio cleanup unconfirmed");
+    ESP_LOGI(TAG, "LC3 RX decoder close rc=%d", (int)close_rc);
+    ESP_LOGI(TAG, "LC3 RX missing=%" PRIu32 " concealed=%" PRIu32
+             " duplicates=%" PRIu32 " resync=%" PRIu32,
+             rx_lc3_missing, rx_lc3_decoder.concealed_frames,
+             rx_lc3_duplicates, rx_lc3_resync);
+    ESP_LOGI(TAG, "SDU deadline delivery valid=%" PRIu32 " lost=%" PRIu32
+             " late=%" PRIu32 " rejected=%" PRIu32 " duplicate=%" PRIu32
+             " stale=%" PRIu32 " max_lateness_us=%" PRIu64,
+             rx_sdu_stats.valid,rx_sdu_stats.lost,rx_sdu_stats.late,rx_sdu_stats.rejected,
+             rx_sdu_stats.duplicate,rx_sdu_stats.stale,rx_sdu_stats.maximum_lateness_hus/2u);
+    ESP_LOGI(TAG,"SDU late duplicates=%" PRIu32,rx_sdu_stats.late_duplicate);
+    ESP_LOGI(TAG,"PCM estimated presentation late=%" PRIu32 " min_margin_us=%" PRId64,
+        rx_presentation_late,rx_presentation_min_margin==INT64_MAX ? 0 : rx_presentation_min_margin/2);
+    ESP_LOGI(TAG, "LC3 sequence stale=%" PRIu32 " long_gaps=%" PRIu32,
+             rx_lc3_stale, rx_lc3_long_gaps);
+    ESP_LOGI(TAG, "LC3 loss bursts len1..7/8plus=%" PRIu32 "/%" PRIu32 "/%" PRIu32
+             "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+             rx_lc3_gap_bursts[0], rx_lc3_gap_bursts[1], rx_lc3_gap_bursts[2],
+             rx_lc3_gap_bursts[3], rx_lc3_gap_bursts[4], rx_lc3_gap_bursts[5],
+             rx_lc3_gap_bursts[6], rx_lc3_gap_bursts[7]);
+    ESP_LOGI(TAG, "LC3 selected copies1/2/3=%" PRIu32 "/%" PRIu32 "/%" PRIu32
+             " forced-first-miss recovered=%" PRIu32 " unexpected-first=%" PRIu32,
+             rx_lc3_selected_sub[0], rx_lc3_selected_sub[1], rx_lc3_selected_sub[2],
+             rx_lc3_forced_recovered, rx_lc3_forced_first_hits);
+    ESP_LOGI(TAG, "LC3 timing samples=%" PRIu32 " bad=%" PRIu32
+             " queue_mean_us=%" PRIu64 " queue_max_us=%" PRIu64
+             " observed_anchor_hus=%" PRId64 "/%" PRId64
+             " ready_max_us=%" PRIu64 " over10ms=%" PRIu32 " uncertainty_hus=%u",
+             rx_timing_samples, rx_timing_bad,
+             rx_timing_samples ? rx_queue_sum / rx_timing_samples / 2 : 0,
+             rx_queue_max / 2, rx_observe_min, rx_observe_max,
+             rx_ready_max / 2, rx_timing_late, rx_anchor_uncertainty);
+#endif
+#else
+    if (planned) ESP_LOGI(TAG, "BIS handoff preparation complete; no radio activity inserted");
+#endif
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    return rx_clean_stop && close_rc == 0;
+#else
+    return rx_clean_stop;
+#endif
+#else
+    return false;
+#endif
+
+}
+#endif
+
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+static void receiver_application_lifecycle(const c3_bis_receiver_status_t *status,void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_iso_probe_lifecycle(status);
+#endif
+    ESP_LOGI(TAG,"Application lifecycle state=%u valid=%" PRIu32 " missing=%" PRIu32,
+        (unsigned)status->state,status->valid_frames,status->missing_frames);
+}
+#if C3_CIS_RE_NATIVE_BACKEND
+#endif
+static bool receiver_backend_prepare(uint32_t session,void *context)
+{
+    (void)context;
+    rx_app_sink=(c3_bis_frame_sink_t){0};
+#if C3_CIS_RE_APP_STOP_FRAMES > 0
+    rx_app_stop_sent=false;
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+    receiver_native_big=NULL;
+#if !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    receiver_native_path_error=ESP_OK;
+#endif
+    receiver_native_valid=receiver_native_missing=receiver_native_errors=0;
+    receiver_native_connections=receiver_native_disconnections=0;
+    const c3_native_session_start_t startup={
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        .client=&receiver_native_client,
+#else
+        .info=&receiver_native_application.info,
+#endif
+        .acquisition=&periodic_acquisition,
+        .observers=&periodic_observers,.observation=&periodic_observation,
+        .tick=periodic_metrics,.own_addr_type=own_addr_type,
+        .duplicates=CONFIG_C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER,.host_wait_ms=3000u,
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        .after_attach=c3_native_iso_probe_begin,
+#endif
+    };
+    c3_native_session_stage_t stage=C3_NATIVE_SESSION_ATTACH;int discovery_status=0;
+    bool receiver_native_ready=c3_native_receiver_session_begin(&startup,&stage,&discovery_status)==ESP_OK;
+    if(!receiver_native_ready)
+        ESP_LOGE(TAG,"Native session startup refused stage=%u discovery_rc=%d",(unsigned)stage,discovery_status);
+#endif
+    rx_session_number=session;
+    ESP_LOGI(TAG,"BIS session begin=%" PRIu32,session);
+#if C3_CIS_RE_NATIVE_BACKEND
+    return receiver_native_ready;
+#else
+    return true;
+#endif
+}
+static bool receiver_backend_run(void *context)
+{
+    (void)context;
+    return run_bis_handoff_test();
+}
+static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_BACKEND
+    if (clean) {
+        uint8_t reason=rx_terminate_received ? rx_termination.reason : (rx_silence_timeout ? 0x08u : 0x1fu);
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        esp_err_t path_error=receiver_native_client.last_path_error;
+        esp_err_t receipt=c3_native_receiver_client_retire(&receiver_native_client,clean,reason);
+#else
+        esp_err_t path_error=receiver_native_path_error;
+        esp_err_t receipt=path_error==ESP_OK ? c3_native_receiver_retire(clean,reason) : path_error;
+#endif
+        bool observer_clean=true;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+        observer_clean=c3_native_iso_probe_end(receipt);
+#else
+        ESP_LOGI(TAG,"native application callbacks valid=%u missing=%u errors=%u connected=%u disconnected=%u",
+            receiver_native_valid,receiver_native_missing,receiver_native_errors,
+            receiver_native_connections,receiver_native_disconnections);
+#endif
+        if (receipt!=ESP_OK || !observer_clean || receiver_native_errors || path_error!=ESP_OK) {
+            clean=false;
+            ESP_LOGE(TAG,"Native attachment retirement failed; ownership retained");
+        }
+    } else ESP_LOGE(TAG,"Native channel retained: cleanup unconfirmed");
+#endif
+    ESP_LOGI(TAG,"Application frames valid=%" PRIu32 " missing=%" PRIu32,
+        rx_app_sink.valid,rx_app_sink.missing);
+    ESP_LOGI(TAG,"Application frame sink rejected=%" PRIu32,rx_app_sink.rejected);
+    ESP_LOGI(TAG,"BIS session end=%" PRIu32 " clean=%u",session,(unsigned)clean);
+    return clean;
+}
+static void receiver_backend_disable(void *context)
+{
+    (void)context;
+    (void)c3_bis_acquisition_disable(&periodic_acquisition);
+}
+#if !C3_CIS_RE_NATIVE_BACKEND
+static bool receiver_restart_scan(void *context)
+{
+    (void)context;
+    if(!c3_bis_acquisition_prepare_rescan(&periodic_acquisition)) return false;
+    start_periodic_sync_probe();
+    return ble_gap_disc_active();
+}
+#endif
+#if C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
+static bool receiver_wait_application_start(void *context)
+{
+    (void)context;
+    ESP_LOGI(TAG,"Receiver idle; waiting for application start");
+    for (;;) {
+        c3_bis_receiver_status_t status;
+        c3_bis_receiver_get_status(&status);
+        if (status.state==C3_BIS_RECEIVER_START_PENDING) return true;
+        if (status.state!=C3_BIS_RECEIVER_IDLE) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+#endif
+static bool receiver_backend_rearm(void *context)
+{
+#if C3_CIS_RE_NATIVE_BACKEND
+    (void)context;
+    return c3_native_receiver_session_rearm(&periodic_acquisition,0,
+        connection_handle==BLE_HS_CONN_HANDLE_NONE);
+#else
+    return c3_bis_acquisition_rearm_advertising_owned(&periodic_acquisition,0,
+        connection_handle==BLE_HS_CONN_HANDLE_NONE,receiver_restart_scan,context);
+#endif
+}
+
+#endif
+
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+static bool receiver_application_initialize(void *context)
+{
+    (void)context;
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    if (!c3_native_iso_probe_test()) {
+        ESP_LOGE(TAG,"Native contract probe FAILED; holding app task in safe idle");
+        while (1) vTaskDelay(pdMS_TO_TICKS(1000u));
+    }
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    esp_ble_iso_init_info_t native_info;
+    esp_ble_iso_chan_ops_t native_ops;
+    if(!c3_native_iso_probe_callbacks(&native_info,&native_ops)) return false;
+    if(c3_native_receiver_client_init(&receiver_native_client,native_info.gap_cb,&native_ops,0)!=ESP_OK ||
+       !c3_native_iso_probe_observe_application(&receiver_native_application)) {
+        ESP_LOGE(TAG,"Diagnostic native initialization refused");return false;
+    }
+    if(esp_ble_iso_common_init(&receiver_native_application.info)!=ESP_OK) {
+        ESP_LOGE(TAG,"Native common GAP initialization refused");return false;
+    }
+#else
+    if(native_bis_app_init(&receiver_native_application)!=ESP_OK) {
+        ESP_LOGE(TAG,"Official-header application initialization refused");return false;
+    }
+#endif
+    ESP_LOGI(TAG,"Application-owned native receiver initialized; common GAP persistent");
+#endif
+#if C3_CIS_RE_I2S_PLAYBACK
+    vTaskPrioritySet(NULL,5);
+    ESP_LOGI(TAG,"Playback priorities owner/decode=5 I2S=6 SDU=7; BLE controller unchanged");
+#endif
+#if C3_CIS_RE_APP_RESTART_PROBE
+    extern void c3_bis_application_restart_probe_start(void);
+    c3_bis_application_restart_probe_start();
+#endif
+    return true;
+}
+static bool receiver_service_entry(void *context)
+{
+    const c3_bis_receiver_owner_ops_t ops={
+        .prepare=receiver_backend_prepare,.run=receiver_backend_run,
+        .rearm=receiver_backend_rearm,.complete=receiver_backend_complete,
+        .disable=receiver_backend_disable,
+    };
+    const c3_bis_receiver_start_t start={.ops=&ops,.frame=rx_application_frame,
+        .lifecycle=receiver_application_lifecycle,.context=context,
+        .initialize=receiver_application_initialize,
+#if C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
+        .mode=C3_BIS_OWNER_CONTROLLED,.max_sessions=0,.wait_start=receiver_wait_application_start,
+#elif C3_CIS_RE_APP_STOP_FRAMES > 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
+        .mode=C3_BIS_OWNER_UNTIL_STOP,.max_sessions=C3_CIS_RE_RX_SESSIONS,
+#else
+        .mode=C3_BIS_OWNER_AUTOMATIC,.max_sessions=C3_CIS_RE_RX_SESSIONS,
+#endif
+    };
+    c3_bis_receiver_start_stage_t stage;
+    bool clean=c3_bis_receiver_start(&start,&stage);
+    if(!clean) ESP_LOGE(TAG,"Receiver service stopped stage=%u; ownership retained",(unsigned)stage);
+    return clean;
+}
+
+#endif
+
+void
+app_main(void)
+{
+    ESP_LOGI(TAG, "reset reason=%d", (int)esp_reset_reason());
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+    if (!c3_bis_acquisition_init(&periodic_acquisition)) {
+        ESP_LOGE(TAG,"Acquisition storage initialization refused");return;
+    }
+#endif
+#if C3_CIS_RE_FIRST_BROADCAST
+    if(!c3_bis_receiver_select_first()) {
+        ESP_LOGE(TAG,"First-broadcast selection refused");return;
+    }
+    ESP_LOGI(TAG,"Selecting first periodic broadcast; transport admission still required");
+#elif C3_CIS_RE_BROADCAST_ID >= 0
+    c3_broadcast_source_t default_source;
+    bool filter=C3_CIS_RE_BROADCAST_ADDRESS[0]!='\0';
+    if ((filter && !c3_broadcast_source_parse(C3_CIS_RE_BROADCAST_ADDRESS,
+            C3_CIS_RE_BROADCAST_ADDRESS_TYPE,C3_CIS_RE_BROADCAST_SID,&default_source)) ||
+        !c3_bis_receiver_select(C3_CIS_RE_BROADCAST_ID,filter ? &default_source : NULL)) {
+        ESP_LOGE(TAG,"Default broadcast selection invalid");return;
+    }
+#endif
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+#if CONFIG_C3_CIS_RE_LC3_SMOKE_TEST && !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    run_lc3_decoder_smoke_test();
+    extern void c3_lc3_stereo_probe_run(void);
+    c3_lc3_stereo_probe_run();
+#endif
+
+    ESP_ERROR_CHECK(nimble_port_init());
+#if C3_CIS_RE_SDU_LIFECYCLE_PROBE
+    extern bool c3_bis_sdu_lifecycle_probe(void);
+    if(!c3_bis_sdu_lifecycle_probe()) {
+        ESP_LOGE(TAG,"SDU lifecycle check failed; radio experiment skipped");
+        return;
+    }
+#endif
+#if CONFIG_C3_CIS_RE_TASK_HANDOFF_PROBE
+    c3_task_handoff_probe_start();
+#endif
+    ESP_ERROR_CHECK(ble_gatts_count_cfg(test_gatt_services));
+    ESP_ERROR_CHECK(ble_gatts_add_svcs(test_gatt_services));
+    c3_bt_probe_start();
+    c3_sched_test_start();
+#if CONFIG_C3_CIS_RE_ACL_TRACE
+    c3_acl_trace_task_start();
+#endif
+#if CONFIG_C3_CIS_RE_LLCP_WRAP
+    c3_llcp_trace_task_start();
+#endif
+    ble_hs_cfg.sync_cb = on_sync;
+    nimble_port_freertos_init(host_task);
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+    run_dtm_rx_test();
+#endif
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    if(!c3_bis_owner_task_start(receiver_service_entry,NULL,tskIDLE_PRIORITY+1))
+        ESP_LOGE(TAG,"Static receiver owner launch refused");
+    else ESP_LOGI(TAG,"Static receiver owner launched; stack_bytes=4096");
+#else
+    (void)receiver_service_entry(NULL);
+#endif
+#endif
+}

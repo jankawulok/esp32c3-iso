@@ -1,0 +1,455 @@
+menu "C3 CIS reverse engineering"
+
+config C3_CIS_RE_LARGE_GATT_READ
+    bool "Return a large test characteristic value to exercise ACL fragmentation"
+    default n
+    help
+        Baseline diagnostic only. Append static padding to the four-byte read
+        counter, up to 255 value bytes and negotiated ATT MTU minus one.
+        Uses the normal NimBLE task and stock ACL packet path, not CIS.
+
+config C3_CIS_RE_PERIODIC_SYNC_TEST
+    bool "Receive periodic advertising through NimBLE"
+    depends on BT_NIMBLE_EXT_ADV && BT_NIMBLE_ENABLE_PERIODIC_SYNC
+    default n
+    help
+        Diagnostic only. Defers advertising and extended-scans until one
+        periodic sync is established. Keeps scanning during acquisition,
+        then counts periodic reports in fixed state. This
+        exercises the stock controller recurring receive path; it is not CIS.
+
+config C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST
+    bool "Start periodic sync reception after ACL connection"
+    depends on C3_CIS_RE_PERIODIC_SYNC_TEST
+    default n
+    help
+        Diagnostic coexistence test. Advertises after NimBLE startup, then
+        starts the periodic sync scan from the ACL connection callback. This
+        tests one ACL together with one stock periodic receive activity without
+        reserving the advertiser and scan activities at the same time. It does
+        not create a custom BLE event or CIS.
+
+config C3_CIS_RE_BIS_HANDOFF_TEST
+    bool "Capture BIGInfo then release periodic activity and prepare BIS plan"
+    depends on C3_CIS_RE_PERIODIC_SYNC_TRACE && !C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST
+    default n
+    help
+        Bounded task-only preparation. Terminate the stock periodic sync with
+        NimBLE, observe slot1 release, and advance the first BIGInfo candidate
+        to a future controller anchor. Does not program a radio event.
+
+config C3_CIS_RE_BIS_LIVE_RX_TEST
+    bool "Use acquired BIGInfo in guarded idle receive fixture"
+    depends on C3_CIS_RE_BIS_HANDOFF_TEST && C3_CIS_RE_RX_WINDOW_PROBE
+    default n
+    help
+        Feasibility experiment only: terminate periodic sync, then use cached
+        AA/CRC, first-subevent channel and anchor for a bounded4s receive test.
+        One BIS, BN1,10ms2M only. Not sustained standards-compatible BIS yet.
+
+config C3_CIS_RE_BIS_LC3_RX_TEST
+    bool "Decode copied fixed-size live BIS LC3 payloads in the drain task"
+    depends on C3_CIS_RE_BIS_LIVE_RX_TEST
+    default n
+    help
+        Use only with a known mono10ms LC3 source matching selected sample rate.
+        Decoder opens before
+        RX and closes after the bounded experiment. No audio output or PLC
+        accounting yet; arbitrary diagnostic patterns must not enable this.
+
+config C3_CIS_RE_BIS_BASE_REQUIRED
+    bool "Require validated BASE for live BIS reception"
+    depends on C3_CIS_RE_BIS_LIVE_RX_TEST
+    default n
+    help
+        Wait for task-side BASE selection before releasing periodic sync.
+        Select mono16k/40 or24k/60 automatically; reject source mismatch.
+
+config C3_CIS_RE_BIS_LC3_SAMPLE_RATE
+    int "Diagnostic BIS LC3 sample rate (source must match)"
+    depends on C3_CIS_RE_BIS_LC3_RX_TEST
+    default 16000
+    range 16000 48000
+    help
+        Supported by this adapter:16000,24000,48000Hz mono10ms.
+        BASE-driven automatic configuration is not implemented yet.
+
+config C3_CIS_RE_PASSIVE_SCAN_TEST
+    bool "Run a short stock passive scan while connected"
+    default n
+    help
+        Diagnostic only. On the first ACL connection, request a two-second
+        passive scan through NimBLE while retaining the connection. Counts
+        reports in the host callback and logs completion. This exercises the
+        supported controller coexistence path; it does not schedule a custom
+        activity or establish generic CIS packet programming.
+
+config C3_CIS_RE_SCAN_AA_TEST
+    bool "A/B test the controller QA scan access-address setter"
+    depends on C3_CIS_RE_PASSIVE_SCAN_TEST
+    default n
+    help
+        Diagnostic only. During a live ACL, run three short passive scans:
+        stock advertising access address, the Bluetooth LE test access
+        address through the evidence-backed controller QA setter, then the
+        stock advertising access address again. Counts reports for each scan.
+        It does not write EMI or scheduler memory. The AA is restored to the
+        stock value at the end. Keep disabled outside this controlled test.
+
+config C3_CIS_RE_DTM_RX_TEST
+    bool "Run a bounded 2M Direct Test Mode receiver check"
+    default n
+    help
+        Diagnostic only. Defer advertising after NimBLE starts and run the
+        standard LE Receiver Test v2 on channel 19 at 2M PHY for 15 seconds,
+        then issue LE Test End and log the controller packet counter. A
+        separate tester must transmit the matching DTM test waveform. This
+        confirms only the supported DTM RX path and packet count; it does not
+        expose PDU payloads or prove generic BLE/CIS reception. Keep disabled
+        outside the controlled test.
+
+config C3_CIS_RE_DTM_DESCRIPTOR_PROBE
+    bool "Capture four raw DTM RX descriptors before stock release"
+    depends on C3_CIS_RE_DTM_RX_TEST
+    default n
+    help
+        Copies four completed descriptors and up to 64 payload bytes each.
+        No controller state is changed. Logs only from the normal task.
+        DTM length is verified; validity/error bits remain raw.
+
+config C3_CIS_RE_RX_PARAM_PROBE
+    bool "Patch idle DTM activity AA/CRC before its first programming"
+    depends on C3_CIS_RE_DTM_DESCRIPTOR_PROBE && !C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Controlled feasibility test only: use chosen AA 0x57da3e36 and
+        CRC init 0x9c64c0. Require stock DTM fields and no ACL environments.
+        Writes only recovered activity offsets 12/14/16/18 before programming.
+        Not CIS support or an independently scheduled event. Match nRF source.
+
+config C3_CIS_RE_RX_NORMAL_FORMAT_PROBE
+    bool "Test normal RX format and requested anchors in idle fixture"
+    depends on C3_CIS_RE_RX_PARAM_PROBE
+    default n
+    help
+        Hypothesis experiment: replace low six activity control bits with
+        CMake C3_CIS_RE_RX_FORMAT_CONTROL (42 periodic, or 29 DTM RX;
+        default 42) and clear constructor test bit 14 of 0x60031000.
+        Keep existing PHY/channel/ownership and request 10ms anchors.
+        Mode 29 received both synthetic CIS sequence headers but remained
+        continuous in the measured run; requested anchors do not prove
+        bounded RF windows.
+        Not CIS support; guard original values and inspect instability first.
+
+config C3_CIS_RE_RX_BOUND_END_PROBE
+    bool "Test stock periodic programming flag in the idle RX fixture"
+    depends on C3_CIS_RE_RX_NORMAL_FORMAT_PROBE
+    default n
+    help
+        Guard the live test programming descriptor and substitute byte +26=1,
+        as produced by stock periodic RX. Byte +25 remains zero. The packer
+        places +26 in hardware-record bit 8. Exact semantics are unconfirmed.
+        Focused event-end experiment only, not CIS or a public controller ABI.
+
+config C3_CIS_RE_RX_WINDOW_PROBE
+    bool "Test short stock-encoded receive window in the idle fixture"
+    depends on C3_CIS_RE_RX_BOUND_END_PROBE
+    default n
+    help
+        Substitute activity halfword +26 only if its DTM value is 0x8026.
+        Use stock sync short-window encoding (8000 + 37) / 2 = 4018.
+        Timing units and exact antenna window remain hypotheses to measure.
+
+config C3_CIS_RE_LLCP_WRAP
+    bool "Capture CIS LLCP packets in the C3 RX hook"
+    default n
+    help
+        Redirect the controller's reset-time LLCP RX handler installation
+        through c3_cis_re. Normal LLCP traffic is passed to the stock handler.
+        CIS opcodes 0x1f..0x22 are copied into a fixed SPSC trace ring. Enable
+        only for controller diagnostics.
+
+config C3_CIS_RE_LLCP_STATE_SNAPSHOT
+    bool "Snapshot raw LLC selector byte for selected control PDUs"
+    depends on C3_CIS_RE_LLCP_WRAP
+    default n
+    help
+        For CIS control PDUs and LL_FEATURE_REQ/LL_FEATURE_RSP, copy the raw
+        byte at llc_env[connection_index]+68 into the fixed trace record.
+        Ordinary feature PDUs are delegated unchanged to the stock handler.
+        This is a read-only observation; it does not modify the controller.
+        Enable only for a controlled diagnostic run.
+
+config C3_CIS_RE_PROCEDURE_OBSERVER
+    bool "Evaluate CIS procedure gates from copied LLCP records"
+    depends on C3_CIS_RE_LLCP_WRAP
+    default n
+    help
+        Task-side procedure integration with public GAP parameters and
+        read-only counter/time samples. Radio backend readiness remains false.
+        No response transmission or CIS establishment is enabled.
+
+config C3_CIS_RE_NATIVE_CANCEL_PROBE
+    bool "Cancel a held native record through controller-task handoff"
+    depends on C3_CIS_RE_NATIVE_REJECT && C3_CIS_RE_FIXED_RECORD_HOLD
+    default n
+    help
+        After observing a held native record for five seconds, post one
+        generation-checked cancellation command to the observed controller
+        task. Test queue removal without disconnecting ACL. No CIS accepted.
+
+config C3_CIS_RE_NATIVE_ABORT_PROBE
+    bool "Abort ACL through stock disconnect with a held native record"
+    depends on C3_CIS_RE_NATIVE_REJECT && C3_CIS_RE_FIXED_RECORD_HOLD
+    depends on !C3_CIS_RE_NATIVE_CANCEL_PROBE
+    default n
+    help
+        Post a generation-checked forced disconnect command after five seconds.
+        Stock LLC/LLD cleanup retains ownership until it releases the record.
+        This diagnostic deliberately terminates ACL; it does not accept CIS.
+
+config C3_CIS_RE_NATIVE_REJECT
+    bool "Build and enqueue a fixed diagnostic LL_REJECT_EXT_IND directly"
+    depends on C3_CIS_RE_FIXED_RECORD_REJECT
+    default n
+    help
+        Test the recovered native queue producer with the stock-supported
+        three-byte extended rejection PDU for the verified Debian peer.
+        Verify module slots, controller task,
+        link state and fixed ownership before insertion. No CIS is accepted.
+
+config C3_CIS_RE_NATIVE_ABORT_AFTER_PROGRAM
+    bool "Force stock disconnect after native rejection TX programming"
+    depends on C3_CIS_RE_NATIVE_REJECT && !C3_CIS_RE_FIXED_RECORD_HOLD
+    default n
+    help
+        After TX-check returns with our fixed record owned and the stock
+        TX-in-progress bit set, call the guarded stock disconnect adapter.
+        Verify programmed-record cleanup. Deliberately terminates ACL.
+
+config C3_CIS_RE_FIXED_RECORD_HOLD
+    bool "Hold only the reserved rejection record for disconnect cleanup testing"
+    depends on C3_CIS_RE_FIXED_RECORD_REJECT
+    default n
+    help
+        Wrap the verified LLCP TX-check slot. Delegate normally except when
+        the guarded reserved record is this link's queue head. This deliberate
+        diagnostic stall allows host disconnect to exercise stock queue cleanup.
+        Disable after testing. It does not add radio programming or CIS support.
+
+config C3_CIS_RE_FIXED_RECORD_REJECT
+    bool "Use a reserved record for the diagnostic CIS request rejection"
+    depends on C3_CIS_RE_FIXED_RECORD_SELFTEST && C3_CIS_RE_REJECT_UNSUPPORTED
+    default n
+    help
+        Exercise stock LLCP queue ownership using the previously validated
+        rejection builder. Reserve storage only in the observed controller
+        task and classify release after TX acknowledgement or cancellation.
+        No CIS response metadata is installed and no CIS is accepted.
+
+config C3_CIS_RE_FIXED_RECORD_SELFTEST
+    bool "Test a task-scoped fixed record through allocator slots without queueing"
+    depends on C3_CIS_RE_ALLOCATOR_OBSERVER && C3_CIS_RE_TASK_HANDOFF_PROBE
+    default n
+    help
+        From the diagnostic offload callback reserve one guarded static record,
+        obtain and release it twice through module-table allocator/free slots.
+        Only an explicitly armed request in the same non-ISR task can receive
+        fixed storage. No sender, queue insertion, metadata patch or RF event.
+
+config C3_CIS_RE_ALLOCATOR_OBSERVER
+    bool "Observe stock controller allocator calls without replacing storage"
+    depends on !C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE && !C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+    default n
+    help
+        At the recovered reset seam, wrap module-table allocator/free slots.
+        With the fixed-record selftest disabled, every call uses stock storage
+        and delegates unchanged; publish only
+        compact atomic counters. A static task logs them. No fixed record or
+        CIS sender is installed. Kernel reset probes are mutually exclusive.
+
+config C3_CIS_RE_LLCP_CONTEXT_PROBE
+    bool "Compare LLCP RX task context with controller offload context"
+    depends on C3_CIS_RE_LLCP_WRAP && C3_CIS_RE_TASK_HANDOFF_PROBE
+    default n
+    help
+        Record the current task handle and ISR flag in selected LLCP trace
+        records. Compare with the vendor-offload callback from a logging task.
+        Enable state snapshot too to observe normal feature exchanges.
+
+config C3_CIS_RE_LLCP_PACK_PROBE
+    bool "Validate CIS response packing with the ROM formatter"
+    default n
+    help
+        Once after controller initialization, pack a response into guarded
+        application buffers and compare the exact bytes. No sender or queue
+        is used. Stop startup if status, length, bytes, or guards differ.
+
+config C3_CIS_RE_LLCP_FORMAT_ANCHOR
+    bool "Keep a CIS response format descriptor for offline ELF inspection"
+    default n
+    help
+        Retain a five-byte BDDH format string in a diagnostic image so an
+        offline tool can verify a candidate LLCP metadata patch. This adds
+        no controller hook or sender. Its address is logged from task context
+        to retain it in the linked image. It is never enabled
+        in the normal baseline image.
+
+config C3_CIS_RE_LLCP_TABLE_PROBE
+    bool "Read back LLCP message and kernel handler tables"
+    default n
+    help
+        Once an ACL is connected, call the ROM table accessor using the
+        disassembly-confirmed zero-argument / a0-result ABI and read the
+        message IDs and handler addresses for 0x020b and 0x020c. Also read
+        the live module-function table pointer and the kernel pre/get/end
+        dispatch slots from evidence-backed C3 locations. This probe does not
+        write controller memory or alter dispatch.
+
+config C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE
+    bool "Install pass-through kernel dispatch getter probe"
+    default n
+    help
+        Diagnostic only. GNU-wrap the IDF controller's ble_con_funcs_reset
+        call, then replace the allocated module-table get-overwrite slot
+        (byte offset 0x3cc) with a wrapper that delegates every message to the
+        exact saved stock helper. The hook is installed from the ROM table
+        ready callback, after table allocation/copy and before the controller
+        task is created in the inspected ESP-IDF v6.1 C3 image. The wrapper
+        does no logging, allocation, blocking, packet changes, or scheduler
+        changes; it counts invocations for task-side reporting. C3-only raw
+        ABI probe. Keep disabled outside this controlled test.
+
+config C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
+    bool "Pass LLCP RX kernel messages through a stock-delegating handler"
+    default n
+    help
+        Diagnostic only. Extend the reset-time kernel getter wrapper so only
+        message 0x020b whose stock getter result equals the observed RX handler
+        at 0x400110fe selects a small wrapper that calls that stock handler
+        with the recovered four-register task ABI. Unexpected handler results
+        fail closed to the stock path. All other messages retain their stock
+        override/fallback selection. No PDU inspection, scheduler modification,
+        or CIS response is performed. Use only for a controlled ACL/GATT test.
+
+config C3_CIS_RE_LLCP_TRACE_SELFTEST
+    bool "Exercise the LLCP logger with one synthetic request at boot"
+    depends on C3_CIS_RE_LLCP_WRAP
+    default n
+    help
+        Enqueues a labeled synthetic LL_CIS_REQ before starting the trace task
+        and NimBLE host. Exercises task logging/decoding and measures its
+        stack margin without invoking undocumented controller functions or
+        changing controller state. Requires trace startup before advertising.
+
+config C3_CIS_RE_ACL_TRACE
+    bool "Trace stock ACL scheduler and LLD callback edges"
+    default n
+    help
+        Wrap the recovered ACL event-start, frame callback, TX-program, and RX
+        callback entries. Each wrapper forwards to the stock implementation
+        and copies raw arguments or evidence-backed connection fields into
+        fixed rings with serialized publication. A static task logs records. No scheduler
+        state is changed and no packet data is copied. Enable only for a
+        controlled diagnostic run.
+
+config C3_CIS_RE_TX_STATE_TRACE
+    bool "Read raw LLD TX programming state before and after stock calls"
+    depends on C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Capture recovered control pointer, flags and descriptor count without
+        following packet pointers. Local interrupt masking serializes bounded
+        record publication on single-core C3. Stock programming is unmodified.
+
+config C3_CIS_RE_PROGRAM_TRACE
+    bool "Trace stock scheduler program descriptor submissions"
+    depends on C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Observe the raw pointer and five input words recovered from the
+        r_sch_prog_push consumer and stock LLD producers. Forward to the
+        original function; publish only a fixed ring record from the callback.
+        No descriptor or scheduler state is modified by the observer.
+
+config C3_CIS_RE_ARB_REMOVE_TRACE
+    bool "Trace scheduler arbiter removal calls"
+    depends on C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Wrap r_sch_arb_remove and record only raw a0/a1/return values in a
+        fixed ring. This hook runs on a timing-sensitive controller path;
+        enable only for a short controlled experiment after reviewing the
+        known instability report.
+
+config C3_CIS_RE_SCHED_NOOP_TEST
+    bool "Schedule three fixed no-radio arbiter callbacks during ACL"
+    depends on C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Diagnostic Phase 6 experiment. Uses a preallocated raw 132-byte event
+        area with only arbiter fields supported by C3 constructor/call-site
+        evidence. Schedules at most three low-duty events after ACL becomes
+        stable. The start callback records controller time and clears the
+        current-event pointer through the observed mode-1 remove path. The
+        secondary callback records deferral only. The experiment transmits no
+        packet and does not program the radio. Disable after one controlled
+        run; it is not a CIS implementation or a generic event API.
+
+config C3_CIS_RE_SCHED_PAIR_TEST
+    bool "Prepare first/third no-radio objects upfront"
+    depends on C3_CIS_RE_SCHED_NOOP_TEST
+    default n
+    help
+        Uses two independent static arbiter objects, queued before callbacks,
+        separated by 1628 microseconds. No baseband records or RF operations.
+        Qualifies only independent scheduler object lifecycle.
+
+config C3_CIS_RE_REJECT_UNSUPPORTED
+    bool "Reject LL_CIS_REQ when C3 has no CIS feature support"
+    depends on C3_CIS_RE_LLCP_WRAP
+    default n
+    help
+        For LL_CIS_REQ only, call the controller's reverse-engineered
+        Extended Reject builder with Unsupported Remote Feature (0x1a).
+        This does not accept or establish a CIS. The raw ABI has been recovered
+        from C3 archive/ROM dataflow; the fourth argument is a null TX-ack
+        callback. Two controlled C3 v0.4 tests rejected the request while
+        preserving ACL traffic. General reentrancy and other revisions remain
+        unverified. Keep disabled outside the dedicated controller experiment.
+
+config C3_CIS_RE_TASK_HANDOFF_PROBE
+    bool "Test unused C3 vendor-offload signal 1 with a no-op callback"
+    default n
+    help
+        Registers and posts signal 1 using the controller's internal vendor
+        offload path. The callback only publishes a fixed token/count; a normal
+        task logs it. This probes task handoff only and must not be enabled with
+        another owner of signal 1 or used to send controller packets.
+
+config C3_CIS_RE_LC3_SMOKE_TEST
+    bool "Run one LC3 decoder open/PLC smoke test at boot"
+    default n
+    help
+        Opens the task-side C3 LC3 decoder once, decodes one PLC frame without
+        RF input, reports the result, and closes it. This checks the selected
+        ESP32-C3 codec archive only; it does not exercise CIS reception.
+
+config C3_CIS_RE_PERIODIC_SYNC_TRACE
+    bool "Observe periodic scheduler submissions and RX descriptor checks"
+    depends on C3_CIS_RE_PERIODIC_SYNC_TEST && !C3_CIS_RE_ACL_TRACE
+    default n
+    help
+        Forward recovered raw controller calls and publish compact records in
+        separate static rings. Task-side totals include all observed activity,
+        not just periodic RX. Diagnostic only; no controller state is written.
+
+config C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER
+    bool "Enable duplicate filtering in the diagnostic extended scan"
+    depends on C3_CIS_RE_PERIODIC_SYNC_TEST
+    default n
+    help
+        A/B diagnostic for whether extended-scan duplicate filtering affects
+        periodic-sync acquisition or report cadence on this controller.
+
+endmenu

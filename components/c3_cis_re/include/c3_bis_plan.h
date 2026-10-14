@@ -1,0 +1,32 @@
+#ifndef C3_BIS_PLAN_H
+#define C3_BIS_PLAN_H
+#include "c3_biginfo.h"
+#define C3_BIS_PLAN_SUBEVENTS 3
+#define C3_BT_CLOCK_WRAP_HUS (UINT64_C(625) << 28)
+typedef struct {
+    uint64_t anchor_hus;
+    uint64_t payload_count; /* Exact39bit BN1 counter for this anchor; nonce reference. */
+    uint32_t access_address, crc_init;
+    uint16_t event_counter;
+    /* BIGOffset is a lower bound; true anchor can be one offset unit later. */
+    uint16_t uncertainty_hus;
+    uint8_t bis_index; /* Selected one-based BIS, not BIG anchor identity. */
+    uint8_t count, channel[C3_BIS_PLAN_SUBEVENTS];
+    uint64_t start_hus[C3_BIS_PLAN_SUBEVENTS];
+} c3_bis_plan_t;
+/* Candidate only: caller must establish that packet_start_hus refers to the
+ * start of the periodic PDU carrying this BIGInfo. No radio/scheduler writes.
+ * Selects BIS1 from a one/two-BIS BIG, BN1/PTO0, unframed2M, up to three subevents. */
+bool c3_bis_plan_build(const c3_biginfo_t *info, uint64_t packet_start_hus,
+                       c3_bis_plan_t *plan);
+/* Plan for selected BIS1 or BIS2 in a one/two-BIS BIG.
+ * BIS anchor = BIG anchor + (index-1)*BIS_Spacing.
+ * Both sequential and interleaved standard arrangements are supported. */
+bool c3_bis_plan_build_index(const c3_biginfo_t *info,uint64_t packet_start_hus,
+                             uint8_t bis_index,c3_bis_plan_t *plan);
+/* Advance a candidate to the first anchor at/after now+lead, modulo clock.
+ * Task use; assumes the captured candidate is less than half a clock wrap old. */
+bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
+                         uint64_t now_hus, uint32_t lead_hus);
+bool c3_bis_plan_reselect(const c3_biginfo_t *,c3_bis_plan_t *,uint8_t);
+#endif
