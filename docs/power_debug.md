@@ -14,3 +14,5 @@ No brownout protection was disabled. CPU PM and BT modem sleep are already disab
 Source tree retains the asynchronous logger commit; temporary guard/rollback edits were restored. The installed saved image is older than repository HEAD. No firmware binaries or captures are committed.
 
 Next: test power through the USB connector from a charger/power bank without a computer, with VIN disconnected. This separates USB power entry from a host/data dependency. Then capture uptime/reset cause across reconnection without RESET and inspect the board's power path/5V/3V3 and amplifier supply. Exact pre-migration binary failure rules out the new repository/logger as the sole cause; electrical fault vs a pre-existing headless firmware dependency remains UNKNOWN.
+
+Follow-up: user confirms playback works from a USB charger without a computer. A computer/USB host is therefore not required for playback. VIN wiring/supply/power-entry behavior remains unresolved; user deferred it. Normal current-repository unlimited playback was restored after BIS tests; the saved legacy binary is no longer the installed image.

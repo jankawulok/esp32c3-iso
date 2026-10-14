@@ -347,6 +347,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
     metadata->payload_count=specs[selected].payload_count;
     metadata->payload_count_valid=specs[selected].payload_count_valid;
     metadata->subevent = c3_rx_param_probe_bis_subevent();
+    metadata->bis_index=specs[selected].bis_index;
     metadata->activity = activity;
     metadata->channel = specs[selected].channel;
     c3_rx_param_probe_bis_anchor(&metadata->anchor_coarse, &metadata->anchor_fine,
@@ -359,6 +360,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         tail->event=metadata->event+job;
         tail->activity=(uint8_t)(job+1u);
         tail->subevent=specs[job].subevent; tail->channel=specs[job].channel;
+        tail->bis_index=specs[job].bis_index;
         uint32_t *program=s_tail_program[job-1u];
         for(unsigned i=0;i<8u;++i) program[i]=0u;
         volatile uint8_t *raw_tail=(volatile uint8_t *)program;
@@ -567,6 +569,9 @@ void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
 
 void c3_radio_callback_probe_log(void)
 {
+    ESP_LOGI("c3_radio_jobs","scheduled BIS labels=%u/%u/%u/%u active=%u",
+        s_pool.jobs[0].spec.bis_index,s_pool.jobs[1].spec.bis_index,
+        s_pool.jobs[2].spec.bis_index,s_pool.jobs[3].spec.bis_index,s_pool.active_count);
 #if C3_CIS_RE_RX_GROUP_PAIR
     ESP_LOGI("c3_radio_jobs", "paired groups=%" PRIu32 " bad=%" PRIu32
              " owned=%u eof_mask=%u retired_mask=%u blocked=%u",

@@ -17,6 +17,7 @@ typedef struct {
     uint64_t payload_count;
     bool payload_count_valid; /* Exact BN1 nonce reference, not controller ABI. */
     uint8_t activity, subevent, channel;
+    uint8_t bis_index; /* Component label:1..31 audio;0 control/unassigned legacy. */
 } c3_radio_job_spec_t;
 typedef struct {
     c3_radio_job_spec_t spec;
@@ -32,7 +33,7 @@ typedef struct {
 } c3_radio_jobs_t;
 typedef struct {
     uint32_t token;
-    uint8_t activity, subevent, raw_status;
+    uint8_t activity, subevent, raw_status, bis_index;
     bool poll_rx, finish;
 } c3_radio_job_action_t;
 

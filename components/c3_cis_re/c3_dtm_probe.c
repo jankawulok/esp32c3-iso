@@ -208,6 +208,7 @@ typedef struct {
     uint8_t payload_copied;
     uint8_t error_flags_raw;
     uint8_t bis_subevent; /* Component-owned record, not controller ABI. */
+    uint8_t bis_index;
 } dtm_record_t;
 static DRAM_ATTR dtm_record_t s_records[DTM_RECORD_CAPACITY];
 #if C3_CIS_RE_RX_REQUEST_EVENT_END
@@ -381,7 +382,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     }
 #endif
     dtm_record_t *sample = &s_records[head % DTM_RECORD_CAPACITY];
-    sample->payload_count=0;sample->payload_count_valid=false;
+    sample->payload_count=0;sample->payload_count_valid=false;sample->bis_index=0;
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
 #if C3_CIS_RE_RX_JOB_CALLBACK
     sample->applied_hus = metadata.applied_hus;
@@ -389,6 +390,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     sample->payload_count=metadata.payload_count;
     sample->payload_count_valid=metadata.payload_count_valid;
     sample->bis_subevent = metadata.subevent;
+    sample->bis_index=metadata.bis_index;
     sample->anchor_coarse = metadata.anchor_coarse;
     sample->anchor_fine = metadata.anchor_fine;
     sample->anchor_uncertainty = metadata.uncertainty_hus;

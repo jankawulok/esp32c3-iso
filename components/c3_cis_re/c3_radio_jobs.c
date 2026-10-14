@@ -33,7 +33,7 @@ static bool JOB_IRAM prepare_layout(c3_radio_jobs_t *pool,
               specs[i].payload_count!=specs[0].payload_count)) ||
             specs[i].bis_counter!=specs[0].bis_counter || specs[i].subevent!=subevent ||
             specs[i].activity<1u || specs[i].activity>count ||
-            specs[i].coarse>0x0fffffffu || specs[i].fine>=625u || specs[i].channel>36u)
+            specs[i].coarse>0x0fffffffu || specs[i].fine>=625u || specs[i].channel>36u || specs[i].bis_index>31u)
             return false;
         for (unsigned j=0;j<i;++j)
             if (specs[i].activity==specs[j].activity) return false;
@@ -124,6 +124,7 @@ bool JOB_IRAM c3_radio_jobs_frame(c3_radio_jobs_t *pool, uint32_t token,
     action->token = token;
     action->activity = job->spec.activity;
     action->subevent = job->spec.subevent;
+    action->bis_index = job->spec.bis_index;
     action->raw_status = (uint8_t)status;
     action->poll_rx = status != 4u;
     action->finish = status != 2u;

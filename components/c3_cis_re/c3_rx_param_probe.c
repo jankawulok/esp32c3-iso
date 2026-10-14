@@ -180,6 +180,7 @@ static DRAM_ATTR uint32_t s_retry_submitted, s_retry_too_late;
 #endif
 
 
+static DRAM_ATTR uint8_t s_bis_index;
 static DRAM_ATTR uint32_t s_bis_selected_subevents[3];
 static DRAM_ATTR uint32_t s_bis_channel_updates, s_bis_guard_failures;
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
@@ -1107,6 +1108,10 @@ bool IRAM_ATTR c3_rx_param_probe_pair_specs(c3_radio_job_spec_t specs[2])
         specs[i].channel = op->channel;
         specs[i].activity = (uint8_t)(i + 1u);
         specs[i].subevent = (uint8_t)(i * stride);
+        specs[i].bis_index=s_bis_index;
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+        if(i==1u)specs[i].bis_index=2u;
+#endif
         specs[i].bis_counter = s_bis_active_counter;
         specs[i].payload_count=s_bis_active_payload_count;specs[i].payload_count_valid=true;
     }
@@ -1135,6 +1140,11 @@ bool IRAM_ATTR c3_rx_param_probe_triple_specs(c3_radio_job_spec_t specs[3])
     specs[2]=(c3_radio_job_spec_t){.coarse=op->coarse,.fine=op->fine,
         .bis_counter=s_bis_active_counter,.payload_count=s_bis_active_payload_count,
         .payload_count_valid=true,.activity=3u,.subevent=2u,.channel=op->channel};
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE && !C3_CIS_RE_BIG_CONTROL_FOUR_JOBS
+    specs[2].bis_index=0u;
+#else
+    specs[2].bis_index=s_bis_index;
+#endif
     return true;
 }
 /* Record stride90 and identity initialization are recovered from native init;
@@ -1371,6 +1381,7 @@ bool c3_rx_param_probe_configure_bis(const c3_biginfo_t *info,
     s_clock_applied = s_clock_active = 0;
     atomic_store_explicit(&s_clock_desired, 0, memory_order_release);
     s_bis_info = *info;
+    s_bis_index=plan->bis_index;
     s_bis_aa = plan->access_address;
     s_bis_crc = plan->crc_init;
     s_bis_coarse = early / 625;

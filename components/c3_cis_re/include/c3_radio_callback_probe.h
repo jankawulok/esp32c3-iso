@@ -20,7 +20,7 @@ typedef struct {
     uint16_t bis_counter, uncertainty_hus;
     uint64_t payload_count;
     bool payload_count_valid;
-    uint8_t subevent, activity, channel;
+    uint8_t subevent, activity, channel, bis_index;
 } c3_radio_packet_metadata_t;
 bool c3_radio_callback_probe_metadata(uintptr_t activity,
                                       c3_radio_packet_metadata_t *metadata);

@@ -17,6 +17,10 @@ int main(void)
     assert(!c3_radio_jobs_prepare(&pool, specs));
     assert(memcmp(&pool, &before, sizeof(pool)) == 0);
     specs[1].channel = 25;
+    specs[0].bis_index=1u;specs[1].bis_index=32u;
+    assert(!c3_radio_jobs_prepare(&pool,specs));
+    assert(memcmp(&pool,&before,sizeof pool)==0);
+    specs[1].bis_index=2u;
     specs[1].payload_count++;
     assert(!c3_radio_jobs_prepare(&pool,specs));
     assert(memcmp(&pool,&before,sizeof pool)==0);
@@ -27,6 +31,7 @@ int main(void)
 
     assert(c3_radio_jobs_prepare(&pool, specs));
     uint32_t first = pool.jobs[0].token, third = pool.jobs[1].token;
+    assert(pool.jobs[0].spec.bis_index==1u && pool.jobs[1].spec.bis_index==2u);
     assert(pool.jobs[0].spec.payload_count==UINT64_C(0x12340007));
     assert(pool.jobs[1].spec.payload_count==pool.jobs[0].spec.payload_count);
 
@@ -55,6 +60,7 @@ int main(void)
     assert(!c3_radio_jobs_prepare(&pool, specs));
     assert(c3_radio_jobs_frame(&pool, third, 2, &action));
     assert(action.activity == 2 && action.subevent == 2 && action.poll_rx && !action.finish);
+    assert(action.bis_index==2u);
     assert(c3_radio_jobs_frame(&pool, first, 0, &action));
     assert(action.activity == 1 && action.finish && action.poll_rx);
     assert(!c3_radio_jobs_released(&pool, first, true));
