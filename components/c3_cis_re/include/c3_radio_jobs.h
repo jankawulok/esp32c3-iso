@@ -5,7 +5,14 @@
 /* Component-owned state, never a controller layout. Caller serializes task
  * preparation and controller callbacks. No allocation or logging here. */
 #define C3_RADIO_JOB_COUNT 2u /* Default pair helper width; explicit sets can contain four. */
-#define C3_RADIO_JOB_CAPACITY 4u /* Component-owned state capacity. */
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+#define C3_RADIO_JOB_CAPACITY 8u
+#define C3_RADIO_TOKEN_BITS 3u
+#else
+#define C3_RADIO_JOB_CAPACITY 4u
+#define C3_RADIO_TOKEN_BITS 2u
+#endif
+#define C3_RADIO_TOKEN_MASK ((1u<<C3_RADIO_TOKEN_BITS)-1u)
 typedef enum {
     C3_RADIO_JOB_FREE, C3_RADIO_JOB_PREPARED, C3_RADIO_JOB_QUEUED,
     C3_RADIO_JOB_FINISHING, C3_RADIO_JOB_DONE,
@@ -17,6 +24,7 @@ typedef struct {
     uint64_t payload_count;
     bool payload_count_valid; /* Exact BN1 nonce reference, not controller ABI. */
     uint8_t activity, subevent, channel;
+    uint8_t copy_index; /* Actual audio subevent0..2, independent of job slot. */
     uint8_t bis_index; /* Component label:1..31 audio;0 control/unassigned legacy. */
 } c3_radio_job_spec_t;
 typedef struct {

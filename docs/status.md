@@ -41,3 +41,13 @@ LIKELY: synchronous progress logging caused the previously observed steady-state
 The bounded 45-second dual-BIS test delivered 4,488 valid SDUs and 14 losses, with zero stale deliveries. Maximum output-ring wait was 1,490 µs. PCM and ring drops were zero; all 13,659 native events retired cleanly. This extends the logging fix to both BISes for the tested workload. The source carried silence for much of the run, so sustained complex stereo audio remains unqualified.
 
 Added component-owned BIS identity metadata, with host tests for validation and preservation. The public API still admits one BIS. See [details](dual_bis_progress.md). Unlimited playback is restored; the metadata-only change has not been flashed.
+
+## Public two-BIS stereo and recovery, 2026-10-14
+
+CONFIRMED in a bounded live nRF test: optional `C3_CIS_RE_DUAL_BIS_BACKEND` exposes two official receive channels, independent sequence/deduplication/loss queues, and stereo playback with independent PLC. With `C3_CIS_RE_DUAL_BIS_RECOVERY`, seven native jobs cover three copies per BIS plus BIG control. The tested profile is unencrypted, unframed, two BISes, 48 kHz, 100 bytes/channel/10 ms, 2M, BN=1, PTO=0, NSE=IRC=3. ACL must remain idle; reservation remains 9 ms.
+
+The seven-job test delivered 3,993 valid SDUs and nine missing SDUs through public callbacks, with zero callback/decode errors, two connections and two disconnections. Both channels recovered missed first copies (at least seven each); duplicate copies were discarded. All 14,343 jobs retired, all seven completion bits were present, and cleanup was confirmed. PCM drops were zero; one startup underrun remained flat. The nine losses appeared at startup and remained flat thereafter. The raw packet ring dropped 23 copies; this is not full long-run qualification.
+
+DISPROVEN: the initial zero-job result established a silicon limitation. A mistaken use of the expanded token mask required eight-byte descriptor alignment, although the recovered descriptor ABI requires four-byte alignment. Restoring the four-byte check enabled reception. An earlier bootstrap refusal remains an intermittent startup observation, not a hardware conclusion. Never reuse retained ownership after a failed receipt.
+
+Sixteen host suites and the target build passed. Feature flags remain opt-in; recovery requires eight native activities and completion tracing disabled (the older trace joins support fewer slots). ISO timestamps, encrypted/framed profiles, tighter reservations, ACL coexistence, robust cold-start qualification and CIS remain outstanding. Captures and binaries are outside Git.

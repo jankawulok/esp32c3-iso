@@ -29,6 +29,8 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "radio_seven": ["tests/test_radio_seven.c", "c3_radio_jobs.c", "c3_radio_group.c"],
+    "dual_bis": ["tests/test_bis_dual.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c"],
     "base": ["tests/test_base.c", "c3_base.c"],
     "bis_timing": ["tests/test_bis_timing.c", "c3_bis_timing.c"],
     "bis_candidate": ["tests/test_bis_rx_candidate.c", "c3_bis_rx_candidate.c", "c3_base.c", "c3_biginfo.c"],
@@ -53,7 +55,7 @@ cases = {
 with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
     for name, sources in cases.items():
         binary = str(Path(directory) / name)
-        subprocess.run([compiler, *flags, *(str(component / s) for s in sources),
+        subprocess.run([compiler, *flags, *(["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"] if name=="radio_seven" else []), *(str(component / s) for s in sources),
                         "-o", binary], check=True)
         subprocess.run([binary], check=True)
         print(name + ": PASS", flush=True)

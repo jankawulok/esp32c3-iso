@@ -24,7 +24,7 @@ static DRAM_ATTR uintptr_t s_cleanup;
 #endif
 static DRAM_ATTR bool s_in_use;
 static DRAM_ATTR uint32_t s_acquired, s_released, s_rejected;
-static DRAM_ATTR uint32_t s_constructed, s_constructor_bad;
+static DRAM_ATTR uint32_t s_constructed, s_constructor_bad, s_constructor_step;
 static DRAM_ATTR uint32_t s_cleaned, s_cleanup_bad;
 static DRAM_ATTR portMUX_TYPE s_install_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -60,10 +60,12 @@ static uintptr_t IRAM_ATTR replacement_cleanup(uintptr_t reset)
 
 static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
 {
+    s_constructor_step=1u;
     if (request < 0x3fc80000u || request > 0x3fce0000u - 5u) {
         ++s_constructor_bad;
         return 18u; /* Invalid parameters: evidenced HCI RX caller status. */
     }
+    s_constructor_step=2u;
     const volatile uint8_t *input = (const volatile uint8_t *)request;
     if (input[0] != 0u || input[1] != 19u || input[4] != 2u)
         return raw_call1(s_constructor, request);
@@ -83,6 +85,7 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
         ++s_constructor_bad;
         return 12u;
     }
+    s_constructor_step=3u;
     uintptr_t base = raw_call1(mapper, 0x400u);
     uintptr_t raw_channel = raw_call1(channel, input[1]);
     if (base < 0x3fc80000u || base > 0x3fce0000u - 90u ||
@@ -90,12 +93,15 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
         ++s_constructor_bad;
         return 18u;
     }
+    s_constructor_step=4u;
     uintptr_t coarse = raw_call1(clock, 0u);
     if (coarse > 0x0fffffffu) { ++s_constructor_bad; return 12u; }
+    s_constructor_step=5u;
     if (!c3_radio_callback_probe_owner_begin()) {
         ++s_constructor_bad;
         return 12u;
     }
+    s_constructor_step=6u;
     /* ROM4002a15c..1b0: clear44 bytes and install scheduler fields. */
     volatile uint32_t *words = s_storage;
     for (unsigned i = 0; i < 11u; ++i) words[i] = 0u;
@@ -125,6 +131,7 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     __asm__ volatile("jalr ra, %4, 0" : "+r"(av0), "+r"(av1), "+r"(av2), "+r"(av3)
         : "r"(coex) : "ra", "a4", "a5", "a6", "a7",
           "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    s_constructor_step=7u;
     if (bit7 > 1u || bit6 > 1u) {
         ++s_constructor_bad; /* Ambiguous helper side effects: retain owner. */
         return 12u;
@@ -141,13 +148,14 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     record[2] = 0x1004u;
     record[37] = 0u; record[38] = 0u; record[39] = 0u;
     words[1] = coarse;
+    s_constructor_step=8u;
     uintptr_t rc = raw_call1(insert, (uintptr_t)s_storage);
     if (rc != 0u) {
         ++s_constructor_bad; /* Never free on an ambiguous scheduler receipt. */
         return 12u;
     }
     object[42] = 0u;
-    ++s_constructed;
+    ++s_constructed;s_constructor_step=9u;
     return 0u;
 }
 #endif
@@ -252,6 +260,7 @@ bool c3_rx_owner_install(void)
 
 void c3_rx_owner_log(void)
 {
+    ESP_LOGI("c3_rx_owner","constructor step=%" PRIu32,s_constructor_step);
     ESP_LOGI("c3_rx_owner", "static object=%08" PRIxPTR " acquired=%" PRIu32
              " released=%" PRIu32 " rejected=%" PRIu32 " in_use=%u global=%08" PRIxPTR,
              (uintptr_t)s_storage, s_acquired, s_released, s_rejected,

@@ -33,3 +33,7 @@ unsigned c3_dtm_probe_prepare_encrypted_wire_capacity(void);
 
 /* Validated native RX capacity; fixed component copy limit remains separate. */
 unsigned c3_dtm_probe_native_payload_capacity(void);
+
+/* Scheduled identity, borrowed only during the serialized task sink callback. */
+uint8_t c3_dtm_probe_current_bis(void);
+uint8_t c3_dtm_probe_current_copy(void);

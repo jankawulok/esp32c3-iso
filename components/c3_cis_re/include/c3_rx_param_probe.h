@@ -101,3 +101,8 @@ unsigned c3_rx_param_probe_deadline_us(void);
  * normal-task query (64bit reads are not atomic on C3). Returns false before
  * configured acquisition. Packet consumers use copied job metadata instead. */
 bool c3_rx_param_probe_payload_count(uint64_t *out);
+
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+bool c3_rx_param_probe_dual_specs(c3_radio_job_spec_t [7]);
+bool c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t [7]);
+#endif

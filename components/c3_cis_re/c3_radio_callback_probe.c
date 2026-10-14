@@ -32,7 +32,7 @@ static DRAM_ATTR uint32_t s_metadata_reads, s_metadata_bad;
 static DRAM_ATTR uint32_t s_queue_retired, s_queue_bad;
 #if C3_CIS_RE_RX_GROUP_PAIR
 static DRAM_ATTR c3_radio_group_t s_group;
-#define NATIVE_JOB_COUNT (C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : C3_CIS_RE_RX_GROUP_TRIPLE ? 3u : 2u)
+#define NATIVE_JOB_COUNT (C3_CIS_RE_DUAL_BIS_RECOVERY ? 7u : C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : C3_CIS_RE_RX_GROUP_TRIPLE ? 3u : 2u)
 static DRAM_ATTR uint32_t s_tail_program[NATIVE_JOB_COUNT-1u][8];
 static DRAM_ATTR uint8_t s_active_job_index;
 static DRAM_ATTR uint32_t s_groups, s_group_bad;
@@ -63,8 +63,8 @@ bool IRAM_ATTR c3_radio_callback_probe_owner_begin(void)
 
 bool IRAM_ATTR c3_radio_callback_probe_owns_activity(uintptr_t activity)
 {
-    return s_in_callback && s_current_token != 0u && (s_current_token & 3u)<s_pool.active_count &&
-        activity == s_pool.jobs[s_current_token & 3u].spec.activity;
+    return s_in_callback && s_current_token != 0u && (s_current_token & C3_RADIO_TOKEN_MASK)<s_pool.active_count &&
+        activity == s_pool.jobs[s_current_token & C3_RADIO_TOKEN_MASK].spec.activity;
 }
 
 extern uint8_t sch_prog_env[];
@@ -83,16 +83,16 @@ bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)
     /* A skipped tail callback can be the last callback while the first job
      * remains active. Native queue head, not last callback token, owns deadline. */
     uint32_t token=entry[2];
-    if (!token || (token & 3u)>=s_pool.active_count) return false;
-    const c3_radio_job_t *job = &s_pool.jobs[token & 3u];
+    if (!token || (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
+    const c3_radio_job_t *job = &s_pool.jobs[token & C3_RADIO_TOKEN_MASK];
     return job->token == token && job->state == C3_RADIO_JOB_QUEUED &&
-        job->native_pending && s_metadata[token & 3u].event == event;
+        job->native_pending && s_metadata[token & C3_RADIO_TOKEN_MASK].event == event;
 }
 
 bool IRAM_ATTR c3_radio_callback_probe_packet_end_allowed(void)
 {
-    if (!s_in_callback || !s_current_token || (s_current_token & 3u)>=s_pool.active_count) return false;
-    const c3_radio_job_t *job = &s_pool.jobs[s_current_token & 3u];
+    if (!s_in_callback || !s_current_token || (s_current_token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
+    const c3_radio_job_t *job = &s_pool.jobs[s_current_token & C3_RADIO_TOKEN_MASK];
     return job->token == s_current_token && job->state == C3_RADIO_JOB_QUEUED;
 }
 
@@ -104,7 +104,7 @@ bool IRAM_ATTR c3_radio_callback_probe_metadata(uintptr_t activity,
         ++s_metadata_bad;
         return false;
     }
-    const c3_radio_packet_metadata_t *source = &s_metadata[s_current_token & 3u];
+    const c3_radio_packet_metadata_t *source = &s_metadata[s_current_token & C3_RADIO_TOKEN_MASK];
     if (source->activity != activity) { ++s_metadata_bad; return false; }
     *metadata = *source;
     ++s_metadata_reads;
@@ -184,10 +184,10 @@ static void IRAM_ATTR frame_callback(uintptr_t coarse, uintptr_t token, uintptr_
 {
     c3_radio_job_action_t action;
     /* Active count is explicitly prepared before native publication. */
-    if (!token || (token & 3u)>=s_pool.active_count) { ++s_rejected; return; }
+    if (!token || (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) { ++s_rejected; return; }
 #if C3_CIS_RE_RX_GROUP_PAIR
-    if (token && s_pool.jobs[token & 3u].token == token &&
-        s_pool.jobs[token & 3u].state == C3_RADIO_JOB_QUEUED)
+    if (token && s_pool.jobs[token & C3_RADIO_TOKEN_MASK].token == token &&
+        s_pool.jobs[token & C3_RADIO_TOKEN_MASK].state == C3_RADIO_JOB_QUEUED)
         s_current_token = (uint32_t)token;
 #endif
     if (token != s_current_token ||
@@ -294,6 +294,10 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         specs[i].payload_count=payload_count;specs[i].payload_count_valid=true;
     }
 #if C3_CIS_RE_RX_GROUP_PAIR
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+    if(selected!=0u || activity!=1u || !c3_rx_param_probe_dual_specs(specs) ||
+       !c3_rx_param_probe_dual_backing(specs))return false;
+#else
     if (selected != 0u || activity != 1u ||
 #if C3_CIS_RE_RX_GROUP_TRIPLE
         !c3_rx_param_probe_triple_specs(specs) ||
@@ -306,6 +310,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         !c3_rx_param_probe_pair_specs(specs) ||
 #endif
         !c3_rx_param_probe_pair_backing(specs[0].channel, specs[1].channel)) return false;
+#endif
 #endif
     #if C3_CIS_RE_RX_GROUP_TRIPLE
     if (!c3_radio_jobs_prepare_set(&s_pool,specs,NATIVE_JOB_COUNT)) { ++s_rejected; return false; }
@@ -340,14 +345,14 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
     s_native_callback = words[0];
     s_object = (uintptr_t)lld_test_env;
     s_current_token = s_pool.jobs[selected].token;
-    c3_radio_packet_metadata_t *metadata = &s_metadata[s_current_token & 3u];
+    c3_radio_packet_metadata_t *metadata = &s_metadata[s_current_token & C3_RADIO_TOKEN_MASK];
     metadata->event = c3_rx_param_probe_event_number();
     metadata->applied_hus = c3_rx_param_probe_bis_correction();
     metadata->bis_counter = c3_rx_param_probe_bis_counter();
     metadata->payload_count=specs[selected].payload_count;
     metadata->payload_count_valid=specs[selected].payload_count_valid;
     metadata->subevent = c3_rx_param_probe_bis_subevent();
-    metadata->bis_index=specs[selected].bis_index;
+    metadata->bis_index=specs[selected].bis_index;metadata->copy_index=specs[selected].copy_index;
     metadata->activity = activity;
     metadata->channel = specs[selected].channel;
     c3_rx_param_probe_bis_anchor(&metadata->anchor_coarse, &metadata->anchor_fine,
@@ -360,7 +365,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         tail->event=metadata->event+job;
         tail->activity=(uint8_t)(job+1u);
         tail->subevent=specs[job].subevent; tail->channel=specs[job].channel;
-        tail->bis_index=specs[job].bis_index;
+        tail->bis_index=specs[job].bis_index;tail->copy_index=specs[job].copy_index;
         uint32_t *program=s_tail_program[job-1u];
         for(unsigned i=0;i<8u;++i) program[i]=0u;
         volatile uint8_t *raw_tail=(volatile uint8_t *)program;
@@ -381,9 +386,9 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
 uint32_t IRAM_ATTR c3_radio_callback_probe_queue_token(uintptr_t callback, uintptr_t context)
 {
     if (callback != (uintptr_t)frame_callback || !context || context > UINT32_MAX ||
-        (context & 3u)>=s_pool.active_count)
+        (context & C3_RADIO_TOKEN_MASK)>=s_pool.active_count)
         return 0u;
-    const c3_radio_job_t *job = &s_pool.jobs[context & 3u];
+    const c3_radio_job_t *job = &s_pool.jobs[context & C3_RADIO_TOKEN_MASK];
     return job->token == context && job->state == C3_RADIO_JOB_QUEUED ? (uint32_t)context : 0u;
 }
 
@@ -402,7 +407,7 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
 #endif
     ++s_queue_retired;
 #if C3_CIS_RE_RX_GROUP_PAIR
-    if ((token&3u)==s_active_job_index) {
+    if ((token&C3_RADIO_TOKEN_MASK)==s_active_job_index) {
         for(unsigned next=s_active_job_index+1u;next<s_group.count;++next) {
             if(!s_pool.jobs[next].native_pending ||
                s_pool.jobs[next].state!=C3_RADIO_JOB_QUEUED) continue;
@@ -562,7 +567,7 @@ void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
     if (!out) return;
     uint32_t token = s_current_token;
     out[0] = token;
-    out[1] = token && (token & 3u)<s_pool.active_count ? s_pool.jobs[token & 3u].state : UINT32_MAX;
+    out[1] = token && (token & C3_RADIO_TOKEN_MASK)<s_pool.active_count ? s_pool.jobs[token & C3_RADIO_TOKEN_MASK].state : UINT32_MAX;
     out[2] = s_rx; out[3] = s_claimed;
     out[4] = s_retired; out[5] = s_retire_bad;
 }

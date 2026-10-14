@@ -7,7 +7,7 @@ typedef struct {
     esp_ble_iso_chan_io_qos_t rx;
     esp_ble_iso_chan_qos_t qos;
     esp_ble_iso_chan_ops_t ops;
-    esp_ble_iso_chan_t channel;
+    esp_ble_iso_chan_t channel,second_channel;
     esp_ble_iso_init_info_t info;
     esp_ble_iso_big_t *big;
     unsigned valid,missing,errors,connections,disconnections;

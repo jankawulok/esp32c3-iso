@@ -181,6 +181,9 @@ static unsigned s_delivered, s_bad_payloads, s_bytes, s_event_gaps, s_duplicates
 static unsigned s_last_event, s_delivered_sn[2], s_delivered_sub[3];
 static c3_dtm_payload_fn s_sink;
 static void *s_sink_context;
+static uint8_t s_sink_bis,s_sink_copy;
+uint8_t c3_dtm_probe_current_bis(void){return s_sink_bis;}
+uint8_t c3_dtm_probe_current_copy(void){return s_sink_copy;}
 #endif
 #if CONFIG_C3_CIS_RE_RX_WINDOW_PROBE
 static DRAM_ATTR atomic_uint s_empty, s_error;
@@ -208,7 +211,7 @@ typedef struct {
     uint8_t payload_copied;
     uint8_t error_flags_raw;
     uint8_t bis_subevent; /* Component-owned record, not controller ABI. */
-    uint8_t bis_index;
+    uint8_t bis_index,copy_index;
 } dtm_record_t;
 static DRAM_ATTR dtm_record_t s_records[DTM_RECORD_CAPACITY];
 #if C3_CIS_RE_RX_REQUEST_EVENT_END
@@ -382,7 +385,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     }
 #endif
     dtm_record_t *sample = &s_records[head % DTM_RECORD_CAPACITY];
-    sample->payload_count=0;sample->payload_count_valid=false;sample->bis_index=0;
+    sample->payload_count=0;sample->payload_count_valid=false;sample->bis_index=0;sample->copy_index=0;
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
 #if C3_CIS_RE_RX_JOB_CALLBACK
     sample->applied_hus = metadata.applied_hus;
@@ -390,7 +393,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     sample->payload_count=metadata.payload_count;
     sample->payload_count_valid=metadata.payload_count_valid;
     sample->bis_subevent = metadata.subevent;
-    sample->bis_index=metadata.bis_index;
+    sample->bis_index=metadata.bis_index;sample->copy_index=metadata.copy_index;
     sample->anchor_coarse = metadata.anchor_coarse;
     sample->anchor_fine = metadata.anchor_fine;
     sample->anchor_uncertainty = metadata.uncertainty_hus;
@@ -508,15 +511,21 @@ void c3_dtm_probe_drain(void)
         }
         s_last_event = event;
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+        if(sample->bis_index==1u)
+#endif
         c3_rx_param_probe_observe_timestamp(sample->words, sample->anchor_coarse,
-                                            sample->anchor_fine, sample->bis_subevent,
+                                            sample->anchor_fine, C3_CIS_RE_DUAL_BIS_BACKEND?sample->copy_index:sample->bis_subevent,
                                             sample->bis_counter, sample->applied_hus);
 #endif
-        if (s_sink != NULL)
+        if (s_sink != NULL) {
+            s_sink_bis=sample->bis_index;s_sink_copy=sample->copy_index;
             s_sink(sample->payload, sample->length, event, sample->coarse,
                    sample->fine, (uint8_t)sample->words[2], sample->bis_counter,
                    sample->anchor_coarse, sample->anchor_fine,
                    sample->anchor_uncertainty, sample->bis_subevent, s_sink_context);
+            s_sink_bis=s_sink_copy=0u;
+        }
         atomic_store_explicit(&s_tail, ++tail, memory_order_release);
     }
 #endif
@@ -620,6 +629,8 @@ unsigned c3_dtm_probe_prepare_payload_capacity(void) { return 0; }
 unsigned c3_dtm_probe_prepare_encrypted_wire_capacity(void) { return 0; }
 void c3_dtm_probe_set_sink(c3_dtm_payload_fn sink, void *context)
 { (void)sink; (void)context; }
+uint8_t c3_dtm_probe_current_bis(void){return 0u;}
+uint8_t c3_dtm_probe_current_copy(void){return 0u;}
 void c3_dtm_probe_drain(void) {}
 void c3_dtm_probe_log(void) {}
 bool c3_dtm_probe_payload_seen(void) { return false; }

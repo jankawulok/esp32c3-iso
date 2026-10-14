@@ -43,3 +43,6 @@ uint32_t c3_native_iso_relay_timeout_ms(void);
  * transport maximum. Caller must use the admitted profile's sdu_bytes. */
 esp_err_t c3_native_iso_relay_check_transport_size(const c3_biginfo_t *,uint16_t);
 esp_err_t c3_native_iso_relay_configure_size(const c3_biginfo_t *,uint16_t);
+
+unsigned c3_native_iso_relay_channel_count(void);
+void c3_native_iso_relay_frame_bis(uint8_t,const c3_bis_receiver_frame_t *);

@@ -166,8 +166,8 @@ typedef struct {
     uint32_t coarse, fine;
     uint8_t channel;
 } bis_opportunity_t;
-#define CONTROL_SLOT (C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 3u : 2u)
-#define RX_LOGICAL_SLOTS (C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : 3u)
+#define CONTROL_SLOT (C3_CIS_RE_DUAL_BIS_RECOVERY ? 6u : C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 3u : 2u)
+#define RX_LOGICAL_SLOTS (C3_CIS_RE_DUAL_BIS_RECOVERY ? 7u : C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : 3u)
 static DRAM_ATTR bis_opportunity_t s_bis_opportunities[RX_LOGICAL_SLOTS], s_bis_first_opportunities[RX_LOGICAL_SLOTS];
 
 static DRAM_ATTR uint32_t s_bis_prepared_events;
@@ -1075,7 +1075,7 @@ bool c3_rx_param_probe_backing_inventory(void)
         return false;
     ESP_LOGI("c3_rx_params","backing audit configured_activities=%u",count);
     bool identities=true;
-    for (unsigned slot=0;slot<(C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 5u : 4u);++slot) {
+    for (unsigned slot=0;slot<(C3_CIS_RE_DUAL_BIS_RECOVERY?8u:C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 5u : 4u);++slot) {
         uintptr_t address=map_offset(r_plf_funcs_p[188u/sizeof(uintptr_t)],0x400u+slot*90u);
         if (address<0x3fc80000u || address>0x3fce0000u-90u || (address&1u)) return false;
         volatile const uint16_t *record=(volatile const uint16_t *)address;
@@ -1093,6 +1093,54 @@ bool c3_rx_param_probe_backing_inventory(void)
 #if C3_CIS_RE_RX_GROUP_PAIR
 static DRAM_ATTR bool s_pair_backing_ready;
 static DRAM_ATTR uint32_t s_pair_forced_misses;
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+bool IRAM_ATTR c3_rx_param_probe_dual_specs(c3_radio_job_spec_t specs[7])
+{
+    if(!specs || s_bis_active_sub || s_bis_info.num_bis!=2u || s_bis_info.nse!=3u)return false;
+    for(unsigned i=0;i<7u;i++) {
+        const bis_opportunity_t *op=&s_bis_opportunities[i];
+        specs[i]=(c3_radio_job_spec_t){.coarse=op->coarse,.fine=op->fine,.channel=op->channel,
+            .bis_counter=s_bis_active_counter,.payload_count=s_bis_active_payload_count,.payload_count_valid=true,
+            .activity=(uint8_t)(i+1u),.subevent=(uint8_t)i,.bis_index=i<6u?(uint8_t)(i/3u+1u):0u,
+            .copy_index=i<6u?(uint8_t)(i%3u):0u};
+    }
+    return true;
+}
+bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7])
+{
+    if(!specs || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF<8u || !c3_sync_probe_activity_released())return false;
+    for(unsigned i=0;i<10u;i++)if(lld_con_env[i])return false;
+    uintptr_t llm=(uintptr_t)p_llm_env;
+    if(llm<0x3fc80000u || llm>0x3fce0000u-12u)return false;
+    uintptr_t slots=*(volatile uintptr_t *)(llm+8u);
+    if(slots<0x3fc80000u || slots>0x3fce0000u-544u ||
+       s_address<0x3fc80000u || s_address>0x3fce0000u-90u)return false;
+    volatile uint16_t *source=(volatile uint16_t *)s_address;
+    if(source[2]!=0x1004u || source[14])return false;
+    uintptr_t address[7];
+    for(unsigned i=0;i<7u;i++) {
+        if(*(volatile uint8_t *)(slots+(i+1u)*68u+64u)!=0u || specs[i].channel>36u)return false;
+        address[i]=map_offset(r_plf_funcs_p[47],0x400u+(i+1u)*90u);
+        if(address[i]<0x3fc80000u || address[i]>0x3fce0000u-90u || (address[i]&1u) ||
+           (*(volatile uint16_t *)(address[i]+2u)&31u)!=i+1u)return false;
+    }
+    /* Same fourteen offsets already qualified on records2/3/4; preserve IDs
+     * and opaque words. Eight-activity native init supplied records5..7. */
+    const unsigned offset[14]={0,4,12,14,16,18,22,24,26,40,42,74,76,78};
+    for(unsigned i=0;i<7u;i++) {
+        volatile uint16_t *target=(volatile uint16_t *)address[i];
+        for(unsigned k=0;k<14u;k++)target[offset[k]/2u]=source[offset[k]/2u];
+        uint32_t aa=i<3u?s_bis_aa:i<6u?s_bis2_aa:s_control_aa;
+        uint32_t crc=i<6u?s_bis_crc:s_control_crc;
+        /* BIS2 CRC differs from BIS1: derive once during configuration. */
+        if(i>=3u && i<6u)crc=s_bis2_crc;
+        target[6]=(uint16_t)aa;target[7]=(uint16_t)(aa>>16);
+        target[8]=(uint16_t)crc;target[9]=(target[9]&0xff00u)|((crc>>16)&0xffu);
+        target[11]=(target[11]&~63u)|specs[i].channel;
+    }
+    return true;
+}
+#endif
 bool IRAM_ATTR c3_rx_param_probe_pair_specs(c3_radio_job_spec_t specs[2])
 {
     if (!specs || s_bis_active_sub != 0u || s_bis_info.nse < 3u ||
@@ -1108,9 +1156,9 @@ bool IRAM_ATTR c3_rx_param_probe_pair_specs(c3_radio_job_spec_t specs[2])
         specs[i].channel = op->channel;
         specs[i].activity = (uint8_t)(i + 1u);
         specs[i].subevent = (uint8_t)(i * stride);
-        specs[i].bis_index=s_bis_index;
+        specs[i].bis_index=s_bis_index;specs[i].copy_index=(uint8_t)(i*stride);
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
-        if(i==1u)specs[i].bis_index=2u;
+        if(i==1u){specs[i].bis_index=2u;specs[i].copy_index=0u;}
 #endif
         specs[i].bis_counter = s_bis_active_counter;
         specs[i].payload_count=s_bis_active_payload_count;specs[i].payload_count_valid=true;
@@ -1143,7 +1191,7 @@ bool IRAM_ATTR c3_rx_param_probe_triple_specs(c3_radio_job_spec_t specs[3])
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE && !C3_CIS_RE_BIG_CONTROL_FOUR_JOBS
     specs[2].bis_index=0u;
 #else
-    specs[2].bis_index=s_bis_index;
+    specs[2].bis_index=s_bis_index;specs[2].copy_index=2u;
 #endif
     return true;
 }
@@ -1905,7 +1953,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
                 op->channel = s_bis_channel;
 #endif
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
-                if(i==1u) {
+                if(i==1u && !C3_CIS_RE_DUAL_BIS_RECOVERY) {
                     uint32_t offset=2u*s_bis_info.bis_spacing_us;
                     op->coarse=(s_bis_coarse+offset/625u)&0x0fffffffu;
                     op->fine=s_bis_fine+offset%625u;
@@ -1933,6 +1981,23 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
             if(control->fine>=625u) { control->fine-=625u; control->coarse=(control->coarse+1u)&0x0fffffffu; }
             control->channel=channel;
             if(!s_bis_prepared_events) s_bis_first_opportunities[CONTROL_SLOT]=*control;
+#endif
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+            for(unsigned bis=0;bis<2u;bis++) {
+                c3_bis_channel_t state;uint8_t ch;
+                if(!c3_bis_channel_event(&state,s_bis_info.channel_map,bis?s_bis2_aa:s_bis_aa,s_bis_counter,&ch)) {
+                    ++s_bis_guard_failures;return __real_r_sch_arb_insert(candidate);
+                }
+                for(unsigned copy=0;copy<3u;copy++) {
+                    if(copy && !c3_bis_channel_next(&state,&ch)){++s_bis_guard_failures;return __real_r_sch_arb_insert(candidate);}
+                    uint32_t off=2u*(bis*s_bis_info.bis_spacing_us+copy*s_bis_info.sub_interval_us);
+                    bis_opportunity_t *op=&s_bis_opportunities[bis*3u+copy];
+                    op->coarse=(s_bis_coarse+off/625u)&0x0fffffffu;op->fine=s_bis_fine+off%625u;
+                    if(op->fine>=625u){op->fine-=625u;op->coarse=(op->coarse+1u)&0x0fffffffu;}
+                    op->channel=ch;
+                    if(!s_bis_prepared_events)s_bis_first_opportunities[bis*3u+copy]=*op;
+                }
+            }
 #endif
             ++s_bis_prepared_events;
             /* Only this selected entry is submitted. Preparing three values

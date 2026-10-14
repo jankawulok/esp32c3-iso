@@ -14,6 +14,13 @@ static bool is_owner(void)
     return owner && owner==xTaskGetCurrentTaskHandle();
 }
 static esp_ble_iso_chan_t *bound_channel;
+static esp_ble_iso_chan_t *second_channel;
+static struct bt_conn second_connection;
+static c3_bis_sdu_sequence_t second_sequence;
+static bool second_path;
+static esp_ble_iso_info_t second_info;
+static const esp_ble_iso_chan_t *second_info_channel;
+static bool requested_second_path;
 static c3_bis_sdu_sequence_t sdu_sequence;
 static struct bt_conn connection;
 static bool configured,connected,output_path;
@@ -67,9 +74,10 @@ static void update_path_publication(void)
 static esp_err_t path_request(const esp_ble_iso_chan_t *chan,bool enable)
 {
     portENTER_CRITICAL(&info_lock);
-    bool accepted=info_valid && chan==info_channel && path_usable &&
-        path_mailbox==PATH_IDLE && published_path!=enable;
-    if (accepted) { requested_path=enable;path_mailbox=PATH_PENDING; }
+    bool second=chan==second_info_channel && second_info_channel;
+    bool accepted=info_valid && (chan==info_channel || second) && path_usable &&
+        path_mailbox==PATH_IDLE && (second?second_path:published_path)!=enable;
+    if (accepted) { requested_path=enable;requested_second_path=second;path_mailbox=PATH_PENDING; }
     portEXIT_CRITICAL(&info_lock);
     if (!accepted) return ESP_ERR_INVALID_STATE;
     int64_t deadline=esp_timer_get_time()+100000;
@@ -100,6 +108,8 @@ static void publish_info(bool valid)
     }
     info_channel=valid ? bound_channel : NULL;
     if (valid) published_info=connection.iso.info;
+    second_info_channel=valid?second_channel:NULL;
+    if(valid && second_channel)second_info=second_connection.iso.info;
     portEXIT_CRITICAL(&info_lock);
 }
 /* Single fixed command slot. OPEN publishes the owned BIG capability; QUEUED
@@ -124,7 +134,7 @@ esp_err_t c3_native_iso_relay_bind(esp_ble_iso_chan_t *channel)
     sync_published=big_pending=big_active=false;completion_reason=0;
     session_timeout_ms=C3_CIS_RE_RX_SILENCE_MS;
     configured_sdu=0;
-    bound_channel=channel;selected_bis=1u;
+    bound_channel=channel;second_channel=NULL;second_path=false;second_sequence=(c3_bis_sdu_sequence_t){0};selected_bis=1u;
     return ESP_OK;
 }
 bool c3_native_iso_relay_prepare_ready(void)
@@ -149,6 +159,8 @@ void c3_native_iso_relay_unbind(void)
     atomic_store_explicit(&terminate_mailbox,TERMINATE_CLOSED,memory_order_release);
     publish_info(false);
     if (bound_channel && bound_channel->iso==&connection) bound_channel->iso=NULL;
+    if(second_channel && second_channel->iso==&second_connection)second_channel->iso=NULL;
+    second_channel=NULL;second_path=false;second_sequence=(c3_bis_sdu_sequence_t){0};
     bound_channel=NULL;sdu_sequence=(c3_bis_sdu_sequence_t){0};
     configured=connected=output_path=false;
     sync_published=big_pending=big_active=false;completion_reason=0;
@@ -195,6 +207,13 @@ esp_err_t c3_native_iso_relay_check_transport_size(const c3_biginfo_t *info,uint
     /* Application capacities must cover the discovered transport. Zero is
      * unspecified, as in the request validator. Reject before publishing any
      * connection state; never truncate a valid SDU to fit application QoS. */
+    if(second_channel) {
+        esp_ble_iso_chan_t *both[]={bound_channel,second_channel};
+        esp_ble_iso_big_sync_param_t dual={.bis_channels=both,.num_bis=2,.bis_bitfield=3,.mse=3,.sync_timeout=100};
+        if(c3_native_iso_validate_big_sync(&dual)!=ESP_OK || info->num_bis!=2 || required!=100u)return ESP_ERR_NOT_SUPPORTED;
+        const esp_ble_iso_chan_io_qos_t *other=second_channel->qos->rx;
+        if((other->sdu && other->sdu<required)||(other->max_pdu && other->max_pdu<required))return ESP_ERR_NOT_SUPPORTED;
+    }
     const esp_ble_iso_chan_io_qos_t *rx=bound_channel->qos->rx;
     if ((rx->sdu && rx->sdu<required) ||
         (rx->max_pdu && rx->max_pdu<required))
@@ -219,6 +238,7 @@ esp_err_t c3_native_iso_relay_configure_size(const c3_biginfo_t *info,uint16_t r
             .sync_receiver={.big_handle=0,.bis_number=selected_bis,.latency=timing.big_sync_delay_us,
                 .pto=0,.max_pdu=info->max_pdu,.bn=info->bn,.irc=info->irc}}}};
     connection=next;
+    if(second_channel){second_connection=next;second_connection.iso.chan=second_channel;second_connection.iso.info.sync_receiver.bis_number=2u;}
     configured_sdu=required;
     configured=true;
     return ESP_OK;
@@ -231,11 +251,13 @@ esp_err_t c3_native_iso_relay_connected(void)
     bound_channel->iso=&connection;
     bound_channel->state=BT_ISO_STATE_CONNECTED;
     connected=true;
+    if(second_channel){second_channel->iso=&second_connection;second_channel->state=BT_ISO_STATE_CONNECTED;}
     publish_info(true);
     bool notify_big=big_pending;
     if (big_pending) { big_pending=false;big_active=true; }
     lifecycle_callback=true;
     if (bound_channel->ops->connected) bound_channel->ops->connected(bound_channel);
+    if(second_channel && second_channel->ops->connected)second_channel->ops->connected(second_channel);
     if (notify_big) c3_native_big_notify_started(&owned_big);
     lifecycle_callback=false;
     return ESP_OK;
@@ -249,7 +271,7 @@ void c3_native_iso_relay_disconnected(uint8_t reason)
     atomic_store_explicit(&terminate_mailbox,TERMINATE_CLOSED,memory_order_release);
     /* Close delivery and command admission before invoking application code.
      * Keep configured info queryable during the completion callback. */
-    connected=output_path=false;big_active=big_pending=false;sync_published=false;
+    connected=output_path=second_path=false;big_active=big_pending=false;sync_published=false;
     update_path_publication();
     publish_sync_state();
     if (configured) { bound_channel->iso=&connection;publish_info(true); }
@@ -258,6 +280,8 @@ void c3_native_iso_relay_disconnected(uint8_t reason)
     uint8_t stopped_reason=completion_reason ? completion_reason : reason;
     lifecycle_callback=true;
     if (bound_channel->ops->disconnected) bound_channel->ops->disconnected(bound_channel,stopped_reason);
+    if(second_channel){second_channel->state=BT_ISO_STATE_DISCONNECTED;second_connection.state=BT_CONN_DISCONNECT_COMPLETE;
+        if(second_channel->ops->disconnected)second_channel->ops->disconnected(second_channel,stopped_reason);}
     /* Stock clears BIG contents before stopped; keep channel info queryable
      * under the existing local receiver contract until explicit detach. */
     owned_big=(struct bt_iso_big){0};
@@ -272,8 +296,8 @@ esp_err_t esp_ble_iso_chan_get_info(esp_ble_iso_chan_t *chan,esp_ble_iso_info_t 
     if (!chan || !out) return ESP_ERR_INVALID_ARG;
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
     portENTER_CRITICAL(&info_lock);
-    bool available=info_valid && chan==info_channel;
-    if (available) *out=published_info;
+    bool available=info_valid && (chan==info_channel || chan==second_info_channel);
+    if (available) *out=chan==second_info_channel?second_info:published_info;
     portEXIT_CRITICAL(&info_lock);
     return available ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -309,6 +333,23 @@ esp_err_t esp_ble_iso_big_sync(uint16_t handle,esp_ble_iso_big_sync_param_t *par
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
     esp_err_t rc=c3_native_iso_validate_big_sync(param);
     if (rc!=ESP_OK) return rc;
+    if(param->num_bis==2u) {
+        if(!is_owner())return ESP_ERR_NOT_SUPPORTED; /* Foreign multi-channel binding is not admitted. */
+        portENTER_CRITICAL(&info_lock);
+        if(bound_channel || sync_mailbox!=SYNC_IDLE || big_pending || big_active || connected)rc=ESP_ERR_INVALID_STATE;
+        else if(param->bis_channels[0]->iso || param->bis_channels[1]->iso ||
+            param->bis_channels[0]->state!=BT_ISO_STATE_DISCONNECTED || param->bis_channels[1]->state!=BT_ISO_STATE_DISCONNECTED)rc=ESP_ERR_INVALID_STATE;
+        else {
+            bound_channel=param->bis_channels[0];second_channel=param->bis_channels[1];
+            rc=accept_sync(handle,param->sync_timeout,1u);
+            if(rc==ESP_OK){owned_big.num_bis=2u;sys_slist_append(&owned_big.bis_channels,&second_channel->node);
+                second_sequence=(c3_bis_sdu_sequence_t){0};second_path=false;}
+            else bound_channel=second_channel=NULL;
+        }
+        portEXIT_CRITICAL(&info_lock);
+        if(rc==ESP_OK)*out_big=&owned_big;
+        return rc;
+    }
     portENTER_CRITICAL(&info_lock);
     if (is_owner()) {
         if(sync_mailbox!=SYNC_IDLE || (bound_channel && param->bis_channels[0]!=bound_channel)) {
@@ -389,9 +430,10 @@ esp_err_t esp_ble_iso_setup_data_path(const esp_ble_iso_chan_t *chan,uint8_t dir
         path->delay || path->cc_len) return ESP_ERR_NOT_SUPPORTED;
     if (!is_owner()) return path_request(chan,true);
     portENTER_CRITICAL(&info_lock);
-    bool available=path_mailbox==PATH_IDLE && chan==bound_channel && connected &&
-        !completion_reason && !output_path;
-    if (available) output_path=published_path=true;
+    bool second=chan==second_channel && second_channel;
+    bool available=path_mailbox==PATH_IDLE && (chan==bound_channel || second) && connected &&
+        !completion_reason && !(second?second_path:output_path);
+    if (available) {if(second)second_path=true;else output_path=published_path=true;}
     portEXIT_CRITICAL(&info_lock);
     return available ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -403,9 +445,10 @@ esp_err_t esp_ble_iso_remove_data_path(const esp_ble_iso_chan_t *chan,uint8_t di
     if (dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT) return ESP_ERR_NOT_SUPPORTED;
     if (!is_owner()) return path_request(chan,false);
     portENTER_CRITICAL(&info_lock);
-    bool available=path_mailbox==PATH_IDLE && chan==bound_channel && connected &&
-        !completion_reason && output_path;
-    if (available) output_path=published_path=false;
+    bool second=chan==second_channel && second_channel;
+    bool available=path_mailbox==PATH_IDLE && (chan==bound_channel || second) && connected &&
+        !completion_reason && (second?second_path:output_path);
+    if (available) {if(second)second_path=false;else output_path=published_path=false;}
     portEXIT_CRITICAL(&info_lock);
     return available ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -437,7 +480,7 @@ esp_err_t c3_native_iso_relay_poll(int64_t now_us)
             last_valid_us+(int64_t)session_timeout_ms*1000;
         if (now_us>=deadline) {
             atomic_store_explicit(&terminate_mailbox,TERMINATE_CLOSED,memory_order_release);
-            completion_reason=BT_HCI_ERR_CONN_TIMEOUT;output_path=false;
+            completion_reason=BT_HCI_ERR_CONN_TIMEOUT;output_path=second_path=false;
             update_path_publication();
             (void)c3_bis_receiver_request_retire();
             return ESP_ERR_TIMEOUT;
@@ -446,7 +489,7 @@ esp_err_t c3_native_iso_relay_poll(int64_t now_us)
     portENTER_CRITICAL(&info_lock);
     if (path_mailbox==PATH_PENDING) {
         path_result=(connected && !completion_reason) ? ESP_OK : ESP_ERR_INVALID_STATE;
-        if (path_result==ESP_OK) output_path=published_path=requested_path;
+        if (path_result==ESP_OK) {if(requested_second_path)second_path=requested_path;else output_path=published_path=requested_path;}
         path_mailbox=PATH_DONE;
     }
     portEXIT_CRITICAL(&info_lock);
@@ -463,3 +506,18 @@ uint32_t c3_native_iso_relay_timeout_ms(void)
 
 esp_err_t c3_native_iso_relay_configure(const c3_biginfo_t *info)
 { return c3_native_iso_relay_configure_size(info,info ? info->max_sdu : 0); }
+
+unsigned c3_native_iso_relay_channel_count(void){return is_owner() && bound_channel?(second_channel?2u:1u):0u;}
+void c3_native_iso_relay_frame_bis(uint8_t bis,const c3_bis_receiver_frame_t *frame)
+{
+    if(bis==selected_bis){c3_native_iso_relay_frame(frame);return;}
+    if(!is_owner() || bis!=2u || !second_channel || !frame ||
+       (frame->valid && (!frame->payload || !frame->length || frame->length>configured_sdu)))return;
+    if(!connected && big_pending && frame->valid){if(c3_native_iso_relay_connected()!=ESP_OK)return;}
+    if(!connected)return;
+    uint16_t sequence;if(!c3_bis_sdu_sequence_next(&second_sequence,frame->event_counter,&sequence))return;
+    if(frame->valid)last_valid_us=esp_timer_get_time();
+    if(!second_path)return;
+    const esp_ble_iso_recv_info_t info={.ts=0,.seq_num=sequence,.flags=frame->valid?BT_ISO_FLAGS_VALID:BT_ISO_FLAGS_LOST};
+    second_channel->ops->recv(second_channel,&info,frame->valid?frame->payload:NULL,frame->valid?frame->length:0u);
+}

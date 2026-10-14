@@ -32,6 +32,9 @@ esp_err_t c3_native_receiver_get_capabilities(c3_native_receiver_capabilities_t 
     value.timing_diagnostic=true;
 #endif
 #endif
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    value.max_bis=2u;
+#endif
     *out=value;
     return ESP_OK;
 }

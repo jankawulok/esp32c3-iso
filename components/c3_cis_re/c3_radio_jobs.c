@@ -9,7 +9,7 @@
 static c3_radio_job_t *JOB_IRAM find_job(c3_radio_jobs_t *pool, uint32_t token)
 {
     if (!pool || !token) return 0;
-    unsigned index=token & 3u;
+    unsigned index=token & C3_RADIO_TOKEN_MASK;
     if (index>=pool->active_count || index>=C3_RADIO_JOB_CAPACITY) return 0;
     c3_radio_job_t *job = &pool->jobs[index];
     return job->token == token ? job : 0;
@@ -33,21 +33,21 @@ static bool JOB_IRAM prepare_layout(c3_radio_jobs_t *pool,
               specs[i].payload_count!=specs[0].payload_count)) ||
             specs[i].bis_counter!=specs[0].bis_counter || specs[i].subevent!=subevent ||
             specs[i].activity<1u || specs[i].activity>count ||
-            specs[i].coarse>0x0fffffffu || specs[i].fine>=625u || specs[i].channel>36u || specs[i].bis_index>31u)
+            specs[i].coarse>0x0fffffffu || specs[i].fine>=625u || specs[i].channel>36u || specs[i].bis_index>31u || specs[i].copy_index>2u)
             return false;
         for (unsigned j=0;j<i;++j)
             if (specs[i].activity==specs[j].activity) return false;
     }
     /* Validate every slot before changing any. Two token bits encode 0..3;
      * indices beyond the active count are invalid and generation0 is never published. */
-    pool->generation=(pool->generation+1u)&0x3fffffffu;
+    pool->generation=(pool->generation+1u)&(UINT32_MAX>>C3_RADIO_TOKEN_BITS);
     if (!pool->generation) pool->generation=1u;
     pool->active_count=(uint8_t)count;
     for (unsigned i=0;i<C3_RADIO_JOB_CAPACITY;++i) {
         pool->jobs[i]=(c3_radio_job_t){0};
         if (i<count) {
             pool->jobs[i].spec=specs[i];
-            pool->jobs[i].token=(pool->generation<<2)|i;
+            pool->jobs[i].token=(pool->generation<<C3_RADIO_TOKEN_BITS)|i;
             pool->jobs[i].state=C3_RADIO_JOB_PREPARED;
         }
     }

@@ -15,3 +15,9 @@ The receiver currently releases stock scanning/periodic activities and requires 
 Before including IDF's `project.cmake`, include the component's shared `cmake/receiver_defaults.cmake` profile and register the component directory in `EXTRA_COMPONENT_DIRS`. Use the example's compact `sdkconfig.defaults` as the controller/NimBLE configuration reference. Override cache options with `-D` rather than editing recovered source. The player separately enables I2S; the shared backend profile leaves I2S at its component default (off). Set `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON` for a project that delivers encoded SDUs and does not use the vendor LC3 codec.
 
 The backend attachment/service lifecycle still needs the initialization shown in the example. This packaging does not remove that remaining implementation work.
+
+### Experimental two-BIS stereo profile
+
+Enable `C3_CIS_RE_DUAL_BIS_BACKEND=ON`, `C3_CIS_RE_DUAL_BIS_RECOVERY=ON`, and `C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY=ON`. The last flag supplies BIS2 parameter derivation; recovery overrides its first-copy-only job selection. Set `CONFIG_BT_CTRL_BLE_MAX_ACT=8` (effective count must also be8), `C3_CIS_RE_BIG_CONTROL_FOUR_JOBS=OFF`, `C3_CIS_RE_RX_COMPLETION_TRACE=OFF`, `C3_CIS_RE_RX_LONG_PDU_PROBE=OFF`, `C3_CIS_RE_RX_PAIR_WINDOW_US=780`, `C3_CIS_RE_RX_DEADLINE_US=750`. Keep the9ms reservation. For continuous playback set run seconds and sessions to0.
+
+The player admits matching left/right BASE entries and requests two channels through the official BIG API. Both channels need independent data paths; identity comes from scheduled job metadata, not packet arrival order. This profile is bounded-test qualified, not general Auracast qualification. See status for admitted radio/codec parameters. Default builds retain the qualified single selected BIS profile.
