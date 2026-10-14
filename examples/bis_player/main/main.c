@@ -1274,6 +1274,84 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
 #endif
 
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+/* Owner publishes bounded snapshots; UART logging cannot block SDU drain. */
+typedef struct {
+    c3_bis_sdu_task_live_t delivery;
+    c3_rx_phase_stats_t phase;
+    uint32_t events,decoded,missing,errors,peak;
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+    uint32_t left,right,pairs,bad;
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+    uint32_t right_decoded,right_errors,right_peak,right_drops,right_pending,right_stack;
+#endif
+#endif
+} rx_progress_record_t;
+#define RX_PROGRESS_SLOTS 4u
+static rx_progress_record_t rx_progress_ring[RX_PROGRESS_SLOTS];
+static atomic_uint rx_progress_head,rx_progress_tail,rx_progress_drops;
+static StaticTask_t rx_progress_tcb;
+static StackType_t rx_progress_stack[3072u/sizeof(StackType_t)];
+static TaskHandle_t rx_progress_task;
+static void rx_progress_logger(void *arg)
+{
+    (void)arg;
+    for(;;) {
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        for(;;) {
+            unsigned tail=atomic_load_explicit(&rx_progress_tail,memory_order_relaxed);
+            if(tail==atomic_load_explicit(&rx_progress_head,memory_order_acquire))break;
+            rx_progress_record_t r=rx_progress_ring[tail%RX_PROGRESS_SLOTS];
+            atomic_store_explicit(&rx_progress_tail,tail+1u,memory_order_release);
+            ESP_LOGI(TAG,"SDU queues input=%" PRIu32 " output=%" PRIu32 " input_drops=%" PRIu32 " output_drops=%" PRIu32 " output_wait_max_us=%" PRIu32,
+                r.delivery.input_depth,r.delivery.output_depth,r.delivery.input_drops,r.delivery.output_drops,r.delivery.maximum_output_wait_hus/2u);
+            ESP_LOGI(TAG,"RX progress events=%" PRIu32 " decoded=%" PRIu32 " missing=%" PRIu32 " errors=%" PRIu32 " phase_hus=%" PRId32 " pcm_peak=%" PRIu32 " scheduled_skips=%" PRIu32 " skip_batches=%" PRIu32 " skip_max=%" PRIu32,
+                r.events,r.decoded,r.missing,r.errors,r.phase.filtered_hus,r.peak,
+                r.phase.scheduled_skips,r.phase.skip_batches,r.phase.maximum_skip_batch);
+#if C3_CIS_RE_I2S_PLAYBACK
+            c3_bis_pcm_output_log_progress(); /* Atomic advisory counters only. */
+#endif
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+            ESP_LOGI(TAG,"BIS2 worker decoded=%" PRIu32 " errors=%" PRIu32 " peak=%" PRIu32 " drops=%" PRIu32 " pending=%" PRIu32 " stack=%" PRIu32,
+                r.right_decoded,r.right_errors,r.right_peak,r.right_drops,r.right_pending,r.right_stack);
+#endif
+            ESP_LOGI(TAG,"Dual BIS first-copy left=%" PRIu32 " right=%" PRIu32 " pairs=%" PRIu32 " bad=%" PRIu32,r.left,r.right,r.pairs,r.bad);
+#endif
+        }
+    }
+}
+static bool rx_progress_start(void)
+{
+    if(!rx_progress_task)rx_progress_task=xTaskCreateStatic(rx_progress_logger,"bis_progress",
+        sizeof(rx_progress_stack),NULL,1u,rx_progress_stack,&rx_progress_tcb);
+    return rx_progress_task!=NULL;
+}
+static void rx_progress_publish(void)
+{
+    unsigned head=atomic_load_explicit(&rx_progress_head,memory_order_relaxed);
+    if(head-atomic_load_explicit(&rx_progress_tail,memory_order_acquire)>=RX_PROGRESS_SLOTS){
+        atomic_fetch_add_explicit(&rx_progress_drops,1u,memory_order_relaxed);return;
+    }
+    rx_progress_record_t *r=&rx_progress_ring[head%RX_PROGRESS_SLOTS];
+    memset(r,0,sizeof(*r));
+    (void)c3_bis_sdu_task_observe(&r->delivery);
+    c3_rx_param_probe_phase_stats(&r->phase);
+    r->events=c3_rx_param_probe_event_number();r->decoded=rx_lc3_decoder.decoded_frames;
+    r->missing=rx_lc3_missing;r->errors=rx_lc3_decoder.decode_errors;r->peak=rx_lc3_peak;
+#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
+    r->left=rx_dual_left_packets;r->right=rx_dual_right_packets;r->pairs=rx_dual_pairs;r->bad=rx_dual_bad;
+#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
+    r->right_decoded=atomic_load(&rx_dual_decoded);r->right_errors=atomic_load(&rx_dual_errors);
+    r->right_peak=atomic_load(&rx_dual_peak);r->right_drops=atomic_load(&rx_dual_drops);
+    r->right_pending=atomic_load(&rx_dual_write)-atomic_load(&rx_dual_read);
+    r->right_stack=(uint32_t)uxTaskGetStackHighWaterMark(rx_dual_task_handle);
+#endif
+#endif
+    atomic_store_explicit(&rx_progress_head,head+1u,memory_order_release);
+    xTaskNotifyGive(rx_progress_task);
+}
+#endif
 typedef struct { int64_t begin_us,next_summary_us; } rx_loop_context_t;
 static void rx_loop_poll(void *context)
 {
@@ -1351,30 +1429,7 @@ static bool rx_loop_stop(void *context)
 #if (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     if (rx_now_us >= state->next_summary_us) {
         state->next_summary_us = rx_now_us + 2000000;
-        c3_bis_sdu_task_live_t delivery;
-        if(c3_bis_sdu_task_observe(&delivery))
-            ESP_LOGI(TAG,"SDU queues input=%" PRIu32 " output=%" PRIu32 " input_drops=%" PRIu32 " output_drops=%" PRIu32 " output_wait_max_us=%" PRIu32,
-                delivery.input_depth,delivery.output_depth,delivery.input_drops,delivery.output_drops,delivery.maximum_output_wait_hus/2u);
-        c3_rx_phase_stats_t phase;
-        c3_rx_param_probe_phase_stats(&phase);
-        ESP_LOGI(TAG, "RX progress events=%" PRIu32 " decoded=%" PRIu32
-                 " missing=%" PRIu32 " errors=%" PRIu32 " phase_hus=%" PRId32 " pcm_peak=%" PRIu32
-                 " scheduled_skips=%" PRIu32 " skip_batches=%" PRIu32 " skip_max=%" PRIu32,
-                 c3_rx_param_probe_event_number(), rx_lc3_decoder.decoded_frames,
-                 rx_lc3_missing, rx_lc3_decoder.decode_errors, phase.filtered_hus, rx_lc3_peak,
-                 phase.scheduled_skips,phase.skip_batches,phase.maximum_skip_batch);
-#if C3_CIS_RE_I2S_PLAYBACK
-        c3_bis_pcm_output_log_progress();
-#if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY
-#if C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT
-        ESP_LOGI(TAG,"BIS2 worker decoded=%u errors=%u peak=%u drops=%u pending=%u stack=%u",
-            atomic_load(&rx_dual_decoded),atomic_load(&rx_dual_errors),atomic_load(&rx_dual_peak),
-            atomic_load(&rx_dual_drops),atomic_load(&rx_dual_write)-atomic_load(&rx_dual_read),
-            (unsigned)uxTaskGetStackHighWaterMark(rx_dual_task_handle));
-#endif
-        ESP_LOGI(TAG,"Dual BIS first-copy left=%u right=%u pairs=%u bad=%u",rx_dual_left_packets,rx_dual_right_packets,rx_dual_pairs,rx_dual_bad);
-#endif
-#endif
+        rx_progress_publish();
     }
 #else
     (void)state->next_summary_us;
@@ -1388,6 +1443,9 @@ run_dtm_rx_test(void)
 {
     unsigned result = 0;
     int rc;
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    if(!rx_progress_start()){ESP_LOGE(TAG,"Progress task initialization failed");return false;}
+#endif
 
 #if C3_BIS_COMPONENT_RX_START
     /* Suppress advertising restart while any partial RX backing is retained. */

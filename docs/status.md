@@ -25,3 +25,13 @@ The relocated normal single-BIS1 player built and ran for a 25-second capture: f
 CONFIRMED: delivery wait can exceed one audio frame without ring overflow. UNKNOWN: whether synchronous progress logging, decoding load or another task causes the maximum. Next isolate logging/load and record delivery residence alongside stale-SDU/PCM events. Do not attribute the delay to RF or change radio windows based on this counter alone.
 
 The [CIS assessment](cis_feasibility.md) separates reusable BIS infrastructure from the unproven ACL coexistence and timed response paths.
+
+## Output-ring consumer fix, 2026-10-14
+
+The receive owner previously formatted and wrote all periodic progress messages synchronously inside `rx_loop_stop`, after its SDU drain. These writes could hold the output-ring consumer up while the higher-priority SDU worker continued publishing deliveries.
+
+Replaced these live progress writes with a four-record static SPSC snapshot ring. A static 3,072-byte, priority-1 logger task formats/writes the copied counters. The owner only copies a bounded record and notifies the logger; a full diagnostics ring drops a summary rather than blocking audio. Codec, radio timing, SDU delay, PCM buffers and I2S settings are unchanged. Advisory snapshots never authorize ownership changes or restart.
+
+CONFIRMED: target build and fourteen host suites passed. The 55-second live capture had no missing frames or decode errors in its final progress, no PCM or SDU ring drops, and one startup I2S underrun that stayed flat. Output wait maximum was8,741us at the first progress report and stayed flat, compared with21,696us in the prior synchronous-logging run. No observed assert/reset. The new image remains installed; capture is outside Git.
+
+LIKELY: synchronous progress logging caused the previously observed steady-state delivery stall. This test supports that diagnosis but is not a controlled RF loss comparison. Residual startup wait below one frame is separate from the removed periodic blocking. Simultaneous two-BIS and long-run qualification remain outstanding.

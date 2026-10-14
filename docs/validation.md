@@ -11,3 +11,5 @@
 Known runtime limitations and diagnostic results are recorded in status.md. A standalone build is not a new interoperability or radio stability qualification.
 
 Delivery observer change: target build and all fourteen host suites PASS. Live single-BIS1 player capture confirmed advancing decoded frames and observation counters; no radio timing or reservation setting changed. Captures remain outside the repository. Advisory snapshots are not ownership/restart receipts.
+
+Asynchronous progress logging: relocated player build and fourteen host suites PASS. Live single-BIS1 run55s, radio/SDU/I2S timing unchanged. Output wait maximum8,741us stayed flat through all reports; previous21,696us was not reproduced. Logs excluded from commit. Two-BIS behavior not tested in this step.
