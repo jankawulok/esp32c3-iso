@@ -6,7 +6,7 @@ Current common/BIG API subset supports receiver initialization, callback registr
 
 Channel/QoS/callback storage must outlive attachment. Receive payloads are borrowed for callback duration only. Controller callbacks write compact records to preallocated storage; normal tasks perform parsing and application delivery. Do not close/reuse state after an unconfirmed radio retirement.
 
-Use `examples/bis_player/main/native_bis_app.c` for official-header application calls; `main.c` still owns discovery, profile preparation, handoff and playback orchestration. Copying only the public API calls is insufficient to start reception. Future work is moving this remaining orchestration into a reusable backend service.
+Use `examples/bis_player/main/native_bis_app.c` for official-header application calls; The component now owns normal discovery startup, selection waiting, lost-PA recovery and the native PA-to-BIS handoff. The example invokes these stages and still owns profile/codec/playback orchestration. Copying only the public API calls is insufficient to start reception; use the backend service calls described in [receiver startup](receiver_startup.md).
 
 The receiver currently releases stock scanning/periodic activities and requires ACL idle before taking radio ownership. ISO receive timestamps now report the SDU synchronization reference in controller-clock microseconds modulo2^32, with `ESP_BLE_ISO_FLAGS_TS` when the anchor is admissible. Accuracy inherits the estimated radio anchor; multi-speaker playback accuracy has not been qualified. See `docs/iso_timestamps.md`.
 

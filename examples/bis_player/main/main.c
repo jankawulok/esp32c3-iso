@@ -23,6 +23,10 @@
 #endif
 #include "c3_native_receiver_client.h"
 #include "c3_native_receiver_session.h"
+#include "c3_native_receiver_discovery.h"
+#if C3_CIS_RE_NATIVE_BACKEND
+static c3_native_discovery_t receiver_discovery;
+#endif
 #include "c3_native_receiver_profile.h"
 #include "c3_native_receiver_rx.h"
 #include "c3_native_receiver.h" /* Consumer compile check for native public types. */
@@ -512,7 +516,7 @@ static bool acquisition_acl_idle(void *context)
     return connection_handle == BLE_HS_CONN_HANDLE_NONE;
 }
 #endif
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && C3_CIS_RE_RX_SESSIONS == 0
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_NATIVE_BACKEND
 static bool acquisition_restart_scan(void *context)
 {
     (void)context;
@@ -1904,17 +1908,12 @@ run_dtm_rx_test(void)
 #endif
 
 #if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
-#if !C3_CIS_RE_NRF_NATIVE_SOURCE
+#if !C3_CIS_RE_NRF_NATIVE_SOURCE && (!C3_CIS_RE_NATIVE_BACKEND || C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION)
 typedef struct { bool started;uint32_t passes; } receiver_selection_wait_t;
 static c3_bis_acquisition_wait_result_t receiver_selection_service(void *context)
 {
     receiver_selection_wait_t *state=context;
     (void)state;
-#if C3_CIS_RE_NATIVE_BACKEND
-        if (!c3_native_gap_nimble_drain_pa()) {
-            ESP_LOGE(TAG,"Native PA snapshot delivery failed");return C3_BIS_ACQUISITION_FAILED;
-        }
-#endif
 #if C3_CIS_RE_APP_CANCEL_PENDING
         if (rx_session_number==1u && atomic_load(&periodic_acquisition.owner.sync_attempts)>0u &&
             atomic_load(&periodic_acquisition.owner.sync_requested) && !atomic_load(&periodic_acquisition.owner.sync_established))
@@ -1925,7 +1924,7 @@ static c3_bis_acquisition_wait_result_t receiver_selection_service(void *context
             (void)c3_bis_receiver_request_stop();
 #endif
         if (c3_bis_receiver_stop_requested()) return C3_BIS_ACQUISITION_CANCELLED;
-#if C3_CIS_RE_RX_SESSIONS == 0
+#if C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_NATIVE_BACKEND
         bool acquisition_enabled = atomic_load_explicit(&periodic_acquisition.owner.enabled,memory_order_acquire);
         if (acquisition_enabled) state->started = true;
         if (state->started && !acquisition_enabled) {
@@ -1941,11 +1940,16 @@ static c3_bis_acquisition_wait_result_t receiver_selection_service(void *context
     return C3_BIS_ACQUISITION_WAITING;
 }
 #endif
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_BACKEND && (C3_CIS_RE_NATIVE_CONTRACT_PROBE || !C3_BIS_COMPONENT_HANDOFF)
 static bool receiver_native_handoff_request(const c3_biginfo_t *info,
     const c3_bis_rx_candidate_t *candidate,uint16_t native_pa_handle,void *context)
 {
     (void)context;(void)candidate;
+#if !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    esp_err_t request_rc=c3_native_receiver_discovery_request(native_pa_handle,info,&receiver_native_big);
+    if(request_rc!=ESP_OK)ESP_LOGE(TAG,"Component BIG request refused rc=%d",request_rc);
+    return request_rc==ESP_OK;
+#else
     if (!c3_native_gap_nimble_drain_pa()) {
         ESP_LOGE(TAG,"Native PA snapshot delivery failed before handoff");return false;
     }
@@ -1977,11 +1981,12 @@ static bool receiver_native_handoff_request(const c3_biginfo_t *info,
     }
 #endif
     return true;
+#endif
 }
 static bool receiver_native_handoff_notify(void *context)
 {
     (void)context;
-    if(!c3_native_gap_nimble_drain_pa()) {
+    if(!c3_native_receiver_discovery_release_notify()) {
         ESP_LOGE(TAG,"Native local PA stop delivery failed");return false;
     }
     return true;
@@ -2007,7 +2012,26 @@ static bool run_bis_handoff_test(void)
     plan=(c3_bis_plan_t){.access_address=0x57da3e36,.crc_init=0x9c64c0,.count=3};
     ESP_LOGI(TAG,"Synthetic nRF fixture: no BIG/codec; channels17/31/32/33, phase step50us");
 #else
+#if !C3_CIS_RE_NATIVE_BACKEND || C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION
     receiver_selection_wait_t selection_wait={0};
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND
+    c3_native_discovery_t discovery=receiver_discovery;
+#if C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION
+    discovery.service=receiver_selection_service;discovery.context=&selection_wait;
+#endif
+    c3_native_discovery_stage_t discovery_stage;
+    c3_bis_acquisition_wait_result_t selected=c3_native_receiver_discovery_wait(
+        &discovery,C3_CIS_RE_RX_SESSIONS==0?0u:10000u,&info,&plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+        &session_candidate,
+#else
+        NULL,
+#endif
+        &discovery_stage);
+    if(selected==C3_BIS_ACQUISITION_FAILED)
+        ESP_LOGE(TAG,"Component discovery refused stage=%u",(unsigned)discovery_stage);
+#else
     c3_bis_acquisition_wait_result_t selected=c3_bis_acquisition_wait_selected(
         &periodic_acquisition,&info,&plan,
 #if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
@@ -2016,23 +2040,35 @@ static bool run_bis_handoff_test(void)
         NULL,
 #endif
         C3_CIS_RE_RX_SESSIONS==0 ? 0u : 10000u,receiver_selection_service,&selection_wait);
+#endif
     if (selected==C3_BIS_ACQUISITION_CANCELLED) return cancel_periodic_acquisition();
     if (selected!=C3_BIS_ACQUISITION_READY) {
         ESP_LOGW(TAG,"BIS selection wait stopped result=%u",(unsigned)selected);
         return false;
     }
 #if C3_BIS_COMPONENT_HANDOFF
-    const c3_bis_acquisition_handoff_t handoff={.acquisition=&periodic_acquisition,
-        .before_release=receiver_native_handoff_request,.after_release=receiver_native_handoff_notify,
-        .acl_idle=acquisition_acl_idle,.lead_hus=40000u};
     c3_bis_acquisition_handoff_result_t handoff_result;
-    if(!c3_bis_acquisition_handoff_run(&handoff,&info,&plan,
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    bool handoff_ok=c3_native_receiver_discovery_handoff(&discovery,&info,&plan,
 #if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
         &session_candidate,
 #else
         NULL,
 #endif
-        &handoff_result)) {
+        &receiver_native_big,40000u,&handoff_result);
+#else
+    const c3_bis_acquisition_handoff_t handoff={.acquisition=&periodic_acquisition,
+        .before_release=receiver_native_handoff_request,.after_release=receiver_native_handoff_notify,
+        .acl_idle=acquisition_acl_idle,.lead_hus=40000u};
+    bool handoff_ok=c3_bis_acquisition_handoff_run(&handoff,&info,&plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+        &session_candidate,
+#else
+        NULL,
+#endif
+        &handoff_result);
+#endif
+    if(!handoff_ok) {
         ESP_LOGE(TAG,"Component BIS handoff refused stage=%u; state retained",(unsigned)handoff_result.stage);
         return false;
     }
@@ -2395,7 +2431,9 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
 #endif
     };
     c3_native_session_stage_t stage=C3_NATIVE_SESSION_ATTACH;int discovery_status=0;
-    bool receiver_native_ready=c3_native_receiver_session_begin(&startup,&stage,&discovery_status)==ESP_OK;
+    bool receiver_native_ready=c3_native_receiver_discovery_begin(&startup,
+        C3_CIS_RE_RX_SESSIONS==0,acquisition_acl_idle,NULL,&receiver_discovery,
+        &stage,&discovery_status)==ESP_OK;
     if(!receiver_native_ready)
         ESP_LOGE(TAG,"Native session startup refused stage=%u discovery_rc=%d",(unsigned)stage,discovery_status);
 #endif

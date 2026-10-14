@@ -55,3 +55,7 @@ Sixteen host suites and the target build passed. Feature flags remain opt-in; re
 ## ISO receive timestamps, 2026-10-14
 
 Implemented official `ts` plus `ESP_BLE_ISO_FLAGS_TS` for admitted unframed BIS SDUs, including scheduled losses. Timestamp uses the common BIG synchronization reference, excluding copy arrival and presentation delay. Single selected BIS2 is normalized back to the BIG anchor; dual channels share one wrap extension. Host timing tests and the player target build pass. No flash or live timestamp test was performed. Accuracy inherits estimated radio anchors; live drift/wrap and multi-speaker alignment remain unqualified. See [timestamp contract](iso_timestamps.md). Sample flag checks now accept TS alongside VALID/LOST.
+
+## Discovery/startup extraction, 2026-10-14
+
+Moved normal PA event draining, selection waiting, application-stop admission, guarded lost-sync recovery and native BIG handoff into `c3_native_receiver_discovery`. Startup now commits the matching reusable scan configuration after attachment/scan succeeds. The player calls begin/wait/handoff; its custom service callback is required only for cancellation diagnostics. Existing PA release/reset/freshness, ACL-idle and cleanup gates are retained. No new radio settings, callbacks, tasks or allocation paths. Target build and sixteen existing host suites pass; no flash/live discovery qualification. Full profile/SDU/run/cleanup orchestration extraction remains next. See [startup integration](receiver_startup.md).
