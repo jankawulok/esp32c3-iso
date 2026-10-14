@@ -1,7 +1,7 @@
 #include "c3_bis_receiver_owner.h"
 #include <assert.h>
 #include <stddef.h>
-typedef struct { unsigned init,prepare,run,rearm,complete,disable,life; bool init_ok,clean,stop; } test_t;
+typedef struct { unsigned init,prepare,run,rearm,complete,disable,life; bool init_ok,clean,stop;unsigned waits; } test_t;
 static bool initialize(void *p) { test_t *t=p;++t->init;return t->init_ok; }
 static bool prepare(uint32_t n,void *p) { test_t *t=p;assert(n==++t->prepare);return true; }
 static bool run(void *p) { test_t *t=p;++t->run;if(t->stop) assert(c3_bis_receiver_request_stop());return true; }
@@ -12,7 +12,8 @@ static void disable(void *p) { ++((test_t *)p)->disable; }
 static void frame(const c3_bis_receiver_frame_t *f,void *p) { (void)f;(void)p;assert(false); }
 static void lifecycle(const c3_bis_receiver_status_t *s,void *p)
 { assert(s);++((test_t *)p)->life; }
-static bool wait_start(void *p) { (void)p;return false; }
+static void *expected_wait_context;
+static bool wait_start(void *p) { assert(p==expected_wait_context);++((test_t *)p)->waits;return false; }
 static void idle(void)
 { c3_bis_receiver_status_t s;c3_bis_receiver_get_status(&s);assert(s.state==C3_BIS_RECEIVER_IDLE); }
 int main(void)
@@ -51,7 +52,12 @@ int main(void)
     config.mode=C3_BIS_OWNER_UNTIL_STOP;config.wait_start=NULL;config.max_sessions=0;
     assert(c3_bis_receiver_start(&config,&stage) && stage==C3_BIS_START_CLEAN);
     assert(t.run==1 && !t.rearm && t.disable==1);idle();
-    config.mode=C3_BIS_OWNER_AUTOMATIC;config.max_sessions=2;
+    t=(test_t){.init_ok=true,.clean=true,.stop=true};
+    expected_wait_context=&t;
+    config.mode=C3_BIS_OWNER_CONTROLLED;config.wait_start=wait_start;config.max_sessions=0;
+    assert(c3_bis_receiver_start(&config,&stage) && stage==C3_BIS_START_CLEAN);
+    assert(t.waits==1 && t.run==1 && !t.rearm);idle();
+    config.mode=C3_BIS_OWNER_AUTOMATIC;config.wait_start=NULL;config.max_sessions=2;
     t=(test_t){.init_ok=true,.clean=false};
     assert(!c3_bis_receiver_start(&config,&stage) && stage==C3_BIS_START_SERVICE);
     assert(t.prepare==1 && t.run==1 && t.complete==1 && !t.rearm && t.disable==1);

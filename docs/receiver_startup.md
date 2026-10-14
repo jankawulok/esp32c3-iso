@@ -4,7 +4,7 @@ Normal discovery no longer needs a player-specific selection loop or native BIG/
 
 ## Owner sequence
 
-Use the existing fixed receiver owner/lifecycle service (`c3_bis_receiver_start`) and initialize the address-stable acquisition once. NimBLE initialization and host synchronization remain project setup. The application initializes/registers its official ISO callbacks on the owner task before scanning.
+Use `c3_native_receiver_owner_start` with zero-initialized, address-stable owner storage and initialize the acquisition once. The generic `c3_bis_receiver_start` remains available for legacy/diagnostic backends. NimBLE initialization and host synchronization remain project setup. The application initializes/registers its official ISO callbacks on the owner task before scanning.
 
 1. Populate `c3_native_session_start_t` with common-initialized ISO info (or the legacy client), acquisition, optional observer/metrics hooks, scan address/duplicate policy and host wait budget.
 2. Call `c3_native_receiver_discovery_begin` with the ACL-idle callback and recovery policy. This attaches first, starts scanning, and commits a reusable discovery configuration only on success. Observer/context storage must remain alive throughout discovery/recovery. An attach/scan failure retains state and its startup stage; it is not permission to detach/reset blindly.
@@ -44,10 +44,22 @@ For one BIS, take the next worker delivery and call `c3_native_receiver_encoded_
 
 For two BISes, `c3_native_receiver_encoded_pair` polls at most one due pair and dispatches both channels using the existing common-timing path. It returns borrowed views into the caller's pair storage for optional task-side decoding. The player keeps its four-pair service budget, one-channel decoder policy and existing buffering. Deadline/retransmission algorithms and radio windows are unchanged.
 
-Remaining extraction: a compact top-level receiver owner/run configuration requiring fewer hooks. Applications still supply the owner lifecycle and packet sink. Official `common_init` plus `big_sync` alone is not yet a complete receiver startup interface.
+Remaining extraction: a ready-made stream-run adapter to replace the application run/packet-sink assembly. Official `common_init` plus `big_sync` alone is not yet a complete receiver startup interface.
 
 2026-10-14 follow-up: player target build passes without compiler warnings; sixteen host suites pass, including expanded pair-view and dual-profile rejection checks. No flashing or live run of this extraction. Callback scheduling, stack headroom and native error retirement remain hardware qualification tasks.
 
 2026-10-14 packet/acquisition follow-up: warning-free player target build and seventeen host suites PASS. The new router suite covers two-BIS and selected BIS2 identity, wrong control provenance, malformed headers/lengths, failed map publication without CSSN acknowledgment, filtered map loss, termination/duplicate reason preservation and blocking after a CSSN fault. Native metadata bridging and combined acquisition are build-verified only; no flashing or live RF tests.
 
 2026-10-14 encoded-service follow-up: warning-free player target build and eighteen host suites PASS. New encoded tests cover selected BIS2 admission, fixed submit copying/backpressure, low16 counter wrap/gaps, duplicate/stale delivery, transactional malformed-delivery rejection, common clock wrap, and independent dual loss/recovery. Official callback bridging/startup guards are target-build checked only. No flashing or live callback/stack/latency qualification.
+
+## Native owner configuration
+
+`c3_native_owner_config_t` now combines startup/scan settings, ACL-idle admission, owner mode and session limit. The application may initialize its official ISO callbacks, reset session-local playback/diagnostics, run the stream, and validate application completion. Optional frame/lifecycle hooks are observers; frame observers must not repeat ISO dispatch. Optional path-status and reason hooks supply existing application API/stop policy. No application rearm, acquisition-disable or controlled wait callback is required.
+
+`c3_native_receiver_owner_start` copies the configuration into fixed owner storage and calls the existing lifecycle service. Default prepare attaches and starts discovery, default rearm obtains the acquisition/advertising receipts, default complete checks path status and performs native retire/detach only after clean radio/application run receipts, and default disable stops acquisition. An application completion hook cannot turn a failed native receipt into success. Controlled mode waits at20ms intervals while IDLE for START_PENDING; source loss still follows existing automatic reacquisition policy.
+
+The owner must be zero initialized and called from a normal task while IDLE. Pointed-to application/acquisition/observer storage must remain address-stable through clean completion and remain retained after failure. BLE/task creation, codec/I2S shutdown and runtime stream work are still project integration. Last startup stage/status and path/retire receipts remain in the owner object for diagnostics. Initialization hooks must match the application's lifetime policy; this entry does not silently unregister/reinitialize persistent common callbacks.
+
+Fixed generic controlled-wait callback context: the service previously passed its owner-adapter pointer directly to the application wait callback. The adapter now forwards the original application context, matching prepare/run/complete and other hooks. The old player ignored the argument, hiding this bug; the regression test checks its exact non-null context during a controlled stop.
+
+2026-10-14 owner follow-up: warning-free player target build and eighteen host suites PASS, including the controlled-wait context regression. Native default startup/rearm/retirement/idle-wait are target-build checked only. No flashing or live lifecycle/stack qualification.

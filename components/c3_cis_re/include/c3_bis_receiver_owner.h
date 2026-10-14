@@ -16,6 +16,7 @@ typedef struct {
     c3_bis_receiver_owner_ops_t ops;
     c3_bis_receiver_frame_cb_t frame;
     void *context;
+    bool (*wait_start)(void *);
     bool ready;
 } c3_bis_receiver_owner_t;
 bool c3_bis_receiver_owner_init(c3_bis_receiver_owner_t *owner,

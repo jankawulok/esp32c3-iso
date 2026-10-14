@@ -40,6 +40,11 @@ bool c3_bis_receiver_owner_init(c3_bis_receiver_owner_t *o,
     return true;
 }
 
+static bool wait_for_start(void *context)
+{
+    c3_bis_receiver_owner_t *o=context;
+    return o->wait_start && o->wait_start(o->context);
+}
 bool c3_bis_receiver_owner_run(c3_bis_receiver_owner_t *o,
     c3_bis_owner_mode_t mode,uint32_t max_sessions,bool (*wait_start)(void *))
 {
@@ -52,7 +57,8 @@ bool c3_bis_receiver_owner_run(c3_bis_receiver_owner_t *o,
     case C3_BIS_OWNER_UNTIL_STOP:
         return !wait_start && c3_bis_receiver_service_run_until_stop(&o->backend,o,max_sessions);
     case C3_BIS_OWNER_CONTROLLED:
-        return wait_start && c3_bis_receiver_service_run_controlled(&o->backend,o,max_sessions,wait_start);
+        o->wait_start=wait_start;
+        return wait_start && c3_bis_receiver_service_run_controlled(&o->backend,o,max_sessions,wait_for_start);
     default:return false;
     }
 }

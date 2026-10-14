@@ -26,7 +26,11 @@
 #include "c3_native_receiver_discovery.h"
 #include "c3_native_receiver_router.h"
 #include "c3_native_receiver_encoded.h"
-#if C3_CIS_RE_NATIVE_BACKEND
+#include "c3_native_receiver_owner.h"
+#if !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+static c3_native_receiver_owner_t receiver_native_owner;
+#define receiver_discovery receiver_native_owner.discovery
+#else
 static c3_native_discovery_t receiver_discovery;
 #endif
 #include "c3_native_receiver_profile.h"
@@ -74,6 +78,7 @@ static c3_native_discovery_t receiver_discovery;
 #include "c3_bis_acquisition_handoff.h"
 #define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
 #define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+#define C3_BIS_COMPONENT_OWNER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
 #define C3_BIS_COMPONENT_ROUTER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && C3_CIS_RE_BIG_CONTROL_RX_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED)
 #define C3_BIS_COMPONENT_ENCODED (C3_BIS_COMPONENT_RX_START && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NRF_NATIVE_SOURCE)
 #define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
@@ -2551,6 +2556,7 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
 #endif
     receiver_native_valid=receiver_native_missing=receiver_native_errors=0;
     receiver_native_connections=receiver_native_disconnections=0;
+#if !C3_BIS_COMPONENT_OWNER
     const c3_native_session_start_t startup={
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
         .client=&receiver_native_client,
@@ -2572,9 +2578,10 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
     if(!receiver_native_ready)
         ESP_LOGE(TAG,"Native session startup refused stage=%u discovery_rc=%d",(unsigned)stage,discovery_status);
 #endif
+#endif
     rx_session_number=session;
     ESP_LOGI(TAG,"BIS session begin=%" PRIu32,session);
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_BIS_COMPONENT_OWNER
     return receiver_native_ready;
 #else
     return true;
@@ -2588,7 +2595,20 @@ static bool receiver_backend_run(void *context)
 static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
 {
     (void)context;
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_BIS_COMPONENT_OWNER
+    ESP_LOGI(TAG,"native application callbacks valid=%u missing=%u errors=%u connected=%u disconnected=%u",
+        receiver_native_valid,receiver_native_missing,receiver_native_errors,
+        receiver_native_connections,receiver_native_disconnections);
+    if(receiver_native_owner.startup_rc!=ESP_OK)
+        ESP_LOGE(TAG,"Native startup refused rc=%d stage=%u discovery_rc=%d",
+            receiver_native_owner.startup_rc,(unsigned)receiver_native_owner.startup_stage,
+            receiver_native_owner.discovery_status);
+    if(receiver_native_owner.retire_rc!=ESP_OK || receiver_native_owner.path_rc!=ESP_OK || receiver_native_errors) {
+        clean=false;
+        ESP_LOGE(TAG,"Native completion failed retire=%d path=%d; service stopped",
+            receiver_native_owner.retire_rc,receiver_native_owner.path_rc);
+    }
+#elif C3_CIS_RE_NATIVE_BACKEND
     if (clean) {
         uint8_t reason=rx_terminate_received ? rx_termination.reason : (rx_silence_timeout ? 0x08u : 0x1fu);
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
@@ -2618,6 +2638,7 @@ static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
     ESP_LOGI(TAG,"BIS session end=%" PRIu32 " clean=%u",session,(unsigned)clean);
     return clean;
 }
+#if !C3_BIS_COMPONENT_OWNER
 static void receiver_backend_disable(void *context)
 {
     (void)context;
@@ -2656,7 +2677,8 @@ static bool receiver_backend_rearm(void *context)
     return c3_bis_acquisition_rearm_advertising_owned(&periodic_acquisition,0,
         connection_handle==BLE_HS_CONN_HANDLE_NONE,receiver_restart_scan,context);
 #endif
-}
+ }
+#endif /* legacy lifecycle hooks */
 
 #endif
 
@@ -2699,8 +2721,41 @@ static bool receiver_application_initialize(void *context)
 #endif
     return true;
 }
+#if C3_BIS_COMPONENT_OWNER
+static esp_err_t receiver_application_path_status(void *context)
+{ (void)context;return receiver_native_path_error; }
+static uint8_t receiver_application_reason(void *context)
+{
+    (void)context;
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    if(rx_terminate_received)return rx_termination.reason;
+#endif
+    return rx_silence_timeout?0x08u:0x1fu;
+}
+#endif
 static bool receiver_service_entry(void *context)
 {
+#if C3_BIS_COMPONENT_OWNER
+    const c3_native_owner_config_t config={
+        .startup={.info=&receiver_native_application.info,.acquisition=&periodic_acquisition,
+            .observers=&periodic_observers,.observation=&periodic_observation,.tick=periodic_metrics,
+            .own_addr_type=own_addr_type,.duplicates=CONFIG_C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER,.host_wait_ms=3000u},
+        .recover_lost_sync=C3_CIS_RE_RX_SESSIONS==0,.advertising_instance=0,
+        .acl_idle=acquisition_acl_idle,.initialize=receiver_application_initialize,
+        .prepare=receiver_backend_prepare,.run=receiver_backend_run,.complete=receiver_backend_complete,
+        .path_status=receiver_application_path_status,.reason=receiver_application_reason,
+        .frame=rx_application_frame,.lifecycle=receiver_application_lifecycle,.context=context,
+#if C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
+        .mode=C3_BIS_OWNER_CONTROLLED,.max_sessions=0,
+#elif C3_CIS_RE_APP_STOP_FRAMES > 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
+        .mode=C3_BIS_OWNER_UNTIL_STOP,.max_sessions=C3_CIS_RE_RX_SESSIONS,
+#else
+        .mode=C3_BIS_OWNER_AUTOMATIC,.max_sessions=C3_CIS_RE_RX_SESSIONS,
+#endif
+    };
+    c3_bis_receiver_start_stage_t stage;
+    bool clean=c3_native_receiver_owner_start(&receiver_native_owner,&config,&stage);
+#else
     const c3_bis_receiver_owner_ops_t ops={
         .prepare=receiver_backend_prepare,.run=receiver_backend_run,
         .rearm=receiver_backend_rearm,.complete=receiver_backend_complete,
@@ -2719,6 +2774,7 @@ static bool receiver_service_entry(void *context)
     };
     c3_bis_receiver_start_stage_t stage;
     bool clean=c3_bis_receiver_start(&start,&stage);
+#endif
     if(!clean) ESP_LOGE(TAG,"Receiver service stopped stage=%u; ownership retained",(unsigned)stage);
     return clean;
 }
