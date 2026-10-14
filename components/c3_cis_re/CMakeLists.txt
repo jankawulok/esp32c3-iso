@@ -120,7 +120,7 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_FOUR_JO
 
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_RX_PROBE=$<BOOL:${C3_CIS_RE_BIG_CONTROL_RX_PROBE}>)
 
-target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_dual.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_dual.c" "c3_bis_packet_router.c")
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_DUAL_BIS_RECOVERY=$<BOOL:${C3_CIS_RE_DUAL_BIS_RECOVERY}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_DUAL_BIS_BACKEND=$<BOOL:${C3_CIS_RE_DUAL_BIS_BACKEND}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY=$<BOOL:${C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY}>)

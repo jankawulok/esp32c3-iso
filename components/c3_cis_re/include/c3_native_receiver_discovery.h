@@ -47,3 +47,19 @@ bool c3_native_receiver_discovery_release_notify(void);
 bool c3_native_receiver_discovery_handoff(const c3_native_discovery_t *,
     c3_biginfo_t *,c3_bis_plan_t *,c3_bis_rx_candidate_t *,
     esp_ble_iso_big_t **big,uint32_t lead_hus,c3_bis_acquisition_handoff_result_t *);
+
+/* Compact owner acquisition configuration after discovery_begin. Selection
+ * and handoff are one operation; cancellation remains an explicit caller-owned
+ * acquisition receipt. No automatic cleanup, profile setup or radio start. */
+typedef struct {
+    const c3_native_discovery_t *discovery;
+    esp_ble_iso_big_t **big;
+    uint32_t timeout_ms,lead_hus;
+} c3_native_acquire_t;
+typedef struct {
+    c3_bis_acquisition_wait_result_t selection;
+    c3_native_discovery_stage_t discovery_stage;
+    c3_bis_acquisition_handoff_result_t handoff;
+} c3_native_acquire_result_t;
+esp_err_t c3_native_receiver_acquire(const c3_native_acquire_t *,c3_biginfo_t *,
+    c3_bis_plan_t *,c3_bis_rx_candidate_t *,c3_native_acquire_result_t *);

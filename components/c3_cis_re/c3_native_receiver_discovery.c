@@ -140,3 +140,20 @@ esp_err_t c3_native_receiver_discovery_begin(const c3_native_session_start_t *s,
     if(rc==ESP_OK)*out=next;
     return rc;
 }
+
+esp_err_t c3_native_receiver_acquire(const c3_native_acquire_t *s,c3_biginfo_t *info,
+    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate,c3_native_acquire_result_t *out)
+{
+    if(!out)return ESP_ERR_INVALID_ARG;
+    *out=(c3_native_acquire_result_t){.selection=C3_BIS_ACQUISITION_FAILED,
+        .discovery_stage=C3_NATIVE_DISCOVERY_ARGUMENT,.handoff.stage=C3_BIS_HANDOFF_ARGUMENT};
+    if(!s || !s->discovery || !s->big || !info || !plan ||
+       !s->discovery->acl_idle || s->timeout_ms>10000u || s->lead_hus>1000000u)
+        return ESP_ERR_INVALID_ARG;
+    out->selection=c3_native_receiver_discovery_wait(s->discovery,s->timeout_ms,
+        info,plan,candidate,&out->discovery_stage);
+    if(out->selection==C3_BIS_ACQUISITION_TIMEOUT)return ESP_ERR_TIMEOUT;
+    if(out->selection!=C3_BIS_ACQUISITION_READY)return ESP_ERR_INVALID_STATE;
+    return c3_native_receiver_discovery_handoff(s->discovery,info,plan,candidate,
+        s->big,s->lead_hus,&out->handoff)?ESP_OK:ESP_FAIL;
+}

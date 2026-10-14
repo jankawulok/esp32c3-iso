@@ -1,6 +1,7 @@
 #include "c3_native_receiver.h"
 #include "c3_native_receiver_profile.h"
 #include "c3_native_receiver_rx.h"
+#include "c3_native_receiver_router.h"
 #include "c3_rx_param_probe.h"
 #include "c3_sync_probe.h"
 #include "host/ble_hs.h"
@@ -313,5 +314,35 @@ esp_err_t c3_native_receiver_pair(const c3_bis_dual_pair_t *pair,
     unsigned first=views[0].valid?0u:1u;
     c3_native_iso_relay_frame_bis((uint8_t)(first+1u),&views[first]);
     c3_native_iso_relay_frame_bis((uint8_t)((first^1u)+1u),&views[first^1u]);
+    return ESP_OK;
+}
+
+static bool router_publish_map(const c3_big_channel_map_ind_t *map,uint8_t cssn,void *context)
+{
+    (void)context;
+    return c3_rx_param_probe_publish_map(map,cssn);
+}
+esp_err_t c3_native_receiver_router_init(c3_bis_packet_router_t *router,uint16_t bytes,
+    bool (*admit)(const c3_big_control_packet_t *,void *),void *context)
+{
+    if(!session_owner() || !c3_native_iso_relay_start_ready())return ESP_ERR_INVALID_STATE;
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+    uint8_t slot=C3_CIS_RE_DUAL_BIS_RECOVERY?6u:C3_CIS_RE_BIG_CONTROL_FOUR_JOBS?3u:2u;
+    return c3_bis_packet_router_init(router,c3_native_iso_relay_bis_index(),
+        (uint8_t)c3_native_iso_relay_channel_count(),bytes,slot,router_publish_map,admit,context)?
+        ESP_OK:ESP_ERR_INVALID_ARG;
+#else
+    (void)router;(void)bytes;(void)admit;(void)context;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+esp_err_t c3_native_receiver_route(c3_bis_packet_router_t *router,uint8_t slot,
+    uint16_t counter,uint8_t header,const uint8_t *payload,uint16_t bytes,c3_bis_packet_result_t *out)
+{
+    if(!session_owner())return ESP_ERR_INVALID_STATE;
+    if(!router || !router->ready || !out)return ESP_ERR_INVALID_ARG;
+    const c3_bis_packet_t packet={.slot=slot,.counter=counter,.header=header,.payload=payload,
+        .length=bytes,.bis_index=c3_dtm_probe_current_bis(),.copy_index=c3_dtm_probe_current_copy()};
+    (void)c3_bis_packet_route(router,&packet,out);
     return ESP_OK;
 }

@@ -29,6 +29,8 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "packet_router": ["tests/test_bis_packet_router.c", "c3_bis_packet_router.c", "c3_big_control.c",
+        "c3_bis_pdu.c", "c3_big_control_watch.c", "c3_biginfo.c", "c3_bis_channel.c"],
     "radio_seven": ["tests/test_radio_seven.c", "c3_radio_jobs.c", "c3_radio_group.c"],
     "dual_bis": ["tests/test_bis_dual.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c", "c3_bis_timing.c"],
     "base": ["tests/test_base.c", "c3_base.c"],

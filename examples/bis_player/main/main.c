@@ -24,6 +24,7 @@
 #include "c3_native_receiver_client.h"
 #include "c3_native_receiver_session.h"
 #include "c3_native_receiver_discovery.h"
+#include "c3_native_receiver_router.h"
 #if C3_CIS_RE_NATIVE_BACKEND
 static c3_native_discovery_t receiver_discovery;
 #endif
@@ -72,6 +73,7 @@ static c3_native_discovery_t receiver_discovery;
 #include "c3_bis_acquisition_handoff.h"
 #define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
 #define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+#define C3_BIS_COMPONENT_ROUTER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && C3_CIS_RE_BIG_CONTROL_RX_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED)
 #define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
 #include "c3_base.h"
 #include "c3_bis_rx_loop.h"
@@ -1079,9 +1081,16 @@ static struct {
 static unsigned rx_first_count;
 #endif
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+#if C3_BIS_COMPONENT_ROUTER
+static c3_bis_packet_router_t rx_packet_router;
+#define rx_control_watch rx_packet_router.watch
+#define rx_terminate_received rx_packet_router.terminated
+#define rx_termination rx_packet_router.termination
+#else
 static c3_big_control_watch_t rx_control_watch;
 static bool rx_terminate_received;
 static c3_big_terminate_ind_t rx_termination;
+#endif
 #if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
 static bool rx_drop_control_chosen;
 static uint16_t rx_drop_control_instant;
@@ -1142,7 +1151,34 @@ static void rx_session_task_reset(void)
 #endif
 #endif
 }
-#if C3_CIS_RE_BIG_CONTROL_RX_PROBE
+#if C3_BIS_COMPONENT_ROUTER
+#if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
+static bool rx_admit_control_map(const c3_big_control_packet_t *control,void *context)
+{
+    (void)context;
+    if(!rx_drop_control_chosen){rx_drop_control_chosen=true;rx_drop_control_instant=control->map.instant;}
+    return !(rx_session_number==1u && control->map.instant==rx_drop_control_instant);
+}
+#endif
+static void rx_observe_control(const c3_bis_packet_result_t *r,uint16_t counter)
+{
+    if(!r->control_decoded)return;
+    const c3_big_control_packet_t *c=&r->control;
+    if(r->kind==C3_BIS_PACKET_FILTERED) {
+        ESP_LOGI("c3_big_control","injected control loss counter=%u cssn=%u instant=%u",counter,c->cssn,c->map.instant);
+    } else if(r->applied==C3_BIG_CONTROL_APPLY_TERMINATE) {
+        ESP_LOGI("c3_big_control","BIG termination received counter=%u cssn=%u reason=%02x instant=%u",
+            counter,c->cssn,c->termination.reason,c->termination.instant);
+    } else if(c->kind==C3_BIG_CONTROL_MAP) {
+        if(r->applied!=C3_BIG_CONTROL_APPLY_MAP)ESP_LOGE("c3_big_control","map mailbox busy/fault counter=%u",counter);
+        ESP_LOGI("c3_big_control","map counter=%u cssn=%u instant=%u map=%02x%02x%02x%02x%02x",
+            counter,c->cssn,c->map.instant,c->map.channel_map[0],c->map.channel_map[1],c->map.channel_map[2],c->map.channel_map[3],c->map.channel_map[4]);
+    } else if(c->kind==C3_BIG_CONTROL_REJECTED) {
+        ESP_LOGI("c3_big_control","rejected control counter=%u cssn=%u result=%u",counter,c->cssn,(unsigned)c->map_result);
+    }
+}
+#endif
+#if C3_CIS_RE_BIG_CONTROL_RX_PROBE && !C3_BIS_COMPONENT_ROUTER
 static bool rx_publish_control_map(const c3_big_channel_map_ind_t *map,uint8_t cssn,void *context)
 { (void)context;return c3_rx_param_probe_publish_map(map,cssn); }
 #endif
@@ -1153,6 +1189,13 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
                             uint16_t uncertainty_hus, uint8_t subevent, void *context)
 {
     (void)context;
+#if C3_BIS_COMPONENT_ROUTER
+    c3_bis_packet_result_t routed;
+    esp_err_t route_rc=length<=255u?c3_native_receiver_route(&rx_packet_router,subevent,
+        bis_counter,header,payload,(uint16_t)length,&routed):ESP_ERR_INVALID_ARG;
+    if(route_rc!=ESP_OK){receiver_native_result(route_rc);return;}
+    if(routed.kind!=C3_BIS_PACKET_AUDIO){rx_observe_control(&routed,bis_counter);return;}
+#else
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
     if (subevent == (C3_CIS_RE_DUAL_BIS_RECOVERY?6u:C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 3u : 2u)) {
         c3_big_control_packet_t control;
@@ -1193,12 +1236,19 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
     if (rx_terminate_received) return;
 #endif
+#endif /* legacy control routing */
 #if C3_CIS_RE_DUAL_BIS_BACKEND
+#if !C3_BIS_COMPONENT_ROUTER
     c3_bis_header_t routed_header;
     c3_bis_header_decode((uint16_t)header|((uint16_t)length<<8),&routed_header);
+#endif
     uint8_t routed_bis=c3_dtm_probe_current_bis();
+#if C3_BIS_COMPONENT_ROUTER
+    if(routed_bis>=1u && routed_bis<=2u) {
+#else
     if(routed_bis>=1u && routed_bis<=2u && payload && length==100u && c3_bis_header_is_unframed_audio(&routed_header)) {
         c3_big_control_watch_audio(&rx_control_watch,bis_counter,routed_header.cssn);
+#endif
         if(!rx_control_watch.fault) {
             uint32_t now_coarse,now_fine;c3_bt_probe_time_read(&now_coarse,&now_fine);
             rx_last_audio_us=esp_timer_get_time();
@@ -1234,7 +1284,9 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
 #endif
     (void)subevent;
     bool header_ok;
-#if C3_CIS_RE_RX_BIS_PROBE
+#if C3_BIS_COMPONENT_ROUTER
+    header_ok=true;
+#elif C3_CIS_RE_RX_BIS_PROBE
     c3_bis_header_t bis;
     c3_bis_header_decode((uint16_t)header | ((uint16_t)length << 8), &bis);
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
@@ -2024,6 +2076,30 @@ static bool run_bis_handoff_test(void)
     plan=(c3_bis_plan_t){.access_address=0x57da3e36,.crc_init=0x9c64c0,.count=3};
     ESP_LOGI(TAG,"Synthetic nRF fixture: no BIG/codec; channels17/31/32/33, phase step50us");
 #else
+#if C3_BIS_COMPONENT_HANDOFF && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
+    c3_native_discovery_t discovery=receiver_discovery;
+#if C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION
+    receiver_selection_wait_t selection_wait={0};
+    discovery.service=receiver_selection_service;discovery.context=&selection_wait;
+#endif
+    const c3_native_acquire_t acquisition={.discovery=&discovery,.big=&receiver_native_big,
+        .timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000u};
+    c3_native_acquire_result_t acquired;
+    esp_err_t acquisition_rc=c3_native_receiver_acquire(&acquisition,&info,&plan,
+#if CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED
+        &session_candidate,
+#else
+        NULL,
+#endif
+        &acquired);
+    if(acquired.selection==C3_BIS_ACQUISITION_CANCELLED)return cancel_periodic_acquisition();
+    if(acquisition_rc!=ESP_OK) {
+        ESP_LOGE(TAG,"Component acquisition refused rc=%d selection=%u discovery=%u handoff=%u; state retained",
+            acquisition_rc,(unsigned)acquired.selection,(unsigned)acquired.discovery_stage,(unsigned)acquired.handoff.stage);
+        return false;
+    }
+    coarse=acquired.handoff.coarse;fine=acquired.handoff.fine;
+#else
 #if !C3_CIS_RE_NATIVE_BACKEND || C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION
     receiver_selection_wait_t selection_wait={0};
 #endif
@@ -2154,6 +2230,7 @@ static bool run_bis_handoff_test(void)
     c3_sync_probe_set_established(false);
     atomic_store_explicit(&periodic_acquisition.owner.sync_established, false, memory_order_release);
 #endif
+#endif /* normal/legacy acquisition */
 #endif
 #if C3_BIS_COMPONENT_HANDOFF
     bool planned=true;
@@ -2232,6 +2309,15 @@ static bool run_bis_handoff_test(void)
     rx_audio_channels=2u;rx_dual_decode_errors=0;
     if(!c3_bis_dual_init(&rx_dual_router,100u,C3_CIS_RE_SDU_DELAY_US))return false;
 #endif
+#endif
+#if C3_BIS_COMPONENT_ROUTER
+    if(c3_native_receiver_router_init(&rx_packet_router,rx_expected_length,
+#if C3_CIS_RE_BIG_CONTROL_DROP_FIRST
+        rx_admit_control_map,
+#else
+        NULL,
+#endif
+        NULL)!=ESP_OK){ESP_LOGE(TAG,"Component packet router refused");return false;}
 #endif
     if (!c3_bis_frame_sink_init(&rx_app_sink,rx_expected_length,NULL,NULL)) {
         ESP_LOGE(TAG,"Application frame sink refused");return false;
