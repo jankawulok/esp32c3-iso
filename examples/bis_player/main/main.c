@@ -25,6 +25,7 @@
 #include "c3_native_receiver_session.h"
 #include "c3_native_receiver_discovery.h"
 #include "c3_native_receiver_router.h"
+#include "c3_native_receiver_encoded.h"
 #if C3_CIS_RE_NATIVE_BACKEND
 static c3_native_discovery_t receiver_discovery;
 #endif
@@ -74,6 +75,7 @@ static c3_native_discovery_t receiver_discovery;
 #define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
 #define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
 #define C3_BIS_COMPONENT_ROUTER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && C3_CIS_RE_BIG_CONTROL_RX_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED)
+#define C3_BIS_COMPONENT_ENCODED (C3_BIS_COMPONENT_RX_START && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NRF_NATIVE_SOURCE)
 #define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
 #include "c3_base.h"
 #include "c3_bis_rx_loop.h"
@@ -867,7 +869,12 @@ static bool rx_dual_worker_close(void)
 static unsigned rx_audio_channels=1;
 static uint32_t rx_stereo_distinct,rx_stereo_pair_errors;
 static uint32_t rx_lc3_max_us, rx_lc3_pcm_bytes, rx_lc3_peak;
+#if C3_BIS_COMPONENT_ENCODED
+static c3_bis_encoded_t rx_encoded;
+#define rx_delivery_sequence rx_encoded.sequence
+#else
 static c3_bis_delivery_sequence_t rx_delivery_sequence;
+#endif
 static uint32_t rx_lc3_missing, rx_lc3_duplicates, rx_lc3_resync;
 static uint32_t rx_lc3_gap_bursts[8], rx_lc3_stale, rx_lc3_long_gaps;
 static uint32_t rx_lc3_selected_sub[3], rx_lc3_forced_recovered, rx_lc3_forced_first_hits;
@@ -884,10 +891,18 @@ static void rx_dual_consume(void)
 {
     for(unsigned budget=0;budget<4u;budget++) {
         uint32_t coarse,fine;c3_bt_probe_time_read(&coarse,&fine);
-        if(!c3_bis_dual_poll(&rx_dual_router,(uint64_t)coarse*625u+fine,&rx_dual_pair))break;
         c3_bis_receiver_frame_t frame[2];
+#if C3_BIS_COMPONENT_ENCODED
+        bool available=false;
+        esp_err_t delivery_rc=c3_native_receiver_encoded_pair(&rx_encoded,(uint64_t)coarse*625u+fine,
+            &rx_dual_pair,frame,&available);
+        if(delivery_rc!=ESP_OK){receiver_native_result(delivery_rc);break;}
+        if(!available)break;
+#else
+        if(!c3_bis_dual_poll(&rx_dual_router,(uint64_t)coarse*625u+fine,&rx_dual_pair))break;
         esp_err_t delivery_rc=c3_native_receiver_pair(&rx_dual_pair,&rx_stream_timing,frame);
         if(delivery_rc!=ESP_OK){receiver_native_result(delivery_rc);continue;}
+#endif
         int64_t begin=esp_timer_get_time();
         uint8_t mask=c3_lc3_stereo_decode(&rx_lc3_stereo,
             frame[0].payload,frame[0].length,frame[1].payload,frame[1].length);
@@ -944,7 +959,9 @@ static void rx_application_frame(const c3_bis_receiver_frame_t *frame, void *con
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
     c3_native_iso_probe_frame(frame);
 #endif
+#if !C3_BIS_COMPONENT_ENCODED
     receiver_native_result(c3_native_receiver_frame(frame));
+#endif
 #endif
     (void)c3_bis_frame_sink_accept(&rx_app_sink,frame);
 #if C3_CIS_RE_APP_STOP_FRAMES > 0
@@ -978,7 +995,12 @@ static void rx_sdu_drain(void)
     ++rx_sdu_consumed;
     uint16_t missing=0;
     c3_bis_sequence_result_t sequence;
-    if(!c3_bis_receiver_delivery(&rx_delivery_sequence,&delivery,&sequence,&missing)) {
+#if C3_BIS_COMPONENT_ENCODED
+    bool delivery_admitted=c3_native_receiver_encoded_deliver(&rx_encoded,&delivery,&sequence,&missing)==ESP_OK;
+#else
+    bool delivery_admitted=c3_bis_receiver_delivery(&rx_delivery_sequence,&delivery,&sequence,&missing);
+#endif
+    if(!delivery_admitted) {
         ++rx_sink_bad_shape;
         return;
     }
@@ -1252,9 +1274,16 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
         if(!rx_control_watch.fault) {
             uint32_t now_coarse,now_fine;c3_bt_probe_time_read(&now_coarse,&now_fine);
             rx_last_audio_us=esp_timer_get_time();
+#if C3_BIS_COMPONENT_ENCODED
+            c3_bis_encoded_offer_t offered;
+            receiver_native_result(c3_native_receiver_encoded_offer(&rx_encoded,bis_counter,
+                (uint64_t)anchor_coarse*625u+anchor_fine,(uint64_t)now_coarse*625u+now_fine,
+                payload,(uint16_t)length,&offered));
+#else
             (void)c3_bis_dual_offer(&rx_dual_router,routed_bis,bis_counter,
                 (uint64_t)anchor_coarse*625u+anchor_fine,(uint64_t)now_coarse*625u+now_fine,
                 c3_dtm_probe_current_copy(),payload,(uint8_t)length);
+#endif
         }
     }
     return;
@@ -1350,7 +1379,11 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
          * A duplicate is still evidence that this broadcast is present. */
         if (coarse <= 0x0fffffffu && fine <= 624u)
             rx_last_audio_us = esp_timer_get_time();
-#if C3_BIS_COMPONENT_RX_START
+#if C3_BIS_COMPONENT_ENCODED
+        c3_bis_encoded_offer_t offered;
+        receiver_native_result(c3_native_receiver_encoded_offer(&rx_encoded,bis_counter,anchor,
+            task_time,payload,(uint16_t)length,&offered));
+#elif C3_BIS_COMPONENT_RX_START
         (void)c3_bis_audio_offer(header,payload,length,rx_expected_length,
             bis_counter,anchor,subevent);
 #else
@@ -2307,7 +2340,9 @@ static bool run_bis_handoff_test(void)
     rx_audio_channels = profile.channels;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
     rx_audio_channels=2u;rx_dual_decode_errors=0;
+#if !C3_BIS_COMPONENT_ENCODED
     if(!c3_bis_dual_init(&rx_dual_router,100u,C3_CIS_RE_SDU_DELAY_US))return false;
+#endif
 #endif
 #endif
 #if C3_BIS_COMPONENT_ROUTER
@@ -2349,6 +2384,15 @@ static bool run_bis_handoff_test(void)
         ) {
         ESP_LOGE(TAG,"Native transport configuration refused"); return false;
     }
+#endif
+#if C3_BIS_COMPONENT_ENCODED
+    if(c3_native_receiver_encoded_init(&rx_encoded,&rx_stream_timing,rx_expected_length,
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+        &rx_dual_router
+#else
+        NULL
+#endif
+        )!=ESP_OK){ESP_LOGE(TAG,"Component encoded service refused");return false;}
 #endif
     ESP_LOGI(TAG,"BIS estimated timing BIG_sync_us=%" PRIu32 " presentation_delay_us=%" PRIu32,
         rx_stream_timing.big_sync_delay_us,rx_stream_timing.presentation_delay_us);

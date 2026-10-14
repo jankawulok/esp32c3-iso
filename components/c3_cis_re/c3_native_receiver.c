@@ -2,6 +2,7 @@
 #include "c3_native_receiver_profile.h"
 #include "c3_native_receiver_rx.h"
 #include "c3_native_receiver_router.h"
+#include "c3_native_receiver_encoded.h"
 #include "c3_rx_param_probe.h"
 #include "c3_sync_probe.h"
 #include "host/ble_hs.h"
@@ -345,4 +346,52 @@ esp_err_t c3_native_receiver_route(c3_bis_packet_router_t *router,uint8_t slot,
         .length=bytes,.bis_index=c3_dtm_probe_current_bis(),.copy_index=c3_dtm_probe_current_copy()};
     (void)c3_bis_packet_route(router,&packet,out);
     return ESP_OK;
+}
+
+static bool encoded_worker_submit(uint16_t counter,uint64_t anchor,uint8_t copy,
+    const uint8_t *payload,uint8_t bytes,void *context)
+{
+    (void)context;
+    return c3_bis_sdu_task_submit(counter,anchor,copy,payload,bytes);
+}
+esp_err_t c3_native_receiver_encoded_init(c3_bis_encoded_t *s,const c3_bis_timing_t *timing,
+    uint16_t bytes,c3_bis_dual_t *dual)
+{
+    if(!session_owner() || !c3_native_iso_relay_start_ready())return ESP_ERR_INVALID_STATE;
+    c3_bis_receiver_status_t status;c3_bis_receiver_get_status(&status);
+    if(status.state!=C3_BIS_RECEIVER_ACQUIRING || !c3_bis_sdu_task_restart_ready())
+        return ESP_ERR_INVALID_STATE;
+    uint8_t channels=(uint8_t)c3_native_iso_relay_channel_count();
+    return c3_bis_encoded_init(s,c3_native_iso_relay_bis_index(),channels,bytes,timing,
+        C3_CIS_RE_SDU_DELAY_US,dual,channels==1u?encoded_worker_submit:NULL,NULL)?ESP_OK:ESP_ERR_INVALID_ARG;
+}
+esp_err_t c3_native_receiver_encoded_offer(c3_bis_encoded_t *s,uint16_t counter,
+    uint64_t anchor,uint64_t now,const uint8_t *payload,uint16_t bytes,c3_bis_encoded_offer_t *out)
+{
+    if(!session_owner())return ESP_ERR_INVALID_STATE;
+    if(!s || !s->ready || !out)return ESP_ERR_INVALID_ARG;
+    *out=c3_bis_encoded_offer(s,c3_dtm_probe_current_bis(),counter,anchor,now,
+        c3_dtm_probe_current_copy(),payload,bytes);
+    return ESP_OK;
+}
+esp_err_t c3_native_receiver_encoded_deliver(c3_bis_encoded_t *s,
+    const c3_bis_sdu_delivery_t *delivery,c3_bis_sequence_result_t *result,uint16_t *missing)
+{
+    if(!session_owner())return ESP_ERR_INVALID_STATE;
+    c3_bis_receiver_frame_t frame;
+    if(!c3_bis_encoded_admit(s,delivery,&frame,result,missing))return ESP_ERR_INVALID_ARG;
+    if(*result==C3_BIS_SEQUENCE_FORWARD) {
+        c3_native_iso_relay_frame(&frame);
+        c3_bis_receiver_dispatch(delivery);
+    }
+    return ESP_OK;
+}
+esp_err_t c3_native_receiver_encoded_pair(c3_bis_encoded_t *s,uint64_t now,
+    c3_bis_dual_pair_t *pair,c3_bis_receiver_frame_t views[2],bool *available)
+{
+    if(!session_owner())return ESP_ERR_INVALID_STATE;
+    if(!s || !s->ready || s->channels!=2u || !pair || !views || !available || now>=C3_BIS_SDU_CLOCK_WRAP)
+        return ESP_ERR_INVALID_ARG;
+    *available=c3_bis_encoded_pair_take(s,now,pair);
+    return *available?c3_native_receiver_pair(pair,&s->timing,views):ESP_OK;
 }

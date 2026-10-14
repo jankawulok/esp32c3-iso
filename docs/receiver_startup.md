@@ -34,8 +34,20 @@ Inside the CRC-qualified DTM record drain, `c3_native_receiver_route` obtains BI
 
 The router returns classification and decoded control/application result; the example formats diagnostics in its task and submits admitted encoded audio to its fixed queues. It adds no logging, allocation or packet storage. Input must already be CRC/identity qualified by the radio record path; this is not an arbitrary over-the-air PDU decoder. Shape checks now precede audio CSSN observation, preventing wrong-BIS/size packets from altering the watch.
 
-Remaining extraction: single-channel encoded delivery/queue orchestration and a compact top-level run configuration requiring fewer hooks. Applications still supply the owner lifecycle and packet sink. Official `common_init` plus `big_sync` alone is not yet a complete receiver startup interface.
+## Encoded SDU service
+
+`c3_bis_encoded_t` now holds the encoded configuration and single-channel delivery sequence. For one channel it submits through the existing fixed SDU worker. For two channels it references caller-supplied fixed `c3_bis_dual_t` storage; this avoids allocating a second pair queue or reserving dual queues in single-channel projects.
+
+After profile and timing preparation, call `c3_native_receiver_encoded_init`. It binds the actual official channel count/BIS, frame size, timing and existing SDU delay. Initialization requires the acquiring lifecycle and a stopped/drained worker receipt before changing queue state. `c3_native_receiver_encoded_offer` takes already packet-router-admitted payloads and uses the current record's BIS/copy metadata. It reports admission/backpressure without turning RF loss or duplicate rejection into an API ownership failure.
+
+For one BIS, take the next worker delivery and call `c3_native_receiver_encoded_deliver`. The component admits its shape/counter, dispatches the official ISO callback once for a forward SDU, then calls the existing optional receiver observer. Observers must not re-dispatch the same SDU through ISO; the player now only performs application diagnostics there. Duplicate/stale delivery does not decode or dispatch. Missing SDUs retain the scheduled timing and emit a null payload for PLC.
+
+For two BISes, `c3_native_receiver_encoded_pair` polls at most one due pair and dispatches both channels using the existing common-timing path. It returns borrowed views into the caller's pair storage for optional task-side decoding. The player keeps its four-pair service budget, one-channel decoder policy and existing buffering. Deadline/retransmission algorithms and radio windows are unchanged.
+
+Remaining extraction: a compact top-level receiver owner/run configuration requiring fewer hooks. Applications still supply the owner lifecycle and packet sink. Official `common_init` plus `big_sync` alone is not yet a complete receiver startup interface.
 
 2026-10-14 follow-up: player target build passes without compiler warnings; sixteen host suites pass, including expanded pair-view and dual-profile rejection checks. No flashing or live run of this extraction. Callback scheduling, stack headroom and native error retirement remain hardware qualification tasks.
 
 2026-10-14 packet/acquisition follow-up: warning-free player target build and seventeen host suites PASS. The new router suite covers two-BIS and selected BIS2 identity, wrong control provenance, malformed headers/lengths, failed map publication without CSSN acknowledgment, filtered map loss, termination/duplicate reason preservation and blocking after a CSSN fault. Native metadata bridging and combined acquisition are build-verified only; no flashing or live RF tests.
+
+2026-10-14 encoded-service follow-up: warning-free player target build and eighteen host suites PASS. New encoded tests cover selected BIS2 admission, fixed submit copying/backpressure, low16 counter wrap/gaps, duplicate/stale delivery, transactional malformed-delivery rejection, common clock wrap, and independent dual loss/recovery. Official callback bridging/startup guards are target-build checked only. No flashing or live callback/stack/latency qualification.
