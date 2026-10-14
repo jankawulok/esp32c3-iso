@@ -1,6 +1,6 @@
 # BIS player
 
-Working integration example for one selected BIS, with optional LC3 and I2S output. The public application layer in `native_bis_app.c` uses the official ISO header. Receiver startup/orchestration is in `main.c`.
+Working integration example for one selected BIS, with optional LC3 and I2S output. The public application layer in `native_bis_app.c` uses the official ISO header. The normal example retains its original orchestration in `main.c`; an opt-in path below uses the component stream adapter.
 
 Default format: 48kHz/10ms, one selected mono BIS; packed stereo in one BIS is supported when admitted by BASE. Select BIS2 with `-DC3_SAMPLE_BIS_INDEX=2`. Default selection chooses the first compatible periodic broadcast (`C3_CIS_RE_FIRST_BROADCAST=ON`). To filter ID0x123456, use `-DC3_CIS_RE_FIRST_BROADCAST=OFF -DC3_CIS_RE_BROADCAST_ID=1193046`.
 
@@ -8,4 +8,18 @@ DAC wiring: WS GPIO1, BCLK GPIO2, DATA GPIO3, gain GPIO4 low (12dB on the tested
 
 `receiver_defaults.cmake` is the normal single-BIS profile. The two-BIS experiment is deliberately disabled. Stock ISO must remain disabled. `sdkconfig.defaults` pins the tested NimBLE/controller configuration, including silicon minimum revision0.3.
 
-Radio callbacks are allocation-free; codec setup occurs in task context outside packet callbacks. The codec is an external dependency. Accurate ISO presentation timestamps, concurrent control ACL and native two-channel public delivery are not implemented.
+Radio callbacks are allocation-free; codec setup occurs in task context outside packet callbacks. The codec is an external dependency. Estimated official ISO synchronization timestamps and experimental two-channel public delivery are available; timestamp accuracy and concurrent control ACL remain unqualified.
+
+## Reusable stream adapter
+
+Build with `-DC3_SAMPLE_STREAM_ADAPTER=ON` to route the player's run hook through `c3_native_receiver_stream_run`. The default remains OFF pending live qualification; use OFF for the original comparison path.
+
+```sh
+idf.py -C examples/bis_player -DC3_SAMPLE_STREAM_ADAPTER=ON build
+```
+
+This option uses the currently configured radio profile; it does not enable two-BIS reception itself. Use the dual profile described in the integration documentation for two BISes. The option requires normal native BASE/LC3 reception, BIG control supervision and 1 kHz task ticks. Legacy contract/synthetic/cancellation/control-loss diagnostic paths are rejected by CMake.
+
+The component handles acquisition/handoff, profile/radio setup, packet routing, encoded queues, ISO dispatch, stop supervision and radio/worker retirement. Player hooks open its existing decoder and PCM output, decode borrowed views, publish bounded snapshots to the existing logger and close output only after confirmed radio cleanup. Single/packed-stereo SDUs and independent two-BIS PLC use the same decoder helpers as the original path. No second decoder session, dual queue or logger task is created.
+
+ISO delivery occurs before decode; decoder hooks never dispatch through ISO again. Paired frame hooks update application diagnostics for both views without duplicating official callbacks. DAC gain, PCM gain, prebuffer and DMA policy are unchanged. Failed stream/output receipts retain state and suppress automatic advertising restart. This integration is build-checked only; listening, reception, stop/reacquisition and stack headroom still need live qualification before making it the default. Nothing has been flashed for this change.

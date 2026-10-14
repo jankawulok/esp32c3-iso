@@ -61,6 +61,11 @@ static void consume(void *context)
         if(s->config.frames)s->config.frames(s->views,s->encoded.channels,s->config.context);
     }
 }
+static void poll(void *context)
+{
+    c3_native_receiver_stream_t *s=context;
+    if(s->config.poll)s->config.poll(s->config.context);
+}
 static void final_consume(void)
 { if(active_stream)consume(active_stream); }
 static bool stop(void *context)
@@ -111,7 +116,7 @@ esp_err_t c3_native_receiver_stream_run(c3_native_receiver_stream_t *s,const c3_
     rc=c3_native_receiver_start_rx(&s->profile.timing,packet,s,c->discovery->acl_idle,c->discovery->context,&s->opened);
     if(rc!=ESP_OK)return retained(s,rc);
     c3_bis_receiver_receiving();s->begin_us=esp_timer_get_time();s->stage=C3_NATIVE_STREAM_RUNNING;
-    const c3_bis_rx_loop_hooks_t hooks={.consume=consume,.stop=stop};
+    const c3_bis_rx_loop_hooks_t hooks={.poll=poll,.consume=consume,.stop=stop};
     bool clean=c3_native_receiver_run(&hooks,s,s->begin_us,c->run_seconds,c->drain_period_ms,
         &s->sdu_stats,final_consume,&s->run);
     if(!clean)return retained(s,s->run.service_rc!=ESP_OK?s->run.service_rc:ESP_ERR_INVALID_STATE);

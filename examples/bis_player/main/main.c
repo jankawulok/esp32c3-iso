@@ -27,6 +27,10 @@
 #include "c3_native_receiver_router.h"
 #include "c3_native_receiver_encoded.h"
 #include "c3_native_receiver_owner.h"
+#if C3_SAMPLE_STREAM_ADAPTER
+#include "c3_native_receiver_stream.h"
+static c3_native_receiver_stream_t receiver_stream;
+#endif
 #if !C3_CIS_RE_NATIVE_CONTRACT_PROBE
 static c3_native_receiver_owner_t receiver_native_owner;
 #define receiver_discovery receiver_native_owner.discovery
@@ -892,6 +896,20 @@ static c3_bis_timing_t rx_stream_timing;
 static c3_bis_dual_t rx_dual_router;
 static c3_bis_dual_pair_t rx_dual_pair;
 static uint32_t rx_dual_decode_errors;
+static void rx_decode_pair(const c3_bis_receiver_frame_t frame[2])
+{
+    int64_t begin=esp_timer_get_time();
+    uint8_t mask=c3_lc3_stereo_decode(&rx_lc3_stereo,
+        frame[0].payload,frame[0].length,frame[1].payload,frame[1].length);
+    uint32_t elapsed=(uint32_t)(esp_timer_get_time()-begin);if(elapsed>rx_lc3_max_us)rx_lc3_max_us=elapsed;
+    if(mask!=3u){++rx_dual_decode_errors;return;}
+    size_t bytes=rx_lc3_stereo.samples_per_channel*4u;
+    rx_lc3_pcm_bytes+=(uint32_t)bytes;rx_lc3_missing+=!frame[0].valid;
+    for(unsigned i=0;i<bytes/2u;i++){int value=rx_lc3_stereo.pcm[i];uint32_t magnitude=value<0?(uint32_t)-value:(uint32_t)value;if(magnitude>rx_lc3_peak)rx_lc3_peak=magnitude;}
+#if C3_CIS_RE_I2S_PLAYBACK
+    (void)c3_bis_pcm_output_push(rx_lc3_stereo.pcm,bytes);
+#endif
+}
 static void rx_dual_consume(void)
 {
     for(unsigned budget=0;budget<4u;budget++) {
@@ -908,17 +926,7 @@ static void rx_dual_consume(void)
         esp_err_t delivery_rc=c3_native_receiver_pair(&rx_dual_pair,&rx_stream_timing,frame);
         if(delivery_rc!=ESP_OK){receiver_native_result(delivery_rc);continue;}
 #endif
-        int64_t begin=esp_timer_get_time();
-        uint8_t mask=c3_lc3_stereo_decode(&rx_lc3_stereo,
-            frame[0].payload,frame[0].length,frame[1].payload,frame[1].length);
-        uint32_t elapsed=(uint32_t)(esp_timer_get_time()-begin);if(elapsed>rx_lc3_max_us)rx_lc3_max_us=elapsed;
-        if(mask!=3u){++rx_dual_decode_errors;continue;}
-        size_t bytes=rx_lc3_stereo.samples_per_channel*4u;
-        rx_lc3_pcm_bytes+=(uint32_t)bytes;rx_lc3_missing+=!frame[0].valid;
-        for(unsigned i=0;i<bytes/2u;i++){int value=rx_lc3_stereo.pcm[i];uint32_t magnitude=value<0?(uint32_t)-value:(uint32_t)value;if(magnitude>rx_lc3_peak)rx_lc3_peak=magnitude;}
-#if C3_CIS_RE_I2S_PLAYBACK
-        (void)c3_bis_pcm_output_push(rx_lc3_stereo.pcm,bytes);
-#endif
+        rx_decode_pair(frame);
     }
 }
 #endif
@@ -985,44 +993,21 @@ static void rx_application_frame(const c3_bis_receiver_frame_t *frame, void *con
     }
 #endif
 }
-static void rx_sdu_drain(void)
+static void rx_decode_frame(const c3_bis_receiver_frame_t *frame)
 {
-    c3_bis_sdu_delivery_t delivery;
-    /* One decode per service call: return to the RF record drain between frames. */
-    if (!c3_bis_rx_sdu_take(&delivery)) return;
-    c3_bis_sdu_slot_t out=delivery.sdu;
 #if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
-    uint64_t reference=delivery.anchor_hus;
+    uint64_t reference=frame->anchor_hus;
 #endif
-#if C3_CIS_RE_RX_COMPLETION_TRACE
-    c3_rx_completion_trace_sdu(out.counter,out.valid);
-#endif
-    ++rx_sdu_consumed;
-    uint16_t missing=0;
-    c3_bis_sequence_result_t sequence;
-#if C3_BIS_COMPONENT_ENCODED
-    bool delivery_admitted=c3_native_receiver_encoded_deliver(&rx_encoded,&delivery,&sequence,&missing)==ESP_OK;
-#else
-    bool delivery_admitted=c3_bis_receiver_delivery(&rx_delivery_sequence,&delivery,&sequence,&missing);
-#endif
-    if(!delivery_admitted) {
-        ++rx_sink_bad_shape;
-        return;
-    }
-    if (sequence==C3_BIS_SEQUENCE_DUPLICATE) { ++rx_lc3_duplicates; return; }
-    if (sequence==C3_BIS_SEQUENCE_STALE) { ++rx_lc3_stale; return; }
-    /* A gap here means the handoff lost records, not ordinary RF loss. */
-    if (missing) { ++rx_lc3_resync; ++rx_lc3_long_gaps; }
     c3_bis_channel_t channel_state;
     uint8_t first_channel;
-    if(c3_bis_channel_event(&channel_state,rx_loss_channel_map,rx_loss_aa,out.counter,&first_channel)) {
-        if(out.valid) ++rx_loss_channel_valid[first_channel];
+    if(c3_bis_channel_event(&channel_state,rx_loss_channel_map,rx_loss_aa,frame->event_counter,&first_channel)) {
+        if(frame->valid) ++rx_loss_channel_valid[first_channel];
         else ++rx_loss_channel_lost[first_channel];
     } else ++rx_loss_map_bad;
-    if (!out.valid) {
+    if (!frame->valid) {
         if(!rx_lc3_loss_run) {
             if(rx_loss_burst_count<256u) {
-                rx_loss_bursts[rx_loss_burst_count].counter=out.counter;
+                rx_loss_bursts[rx_loss_burst_count].counter=frame->event_counter;
                 rx_loss_bursts[rx_loss_burst_count].before=rx_last_frame_fingerprint;
                 rx_loss_bursts[rx_loss_burst_count].before_valid=rx_last_frame_seen;
             } else ++rx_loss_burst_overflow;
@@ -1033,7 +1018,7 @@ static void rx_sdu_drain(void)
     }
     else if (rx_lc3_loss_run) {
         if(rx_loss_burst_count<256u) {
-            rx_loss_bursts[rx_loss_burst_count].after=rx_frame_fingerprint(out.payload,out.length);
+            rx_loss_bursts[rx_loss_burst_count].after=rx_frame_fingerprint(frame->payload,frame->length);
             rx_loss_bursts[rx_loss_burst_count].after_valid=1;
             ++rx_loss_burst_count;
         }
@@ -1041,18 +1026,18 @@ static void rx_sdu_drain(void)
         ++rx_lc3_gap_bursts[bucket];
         rx_lc3_loss_run=0;
     }
-    if(out.valid) {
-        rx_last_frame_fingerprint=rx_frame_fingerprint(out.payload,out.length);
+    if(frame->valid) {
+        rx_last_frame_fingerprint=rx_frame_fingerprint(frame->payload,frame->length);
         rx_last_frame_seen=true;
     }
-    if (out.valid && out.subevent<3u) ++rx_lc3_selected_sub[out.subevent];
+    if (frame->valid && frame->selected_subevent<3u) ++rx_lc3_selected_sub[frame->selected_subevent];
 #if C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY
-    if (out.valid && (C3_CIS_RE_RX_GROUP_TRIPLE ?
-        (out.subevent>0u && out.subevent<3u) :
-        out.subevent==(C3_CIS_RE_RX_ADJACENT_PAIR ? 1u : 2u)) &&
-        out.counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
+    if (frame->valid && (C3_CIS_RE_RX_GROUP_TRIPLE ?
+        (frame->selected_subevent>0u && frame->selected_subevent<3u) :
+        frame->selected_subevent==(C3_CIS_RE_RX_ADJACENT_PAIR ? 1u : 2u)) &&
+        frame->event_counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
         ++rx_lc3_forced_recovered;
-    if (out.valid && out.subevent==0u && out.counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
+    if (frame->valid && frame->selected_subevent==0u && frame->event_counter%C3_CIS_RE_RX_PAIR_MISS_FIRST_EVERY==0u)
         ++rx_lc3_forced_first_hits;
 #endif
 #if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
@@ -1063,10 +1048,10 @@ static void rx_sdu_drain(void)
     size_t bytes=0;
     int64_t begin=esp_timer_get_time();
     c3_lc3_decode_result_t rc=c3_lc3_session_decode(&rx_codec_session,
-        out.valid ? out.payload : NULL,out.valid ? out.length : 0,out.valid,&pcm,&bytes);
+        frame->valid ? frame->payload : NULL,frame->valid ? frame->length : 0,frame->valid,&pcm,&bytes);
     if (rx_audio_channels==2u) {
         if (rc!=C3_LC3_DECODE_OK) ++rx_stereo_pair_errors;
-        else if (out.valid) {
+        else if (frame->valid) {
             for (unsigned i=0;i<rx_lc3_stereo.samples_per_channel;i++) {
                 if (pcm[2*i]!=pcm[2*i+1]) { ++rx_stereo_distinct;break; }
             }
@@ -1084,7 +1069,7 @@ static void rx_sdu_drain(void)
     if (ready<200000u) {
         if (ready>rx_ready_max) rx_ready_max=ready;
         if (ready>20000u) ++rx_timing_late;
-        uint64_t target=(delivery.presentation_hus+C3_BT_CLOCK_WRAP_HUS-reference)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t target=(frame->presentation_hus+C3_BT_CLOCK_WRAP_HUS-reference)%C3_BT_CLOCK_WRAP_HUS;
         int64_t margin=(int64_t)target-(int64_t)ready;
         if (margin<rx_presentation_min_margin) rx_presentation_min_margin=margin;
         if (margin<0) ++rx_presentation_late;
@@ -1096,6 +1081,34 @@ static void rx_sdu_drain(void)
         if (magnitude>rx_lc3_peak) rx_lc3_peak=magnitude;
     }
 #endif
+}
+static void rx_sdu_drain(void)
+{
+    c3_bis_sdu_delivery_t delivery;
+    /* One decode per service call: return to the RF record drain between frames. */
+    if (!c3_bis_rx_sdu_take(&delivery)) return;
+#if C3_CIS_RE_RX_COMPLETION_TRACE
+    c3_rx_completion_trace_sdu(delivery.sdu.counter,delivery.sdu.valid);
+#endif
+    ++rx_sdu_consumed;
+    uint16_t missing=0;
+    c3_bis_sequence_result_t sequence;
+#if C3_BIS_COMPONENT_ENCODED
+    bool delivery_admitted=c3_native_receiver_encoded_deliver(&rx_encoded,&delivery,&sequence,&missing)==ESP_OK;
+#else
+    bool delivery_admitted=c3_bis_receiver_delivery(&rx_delivery_sequence,&delivery,&sequence,&missing);
+#endif
+    if(!delivery_admitted) {
+        ++rx_sink_bad_shape;
+        return;
+    }
+    if (sequence==C3_BIS_SEQUENCE_DUPLICATE) { ++rx_lc3_duplicates; return; }
+    if (sequence==C3_BIS_SEQUENCE_STALE) { ++rx_lc3_stale; return; }
+    /* A gap here means the handoff lost records, not ordinary RF loss. */
+    if (missing) { ++rx_lc3_resync; ++rx_lc3_long_gaps; }
+    c3_bis_receiver_frame_t frame;
+    if(!c3_bis_sdu_view(&delivery,&frame)){++rx_sink_bad_shape;return;}
+    rx_decode_frame(&frame);
 }
 static int64_t rx_observe_min = INT64_MAX, rx_observe_max = INT64_MIN;
 static uint16_t rx_anchor_uncertainty;
@@ -2587,9 +2600,92 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
     return true;
 #endif
 }
+#if C3_SAMPLE_STREAM_ADAPTER
+static int64_t receiver_stream_next_progress_us;
+static esp_err_t receiver_stream_output(const c3_bis_profile_t *profile,uint8_t channels,void *context)
+{
+    (void)context;
+    rx_session_task_reset();
+    rx_expected_length=profile->sdu_bytes;
+    rx_stream_timing=profile->timing;
+    rx_audio_channels=channels==2u?2u:profile->channels;
+    rx_stereo_distinct=rx_stereo_pair_errors=0;
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    rx_dual_decode_errors=0;
+#endif
+    memcpy(rx_loss_channel_map,receiver_stream.info.channel_map,sizeof(rx_loss_channel_map));
+    rx_loss_aa=receiver_stream.plan.access_address;
+    if(!c3_bis_frame_sink_init(&rx_app_sink,rx_expected_length,NULL,NULL))return ESP_ERR_INVALID_STATE;
+    if(c3_lc3_session_open(&rx_codec_session,profile->sample_rate_hz,rx_audio_channels,
+        channels==2u?2u*rx_expected_length:rx_expected_length)!=ESP_AUDIO_ERR_OK)return ESP_FAIL;
+#if C3_CIS_RE_I2S_PLAYBACK
+    if(c3_bis_pcm_output_begin(profile->sample_rate_hz,rx_audio_channels)!=ESP_OK)return ESP_FAIL;
+#endif
+    /* From partial RX open onward, keep automatic advertising suppressed. */
+    dtm_test_active=true;
+    receiver_stream_next_progress_us=esp_timer_get_time()+2000000;
+    return ESP_OK;
+}
+static void receiver_stream_frames(const c3_bis_receiver_frame_t *frames,uint8_t channels,void *context)
+{
+    (void)context;
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    if(channels==2u) {
+        /* Pair dispatch already happened; update application diagnostics only. */
+        rx_application_frame(&frames[0],NULL);rx_application_frame(&frames[1],NULL);
+        rx_decode_pair(frames);return;
+    }
+#endif
+    if(channels!=1u){(void)c3_bis_receiver_request_retire();return;}
+    ++rx_sdu_consumed;rx_decode_frame(frames);
+}
+static void receiver_stream_poll(void *context)
+{
+    (void)context;
+    if(esp_timer_get_time()>=receiver_stream_next_progress_us) {
+        receiver_stream_next_progress_us=esp_timer_get_time()+2000000;
+        rx_progress_publish();
+    }
+}
+static void receiver_stream_control(const c3_bis_packet_result_t *packet,uint16_t counter,void *context)
+{ (void)context;rx_observe_control(packet,counter); }
+static bool receiver_stream_finish(bool radio_clean,void *context)
+{
+    (void)context;
+    if(!radio_clean)return false;
+#if C3_CIS_RE_I2S_PLAYBACK
+    if(c3_bis_pcm_output_end()!=ESP_OK)return false;
+#endif
+    rx_progress_publish();
+    return c3_lc3_session_close(&rx_codec_session)==ESP_AUDIO_ERR_OK;
+}
+static bool receiver_stream_run(void)
+{
+    if(!rx_progress_start())return false;
+    const c3_native_stream_config_t config={.discovery=&receiver_discovery,.big=&receiver_native_big,
+        .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
+        .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+        .dual_storage=&rx_dual_router,
+#endif
+        .prepare_output=receiver_stream_output,.finish_output=receiver_stream_finish,
+        .frames=receiver_stream_frames,.poll=receiver_stream_poll,.control=receiver_stream_control};
+    esp_err_t rc=c3_native_receiver_stream_run(&receiver_stream,&config);
+    ESP_LOGI(TAG,"Player stream receipt rc=%d stage=%u radio=%u clean=%u SDUs=%" PRIu32,
+        rc,(unsigned)receiver_stream.stage,(unsigned)receiver_stream.run.radio.stage,
+        receiver_stream.clean,receiver_stream.delivered_sdus);
+    if(rc!=ESP_OK || !receiver_stream.clean)return false;
+    rx_sdu_stats=receiver_stream.sdu_stats;
+    dtm_test_active=false;start_advertising();
+    return true;
+}
+#endif
 static bool receiver_backend_run(void *context)
 {
     (void)context;
+#if C3_SAMPLE_STREAM_ADAPTER
+    if(C3_SAMPLE_STREAM_ADAPTER)return receiver_stream_run();
+#endif
     return run_bis_handoff_test();
 }
 static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
@@ -2727,6 +2823,9 @@ static esp_err_t receiver_application_path_status(void *context)
 static uint8_t receiver_application_reason(void *context)
 {
     (void)context;
+#if C3_SAMPLE_STREAM_ADAPTER
+    if(C3_SAMPLE_STREAM_ADAPTER)return c3_native_receiver_stream_reason(&receiver_stream);
+#endif
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
     if(rx_terminate_received)return rx_termination.reason;
 #endif

@@ -32,6 +32,8 @@ A smaller encoded-only application is available in [examples/iso_receiver](examp
 idf.py -C examples/iso_receiver -DIDF_TARGET=esp32c3 build
 ```
 
+The player also offers an opt-in component stream path (`-DC3_SAMPLE_STREAM_ADAPTER=ON`); see its README for build-only qualification and comparison with the default path.
+
 The audio example needs Espressif `esp_audio_codec` supplied separately; no vendor codec blobs are bundled. For encoded SDU delivery without LC3/I2S:
 
 ```sh

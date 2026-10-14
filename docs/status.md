@@ -103,3 +103,11 @@ Removed the historical codec-mode gate from the two-BIS component build. Inspect
 This advances reusable two-channel encoded reception; the speaker remains on its current application assembly and installed firmware. Live adapter/reacquisition/stack qualification is still outstanding. No flashing performed.
 
 CONFIRMED (build only): fresh paired encoded example links without codec sources, effective activity count8, binary0x8db00 (45% partition free). Single example/player regressions and eighteen host suites pass. UNKNOWN: live callback/reception/stack behavior of the new paired application.
+
+## Player stream integration, 2026-10-15
+
+Added an opt-in adapter-backed player run (`C3_SAMPLE_STREAM_ADAPTER`, defaultOFF). Receiver orchestration now runs inside the reusable component on this path; player callbacks retain codec/PCM policy. Single SDU and paired decoder code is shared with the original path, with ISO dispatch kept upstream. A new optional owner-task poll hook publishes existing asynchronous progress snapshots. No new decoder, dual queue, logger task, radio timing or DAC/buffering policy.
+
+CMake admission excludes legacy diagnostic/injection paths and requires normal native BASE/LC3/control reception with 1 kHz ticks. Clean output drain/decoder close follows confirmed radio/worker retirement. Failures retain state; advertising restarts only on a clean stream receipt. The original path remains available and default. UNKNOWN: live audio equivalence, startup/stop/reacquisition and stack headroom for this opt-in integration. No flashing performed.
+
+CONFIRMED (build only): adapterON two-BIS player, adapterOFF original player and both encoded examples build without compiler warnings; eighteen host suites pass. Local player build/cache is back on the original path (OFF). New adapter image0xb43d0 versus original0xb8480. No runtime migration or flashing.

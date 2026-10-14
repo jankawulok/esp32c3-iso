@@ -68,7 +68,7 @@ Fixed generic controlled-wait callback context: the service previously passed it
 
 `c3_native_receiver_stream_run` combines acquisition/handoff, candidate/profile preparation, packet routing, encoded SDU delivery, source/control supervision and ordered radio/worker retirement. Call it from the native owner's `run` hook with fixed, zero-initialized `c3_native_receiver_stream_t` storage, the owner's discovery configuration and the official BIG pointer. It blocks for the session. See [the encoded-only example](../examples/iso_receiver/README.md) for a complete application.
 
-Single-channel delivery uses the existing fixed worker; two-channel delivery requires caller-owned `dual_storage`. The default delivery budget is one single SDU or four stereo pairs per drain. Optional `prepare_output`, `frames` and `finish_output` hooks keep codec/I2S policy outside the component. Frame views are borrowed only for the hook duration. Public ISO callbacks are already dispatched once; hooks must not dispatch them again. Packet/control/output hooks run in normal tasks and should remain bounded.
+Single-channel delivery uses the existing fixed worker; two-channel delivery requires caller-owned `dual_storage`. The default delivery budget is one single SDU or four stereo pairs per drain. Optional `prepare_output`, `frames`, `poll` and `finish_output` hooks keep codec/I2S policy outside the component. Frame views are borrowed only for the hook duration. Public ISO callbacks are already dispatched once; hooks must not dispatch them again. Packet/control/output hooks run in normal tasks and should remain bounded.
 
 The adapter monitors source silence, termination, CSSN/map faults and application stop. After confirmed radio retirement, it drains valid queued dual copies through their deadlines with a 100 ms bound; it does not generate an endless tail of future PLC frames. Output completion runs after clean radio/worker retirement. Final BIG detach remains the native owner's completion operation.
 
@@ -79,3 +79,9 @@ The new example demonstrates official common initialization, BIG sync, data-path
 ## Encoded two-BIS packaging
 
 Two-BIS backend/recovery no longer requires a codec-enabled component. That historical CMake restriction belonged to the original stereo proof application; radio metadata, packet routing, pair queues, profile admission and official callback dispatch have no decoder dependency. Capacity, timing, seven-job/control and ownership gates are preserved. `examples/iso_receiver` now demonstrates the same stream adapter with two fixed channels and dual storage; its paired build option includes the required radio flags and eight-activity SDK overlay. Configure distinct build/sdkconfig paths for different profiles. No decoder source or vendor codec archive is required for this mode.
+
+## Player integration
+
+`examples/bis_player` now offers `C3_SAMPLE_STREAM_ADAPTER=ON` as an opt-in run path. It supplies codec/PCM prepare, borrowed-frame decode, task poll/progress, control diagnostics and clean-output completion hooks. The adapter's optional `poll` runs after native command service in the normal owner task, before the usual record drain/consume/stop loop. It must remain bounded; the player only publishes snapshots and wakes its existing logger.
+
+Shared decoder helpers keep single SDU diagnostics/packed stereo and independent dual PLC outside ISO dispatch. The component dispatches once before the player's frame hook. Existing decoder, dual storage, PCM output and logger resources are reused. The original run remains the default comparison path until live qualification. Failed receipts retain stream/decoder/output ownership; no blind restart or close is introduced.

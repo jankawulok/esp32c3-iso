@@ -13,6 +13,7 @@ typedef struct {
     c3_bis_dual_t *dual_storage; /* Required only for two official channels. */
     esp_err_t (*prepare_output)(const c3_bis_profile_t *,uint8_t channels,void *);
     bool (*finish_output)(bool radio_clean,void *);
+    void (*poll)(void *); /* Optional bounded owner-task service; no ISO re-dispatch. */
     void (*frames)(const c3_bis_receiver_frame_t *,uint8_t channels,void *);
     void (*control)(const c3_bis_packet_result_t *,uint16_t counter,void *);
     bool (*admit_map)(const c3_big_control_packet_t *,void *);
