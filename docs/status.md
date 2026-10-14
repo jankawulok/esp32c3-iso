@@ -93,3 +93,13 @@ Fresh example builds exposed prerequisites absent from saved defaults and an arc
 The existing player still uses its current run assembly; the new adapter is exercised by the encoded-only example before hardware migration. New lifecycle, callback cadence, static stack headroom, cancellation/error retirement and continuous reception need live qualification. No flashing performed.
 
 Validation: encoded-only and player target builds PASS without compiler warnings; eighteen host suites PASS. The new adapter is linked in the encoded-only executable. These checks establish packaging/build correctness, not live receiver reliability.
+
+## Codec-independent paired receiver, 2026-10-15
+
+Removed the historical codec-mode gate from the two-BIS component build. Inspection confirms radio job metadata, profile admission, packet routing, encoded pair queues and official ISO dispatch do not call the LC3 decoder. Existing eight-activity, seven-job, timing, BASE and ownership requirements remain enforced.
+
+`examples/iso_receiver` now supports an optional BIS1/BIS2 request through the official BIG API, with static dual queues and independent callback counters/data paths. Default one-BIS mode remains available. The paired build provides its SDK overlay and requires a separate sdkconfig; no source radio/register/timing changes and no new heap allocations.
+
+This advances reusable two-channel encoded reception; the speaker remains on its current application assembly and installed firmware. Live adapter/reacquisition/stack qualification is still outstanding. No flashing performed.
+
+CONFIRMED (build only): fresh paired encoded example links without codec sources, effective activity count8, binary0x8db00 (45% partition free). Single example/player regressions and eighteen host suites pass. UNKNOWN: live callback/reception/stack behavior of the new paired application.

@@ -12,6 +12,22 @@ The default selects the first compatible broadcast and requests BIS1. It accepts
 
 The application starts NimBLE, registers official callbacks, launches a static native owner and calls `c3_native_receiver_stream_run`. Its official receive callback counts encoded valid/lost SDUs, bytes, sequence and ISO timestamps. A separate task prints those counters every two seconds. Payloads are borrowed for callback duration; copy them into fixed application storage if needed afterward. There is no audio output.
 
-No ACL advertising or initiation is performed. Static acquisition, owner, stream and ISO channel/QoS objects remain address-stable; failed ownership receipts are retained. Optional stream output/frame hooks can add task-side decoding/playback without recreating packet routing or radio retirement logic. Two-channel use also requires fixed dual storage, two official channels and the experimental dual build profile; this example requests one.
+No ACL advertising or initiation is performed. Static acquisition, owner, stream and ISO channel/QoS objects remain address-stable; failed ownership receipts are retained. Optional stream output/frame hooks can add task-side decoding/playback without recreating packet routing or radio retirement logic. The default requests one channel. The optional paired build below supplies fixed dual storage and two official channels.
 
 Build/host validation is recorded in the repository documentation. The new adapter/example has not been flashed or live-qualified. Existing speaker firmware is unchanged.
+
+## Two-BIS encoded reception
+
+Use a separate build directory **and sdkconfig**. The paired profile requires eight native activities, 780/750 us windows/deadlines and three copies of each BIS plus BIG control. The example option supplies the corresponding build flags and SDK defaults:
+
+```sh
+idf.py -C examples/iso_receiver -B "$PWD/examples/iso_receiver/build_dual" \
+  -DSDKCONFIG="$PWD/examples/iso_receiver/build_dual/sdkconfig" \
+  -DC3_ISO_RECEIVER_TWO_BIS=ON build
+```
+
+Run this from the repository root. An existing single-BIS sdkconfig has five activities; changing defaults alone does not replace saved settings. Do not share sdkconfig between builds of different profiles.
+
+The paired request is BIS1/BIS2, one official callback channel per BIS. Each connected callback sets its own receive data path; the logger reports per-BIS valid/lost/byte/sequence/timestamp counters, reset per session. The stream adapter routes and dispatches each channel, and recovers duplicates through the fixed encoded pair queue. No codec or PCM buffers are linked. Current paired BASE admission remains matching FL/FR 48 kHz, 10 ms, 100-byte LC3 per BIS, unencrypted/unframed BN1/PTO0/NSE3. This option does not broaden radio compatibility or implement encryption.
+
+The encoded paired application is build-validated only. The earlier bounded stereo player test does not qualify this new application's lifecycle, callbacks or stack usage. No firmware is flashed as part of these checks.

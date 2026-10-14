@@ -1,0 +1,2 @@
+# Seven jobs: BIS1/BIS2 three copies each plus BIG control.
+CONFIG_BT_CTRL_BLE_MAX_ACT=8
