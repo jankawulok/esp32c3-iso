@@ -168,8 +168,8 @@ static void receive(esp_ble_iso_chan_t *chan,const esp_ble_iso_recv_info_t *info
     } else if (gap_expected && pending_gated_frames) ++bad;
     gap_expected=false;pending_gated_frames=0;
     expected_sequence=(uint16_t)(info->seq_num+1u);
-    if (info->flags==BT_ISO_FLAGS_VALID && payload && length==expected_sdu_bytes) ++valid;
-    else if (info->flags==BT_ISO_FLAGS_LOST && !payload && !length) ++missing;
+    if ((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_VALID && payload && length==expected_sdu_bytes) ++valid;
+    else if ((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_LOST && !payload && !length) ++missing;
     else ++bad;
 }
 static void check_info(esp_ble_iso_chan_t *chan)

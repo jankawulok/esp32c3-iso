@@ -23,8 +23,8 @@ static void receive(esp_ble_iso_chan_t *channel,const esp_ble_iso_recv_info_t *i
 {
     if(!app) return;
     if((channel!=&app->channel && (!C3_CIS_RE_DUAL_BIS_BACKEND || channel!=&app->second_channel)) || !info) { ++app->errors;return; }
-    if(info->flags==BT_ISO_FLAGS_VALID && payload && length && length<=200u) ++app->valid;
-    else if(info->flags==BT_ISO_FLAGS_LOST && !payload && !length) ++app->missing;
+    if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_VALID && payload && length && length<=200u) ++app->valid;
+    else if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_LOST && !payload && !length) ++app->missing;
     else ++app->errors;
 }
 static void connected(esp_ble_iso_chan_t *channel)

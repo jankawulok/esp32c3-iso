@@ -51,3 +51,7 @@ The seven-job test delivered 3,993 valid SDUs and nine missing SDUs through publ
 DISPROVEN: the initial zero-job result established a silicon limitation. A mistaken use of the expanded token mask required eight-byte descriptor alignment, although the recovered descriptor ABI requires four-byte alignment. Restoring the four-byte check enabled reception. An earlier bootstrap refusal remains an intermittent startup observation, not a hardware conclusion. Never reuse retained ownership after a failed receipt.
 
 Sixteen host suites and the target build passed. Feature flags remain opt-in; recovery requires eight native activities and completion tracing disabled (the older trace joins support fewer slots). ISO timestamps, encrypted/framed profiles, tighter reservations, ACL coexistence, robust cold-start qualification and CIS remain outstanding. Captures and binaries are outside Git.
+
+## ISO receive timestamps, 2026-10-14
+
+Implemented official `ts` plus `ESP_BLE_ISO_FLAGS_TS` for admitted unframed BIS SDUs, including scheduled losses. Timestamp uses the common BIG synchronization reference, excluding copy arrival and presentation delay. Single selected BIS2 is normalized back to the BIG anchor; dual channels share one wrap extension. Host timing tests and the player target build pass. No flash or live timestamp test was performed. Accuracy inherits estimated radio anchors; live drift/wrap and multi-speaker alignment remain unqualified. See [timestamp contract](iso_timestamps.md). Sample flag checks now accept TS alongside VALID/LOST.

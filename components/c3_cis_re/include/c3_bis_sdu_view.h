@@ -14,8 +14,10 @@ typedef struct {
     uint64_t anchor_hus;
     uint64_t sync_hus;
     uint64_t presentation_hus;
-    /* Times are estimated controller half-us modulo controller wrap, not
-     * certified native HCI ISO timestamps. Adapter must not set TS blindly. */
+    /* Times are estimated controller half-us modulo controller wrap. The
+     * official adapter derives TS from anchor plus admitted BIG sync delay,
+     * normalizing selected BIS2 and extending controller wrap. Accuracy still
+     * inherits the estimated radio anchor. */
 } c3_bis_receiver_frame_t;
 /* Borrowed view of an owned delivery. Payload remains valid only while the
  * delivery is alive and unchanged. Invalid shapes are refused without writing

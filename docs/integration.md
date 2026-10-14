@@ -8,7 +8,7 @@ Channel/QoS/callback storage must outlive attachment. Receive payloads are borro
 
 Use `examples/bis_player/main/native_bis_app.c` for official-header application calls; `main.c` still owns discovery, profile preparation, handoff and playback orchestration. Copying only the public API calls is insufficient to start reception. Future work is moving this remaining orchestration into a reusable backend service.
 
-The receiver currently releases stock scanning/periodic activities and requires ACL idle before taking radio ownership. ISO receive timestamps are not yet valid (`ts=0`); presentation timing is estimated. Do not use them as a synchronized multi-speaker clock.
+The receiver currently releases stock scanning/periodic activities and requires ACL idle before taking radio ownership. ISO receive timestamps now report the SDU synchronization reference in controller-clock microseconds modulo2^32, with `ESP_BLE_ISO_FLAGS_TS` when the anchor is admissible. Accuracy inherits the estimated radio anchor; multi-speaker playback accuracy has not been qualified. See `docs/iso_timestamps.md`.
 
 ## Project build setup
 

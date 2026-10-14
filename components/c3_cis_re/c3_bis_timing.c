@@ -36,3 +36,25 @@ bool c3_bis_timing_references(const c3_bis_timing_t *timing, uint64_t anchor_hus
     *presentation_hus=(sync+2u*(uint64_t)timing->presentation_delay_us)%C3_BIS_SDU_CLOCK_WRAP;
     return true;
 }
+
+bool c3_bis_timestamp_next(c3_bis_timestamp_clock_t *clock,
+    const c3_bis_timing_t *timing, uint64_t anchor, uint32_t *timestamp)
+{
+    if (!clock || !timing || !timestamp || anchor>=C3_BIS_SDU_CLOCK_WRAP ||
+        !timing->big_sync_delay_us || timing->big_sync_delay_us>10000u) return false;
+    c3_bis_timestamp_clock_t next=*clock;
+    if (!next.active) {
+        next.active=true;next.extended_anchor_hus=anchor;
+    } else {
+        uint64_t delta=(anchor+C3_BIS_SDU_CLOCK_WRAP-next.last_anchor_hus)%C3_BIS_SDU_CLOCK_WRAP;
+        /* Backward/out-of-order anchors cannot advance a free-running clock.
+         * Ambiguous gaps of half the controller wrap require a new session. */
+        if (delta>=C3_BIS_SDU_CLOCK_WRAP/2u ||
+            next.extended_anchor_hus>UINT64_MAX-delta-20000u) return false;
+        next.extended_anchor_hus+=delta;
+    }
+    next.last_anchor_hus=anchor;
+    *timestamp=(uint32_t)(next.extended_anchor_hus/2u+timing->big_sync_delay_us);
+    *clock=next;
+    return true;
+}

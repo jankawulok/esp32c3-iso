@@ -25,6 +25,18 @@ static c3_bis_sdu_sequence_t sdu_sequence;
 static struct bt_conn connection;
 static bool configured,connected,output_path;
 static uint16_t configured_sdu;
+static c3_bis_timing_t timestamp_timing;
+static c3_bis_timestamp_clock_t timestamp_clock;
+static uint32_t timestamp_bis_offset_us;
+/* All native jobs carry the selected BIS first anchor, excluding copy offsets.
+ * Dual jobs carry BIS1/BIG anchor for both channels. Normalize single BIS2. */
+static bool frame_timestamp(const c3_bis_receiver_frame_t *frame,uint32_t *out)
+{
+    if (!configured || frame->anchor_hus>=C3_BIS_SDU_CLOCK_WRAP) return false;
+    uint64_t anchor=(frame->anchor_hus+C3_BIS_SDU_CLOCK_WRAP-
+        2u*(uint64_t)timestamp_bis_offset_us)%C3_BIS_SDU_CLOCK_WRAP;
+    return c3_bis_timestamp_next(&timestamp_clock,&timestamp_timing,anchor,out);
+}
 static bool lifecycle_callback;
 static struct bt_iso_big owned_big;
 static bool sync_published,big_pending,big_active;
@@ -131,6 +143,7 @@ esp_err_t c3_native_iso_relay_bind(esp_ble_iso_chan_t *channel)
     esp_err_t rc=channel ? c3_native_iso_validate_big_sync(&p) : ESP_OK;
     if (rc!=ESP_OK) { atomic_store(&owner_task,NULL);return rc; }
     sdu_sequence=(c3_bis_sdu_sequence_t){0};configured=connected=output_path=false;
+    timestamp_clock=(c3_bis_timestamp_clock_t){0};
     sync_published=big_pending=big_active=false;completion_reason=0;
     session_timeout_ms=C3_CIS_RE_RX_SILENCE_MS;
     configured_sdu=0;
@@ -163,6 +176,7 @@ void c3_native_iso_relay_unbind(void)
     second_channel=NULL;second_path=false;second_sequence=(c3_bis_sdu_sequence_t){0};
     bound_channel=NULL;sdu_sequence=(c3_bis_sdu_sequence_t){0};
     configured=connected=output_path=false;
+    timestamp_clock=(c3_bis_timestamp_clock_t){0};
     sync_published=big_pending=big_active=false;completion_reason=0;
     publish_sync_state();
     atomic_store_explicit(&owner_task,NULL,memory_order_release);
@@ -182,9 +196,12 @@ void c3_native_iso_relay_frame(const c3_bis_receiver_frame_t *frame)
     if (!c3_bis_sdu_sequence_next(&sdu_sequence,frame->event_counter,&sequence)) return;
     if (frame->valid) last_valid_us=esp_timer_get_time();
     if (!output_path) return;
+    uint32_t timestamp=0;
+    bool timestamp_valid=frame_timestamp(frame,&timestamp);
     const esp_ble_iso_recv_info_t info={
-        .ts=0,.seq_num=sequence,
-        .flags=frame->valid ? BT_ISO_FLAGS_VALID : BT_ISO_FLAGS_LOST,
+        .ts=timestamp,.seq_num=sequence,
+        .flags=(frame->valid ? BT_ISO_FLAGS_VALID : BT_ISO_FLAGS_LOST) |
+               (timestamp_valid ? ESP_BLE_ISO_FLAGS_TS : 0u),
     };
     bound_channel->ops->recv(bound_channel,&info,frame->valid ? frame->payload : NULL,
         frame->valid ? frame->length : 0u);
@@ -239,6 +256,9 @@ esp_err_t c3_native_iso_relay_configure_size(const c3_biginfo_t *info,uint16_t r
                 .pto=0,.max_pdu=info->max_pdu,.bn=info->bn,.irc=info->irc}}}};
     connection=next;
     if(second_channel){second_connection=next;second_connection.iso.chan=second_channel;second_connection.iso.info.sync_receiver.bis_number=2u;}
+    timestamp_timing=timing;
+    timestamp_bis_offset_us=second_channel ? 0u : (selected_bis-1u)*info->bis_spacing_us;
+    timestamp_clock=(c3_bis_timestamp_clock_t){0};
     configured_sdu=required;
     configured=true;
     return ESP_OK;
@@ -518,6 +538,10 @@ void c3_native_iso_relay_frame_bis(uint8_t bis,const c3_bis_receiver_frame_t *fr
     uint16_t sequence;if(!c3_bis_sdu_sequence_next(&second_sequence,frame->event_counter,&sequence))return;
     if(frame->valid)last_valid_us=esp_timer_get_time();
     if(!second_path)return;
-    const esp_ble_iso_recv_info_t info={.ts=0,.seq_num=sequence,.flags=frame->valid?BT_ISO_FLAGS_VALID:BT_ISO_FLAGS_LOST};
+    uint32_t timestamp=0;
+    bool timestamp_valid=frame_timestamp(frame,&timestamp);
+    const esp_ble_iso_recv_info_t info={.ts=timestamp,.seq_num=sequence,
+        .flags=(frame->valid?BT_ISO_FLAGS_VALID:BT_ISO_FLAGS_LOST) |
+               (timestamp_valid?ESP_BLE_ISO_FLAGS_TS:0u)};
     second_channel->ops->recv(second_channel,&info,frame->valid?frame->payload:NULL,frame->valid?frame->length:0u);
 }
