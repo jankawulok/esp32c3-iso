@@ -2,6 +2,7 @@
 #if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
 #include "native_bis_app.h"
 #include "esp_log.h"
+#include <inttypes.h>
 #ifndef C3_SAMPLE_BIS_INDEX
 #define C3_SAMPLE_BIS_INDEX 1
 #endif
@@ -26,6 +27,26 @@ static void receive(esp_ble_iso_chan_t *channel,const esp_ble_iso_recv_info_t *i
     if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_VALID && payload && length && length<=200u) ++app->valid;
     else if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==BT_ISO_FLAGS_LOST && !payload && !length) ++app->missing;
     else ++app->errors;
+    unsigned index=channel==&app->second_channel?1u:0u;
+    if (!(info->flags & ESP_BLE_ISO_FLAGS_TS)) {
+        ++app->timestamp[index].absent;
+        app->timestamp[index].active=false;
+        return;
+    }
+    if (app->timestamp[index].active) {
+        uint16_t steps=(uint16_t)(info->seq_num-app->timestamp[index].last_seq);
+        uint32_t elapsed=info->ts-app->timestamp[index].last_ts;
+        uint32_t expected=(uint32_t)steps*10000u;
+        uint32_t jitter=elapsed>expected?elapsed-expected:expected-elapsed;
+        if (jitter>app->timestamp[index].max_jitter_us) app->timestamp[index].max_jitter_us=jitter;
+        /* Advisory tolerance, not a Bluetooth compliance threshold. Anchors
+         * include receiver phase tracking. Never stop ownership on this check. */
+        if (!steps || steps>=0x8000u || jitter>250u) ++app->timestamp[index].cadence_bad;
+    }
+    app->timestamp[index].last_ts=info->ts;
+    app->timestamp[index].last_seq=info->seq_num;
+    app->timestamp[index].active=true;
+    ++app->timestamp[index].samples;
 }
 static void connected(esp_ble_iso_chan_t *channel)
 {
@@ -40,6 +61,7 @@ static void connected(esp_ble_iso_chan_t *channel)
     esp_err_t info_rc=esp_ble_iso_chan_get_info(channel,&info);
     if(info_rc!=ESP_OK || info.sync_receiver.bis_number!=(channel==&app->second_channel?2u:C3_CIS_RE_DUAL_BIS_BACKEND?1u:C3_SAMPLE_BIS_INDEX)) ++app->errors;
     ESP_LOGI(TAG,"Official channel info BIS=%u rc=%d",info_rc==ESP_OK?info.sync_receiver.bis_number:0u,info_rc);
+    app->timestamp[channel==&app->second_channel?1u:0u].active=false;
     ++app->connections;
 }
 static void disconnected(esp_ble_iso_chan_t *channel,uint8_t reason)
@@ -60,6 +82,11 @@ static void big_stopped(esp_ble_iso_big_t *big,uint8_t reason)
     if(!app) return;
     if(big!=app->big || !app->disconnections) ++app->errors;
     ESP_LOGI(TAG,"Application BIG stopped reason=%02x",reason);
+    for(unsigned i=0;i<(C3_CIS_RE_DUAL_BIS_BACKEND?2u:1u);i++)
+        ESP_LOGI(TAG,"ISO timestamp channel=%u samples=%" PRIu32 " absent=%" PRIu32
+            " cadence_bad=%" PRIu32 " max_jitter_us=%" PRIu32,
+            i+1u,app->timestamp[i].samples,app->timestamp[i].absent,
+            app->timestamp[i].cadence_bad,app->timestamp[i].max_jitter_us);
 }
 static esp_ble_iso_big_cb_t big_callbacks={.started=big_started,.stopped=big_stopped};
 esp_err_t native_bis_app_init(native_bis_app_t *application)
