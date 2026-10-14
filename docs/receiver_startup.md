@@ -44,7 +44,7 @@ For one BIS, take the next worker delivery and call `c3_native_receiver_encoded_
 
 For two BISes, `c3_native_receiver_encoded_pair` polls at most one due pair and dispatches both channels using the existing common-timing path. It returns borrowed views into the caller's pair storage for optional task-side decoding. The player keeps its four-pair service budget, one-channel decoder policy and existing buffering. Deadline/retransmission algorithms and radio windows are unchanged.
 
-Remaining extraction: a ready-made stream-run adapter to replace the application run/packet-sink assembly. Official `common_init` plus `big_sync` alone is not yet a complete receiver startup interface.
+The stream-run adapter below now provides the common run/packet-sink assembly. Official `common_init` plus `big_sync` alone still requires the backend owner and NimBLE startup integration.
 
 2026-10-14 follow-up: player target build passes without compiler warnings; sixteen host suites pass, including expanded pair-view and dual-profile rejection checks. No flashing or live run of this extraction. Callback scheduling, stack headroom and native error retirement remain hardware qualification tasks.
 
@@ -63,3 +63,15 @@ The owner must be zero initialized and called from a normal task while IDLE. Poi
 Fixed generic controlled-wait callback context: the service previously passed its owner-adapter pointer directly to the application wait callback. The adapter now forwards the original application context, matching prepare/run/complete and other hooks. The old player ignored the argument, hiding this bug; the regression test checks its exact non-null context during a controlled stop.
 
 2026-10-14 owner follow-up: warning-free player target build and eighteen host suites PASS, including the controlled-wait context regression. Native default startup/rearm/retirement/idle-wait are target-build checked only. No flashing or live lifecycle/stack qualification.
+
+## Stream-run adapter (2026-10-15)
+
+`c3_native_receiver_stream_run` combines acquisition/handoff, candidate/profile preparation, packet routing, encoded SDU delivery, source/control supervision and ordered radio/worker retirement. Call it from the native owner's `run` hook with fixed, zero-initialized `c3_native_receiver_stream_t` storage, the owner's discovery configuration and the official BIG pointer. It blocks for the session. See [the encoded-only example](../examples/iso_receiver/README.md) for a complete application.
+
+Single-channel delivery uses the existing fixed worker; two-channel delivery requires caller-owned `dual_storage`. The default delivery budget is one single SDU or four stereo pairs per drain. Optional `prepare_output`, `frames` and `finish_output` hooks keep codec/I2S policy outside the component. Frame views are borrowed only for the hook duration. Public ISO callbacks are already dispatched once; hooks must not dispatch them again. Packet/control/output hooks run in normal tasks and should remain bounded.
+
+The adapter monitors source silence, termination, CSSN/map faults and application stop. After confirmed radio retirement, it drains valid queued dual copies through their deadlines with a 100 ms bound; it does not generate an endless tail of future PLC frames. Output completion runs after clean radio/worker retirement. Final BIG detach remains the native owner's completion operation.
+
+One fixed active-stream pointer bridges the existing context-free final-consume hook. Failures retain it and the stream/storage receipts, preventing a new session from overwriting uncertain ownership. Do not clear or reuse failed state. Confirmed acquisition cancellation and fully clean completion release it. The adapter does not create tasks, initialize NimBLE, allocate packet storage or decode audio.
+
+The new example demonstrates official common initialization, BIG sync, data-path setup and encoded receive callbacks plus the component owner/stream extensions. It does not advertise or initiate ACL connections. General ACL/playback coexistence remains unsupported. Fresh defaults explicitly enable periodic sync/trace, DTM backing, cache-safe GPTimer controls, 1 kHz FreeRTOS ticks and ECO3 minimum silicon rather than depending on a previous local sdkconfig.

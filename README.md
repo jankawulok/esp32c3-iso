@@ -26,6 +26,12 @@ idf.py -C examples/bis_player -DIDF_TARGET=esp32c3 build
 idf.py -C examples/bis_player -p /dev/your-c3 flash monitor
 ```
 
+A smaller encoded-only application is available in [examples/iso_receiver](examples/iso_receiver/README.md). It uses official ISO receive callbacks and the component owner/stream adapter, with no LC3 or I2S dependency:
+
+```sh
+idf.py -C examples/iso_receiver -DIDF_TARGET=esp32c3 build
+```
+
 The audio example needs Espressif `esp_audio_codec` supplied separately; no vendor codec blobs are bundled. For encoded SDU delivery without LC3/I2S:
 
 ```sh

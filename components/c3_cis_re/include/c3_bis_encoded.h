@@ -33,3 +33,7 @@ bool c3_bis_encoded_pair_take(c3_bis_encoded_t *,uint64_t now_hus,c3_bis_dual_pa
  * borrowed view commits only for a forward delivery. No callback dispatch. */
 bool c3_bis_encoded_admit(c3_bis_encoded_t *,const c3_bis_sdu_delivery_t *,
     c3_bis_receiver_frame_t *,c3_bis_sequence_result_t *,uint16_t *missing);
+
+/* Task-owned dual queued valid-copy count; no future PLC-only intervals. Single
+ * worker pending/output is governed by its separate restart receipt. */
+unsigned c3_bis_encoded_dual_pending(const c3_bis_encoded_t *);

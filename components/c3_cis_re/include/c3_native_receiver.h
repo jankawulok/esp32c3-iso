@@ -80,3 +80,6 @@ esp_err_t c3_native_receiver_retire(bool radio_clean,uint8_t reason);
  * ESP_OK admits the pair; callbacks still depend on enabled receive paths. */
 esp_err_t c3_native_receiver_pair(const c3_bis_dual_pair_t *,const c3_bis_timing_t *,
     c3_bis_receiver_frame_t views[2]);
+
+/* Read-only normal-task ownership admission; no controller access. */
+bool c3_native_receiver_owned(void);

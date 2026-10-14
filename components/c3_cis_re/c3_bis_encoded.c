@@ -45,3 +45,12 @@ bool c3_bis_encoded_admit(c3_bis_encoded_t *s,const c3_bis_sdu_delivery_t *d,
     if(*result==C3_BIS_SEQUENCE_FORWARD)*out=frame;
     return true;
 }
+
+unsigned c3_bis_encoded_dual_pending(const c3_bis_encoded_t *s)
+{
+    if(!s || !s->ready || s->channels!=2u || !s->dual)return 0u;
+    unsigned count=0;
+    for(unsigned i=0;i<2u;i++)for(unsigned j=0;j<C3_BIS_SDU_SLOTS;j++)
+        count+=s->dual->queue[i].slots[j].valid;
+    return count;
+}

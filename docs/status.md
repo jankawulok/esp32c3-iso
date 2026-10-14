@@ -83,3 +83,13 @@ CONFIRMED: target build and eighteen host suites including a new encoded-service
 Normal player uses one fixed native-owner configuration. Component defaults now own native startup, discovery configuration, rearm, acquisition disable, clean native retirement and controlled idle waiting. Application retains official callback initialization, per-session playback/diagnostic reset, stream run, completion diagnostics and optional reason/path policy. Failed native receipts cannot be overridden by an application completion result. No new tasks, dynamic allocation or radio settings.
 
 Fixed a generic controlled-wait context bug: the wait hook now receives the application's original context rather than the owner adapter pointer. CONFIRMED: exact-context host regression and all eighteen suites pass; player builds without warnings. Native lifecycle defaults remain target-build checked only. No flash/live test. Next integration step: ready-made stream-run adapter, then qualify the accumulated timestamp/extraction changes on hardware when flashing is requested.
+
+## Reusable stream adapter, 2026-10-15
+
+Implemented a fixed-state stream-run adapter for acquisition/profile/router/encoded delivery and supervised radio/worker retirement. Added `examples/iso_receiver`, an encoded-only official ISO callback application without LC3/I2S/ADF dependencies. Optional task-side output/frame hooks preserve application playback policy. Dual tail draining is bounded and counts queued valid copies instead of generating future PLC indefinitely. Failure retains stream ownership/state.
+
+Fresh example builds exposed prerequisites absent from saved defaults and an archive-link dependency on the player's diagnostic hook calls. Defaults now explicitly enable periodic/DTM backing and cache-safe GPTimer controls; the enabled LLCP wrapper is explicitly retained by the linker. No controller ABI or RF programming changed.
+
+The existing player still uses its current run assembly; the new adapter is exercised by the encoded-only example before hardware migration. New lifecycle, callback cadence, static stack headroom, cancellation/error retirement and continuous reception need live qualification. No flashing performed.
+
+Validation: encoded-only and player target builds PASS without compiler warnings; eighteen host suites PASS. The new adapter is linked in the encoded-only executable. These checks establish packaging/build correctness, not live receiver reliability.

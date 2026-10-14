@@ -53,13 +53,16 @@ int main(void)
     assert(c3_bis_encoded_init(&state,1,2,100,&timing,8000,&dual,NULL,NULL));
     uint64_t anchor=C3_BIS_SDU_CLOCK_WRAP-10000;
     assert(c3_bis_encoded_offer(&state,2,65535,anchor,1000,2,payload,100)==C3_BIS_ENCODED_ACCEPTED);
+    assert(c3_bis_encoded_dual_pending(&state)==1u);
     assert(!c3_bis_encoded_pair_take(&state,5999,&pair));
     assert(c3_bis_encoded_pair_take(&state,6000,&pair));
     assert(!pair.channel[0].valid && pair.channel[1].valid && dual.recovered[1]==1);
+    assert(c3_bis_encoded_dual_pending(&state)==0u);
     assert(c3_bis_encoded_offer(&state,1,0,10000,11000,1,payload,100)==C3_BIS_ENCODED_ACCEPTED);
     assert(c3_bis_encoded_offer(&state,1,0,10000,12000,2,payload,100)==C3_BIS_ENCODED_DUPLICATE);
     assert(c3_bis_encoded_pair_take(&state,26000,&pair));
     assert(pair.channel[0].counter==0 && pair.channel[0].valid && !pair.channel[1].valid);
+    assert(c3_bis_encoded_dual_pending(&state)==0u);
     assert(!c3_bis_encoded_admit(&state,&delivery,&view,&result,&missing));
     return 0;
 }

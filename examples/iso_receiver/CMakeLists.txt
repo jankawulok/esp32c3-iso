@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+set(C3_CIS_RE_NATIVE_PAYLOAD_ONLY ON CACHE BOOL "Encoded SDUs; no codec")
+include(${CMAKE_CURRENT_LIST_DIR}/../../components/c3_cis_re/cmake/receiver_defaults.cmake)
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components/c3_cis_re")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+idf_build_set_property(C3_CIS_RE_PAYLOAD_ONLY_BUILD ON)
+project(c3_iso_receiver)

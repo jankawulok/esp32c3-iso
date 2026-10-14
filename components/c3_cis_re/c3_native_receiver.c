@@ -395,3 +395,5 @@ esp_err_t c3_native_receiver_encoded_pair(c3_bis_encoded_t *s,uint64_t now,
     *available=c3_bis_encoded_pair_take(s,now,pair);
     return *available?c3_native_receiver_pair(pair,&s->timing,views):ESP_OK;
 }
+
+bool c3_native_receiver_owned(void){return session_owner();}
