@@ -42,3 +42,14 @@ SDUs admitted while the output path is disabled; callback counts do not. They
 are SDU observations, not counts of RF packets or CRC failures. The first lost
 SDUs before connection establishment are not included. Queries do not allocate
 or read controller state; errors leave the output unchanged.
+
+
+### Official BAP broadcast sink
+
+Public ISO compatibility alone is not sufficient to run the SDK's BAP sink
+unchanged. The inspected audio archive calls internal `bt_iso_*` entry points and
+uses stock PA objects/listeners; its H4 build also has a demonstrated float-ABI
+mismatch with the C3 build. See the [BAP integration audit](reverse_engineering/bap_sink_integration.md)
+for the call chain, source/archive evidence, mask/task/lifetime/data-path gaps,
+and proposed implementation order. This is a host integration issue, not new
+evidence against C3 BIS radio feasibility. No BAP adapter is implemented yet.

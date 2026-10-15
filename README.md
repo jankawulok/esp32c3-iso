@@ -44,7 +44,7 @@ These functions return explicit unsupported errors for otherwise accepted argume
 | Broadcast creation | `esp_ble_iso_big_create` |
 | ISO transmission | `esp_ble_iso_chan_send`, `esp_ble_iso_chan_send_ts`, `esp_ble_iso_chan_get_tx_sync` |
 
-Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header.
+Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header. Reusing the official BAP sink also requires host-layer integration beyond these public functions; see the [BAP integration audit](docs/reverse_engineering/bap_sink_integration.md).
 
 ### Optional component diagnostics
 

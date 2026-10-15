@@ -192,3 +192,20 @@ This supersedes earlier build-only status for the adapter's bounded playback pat
 it does not qualify long-run playback, timestamp accuracy or final-stream cleanup.
 The encoded-only statistics example was not flashed. Default source option remains
 OFF; local player build cache is ON to match the installed test image.
+
+
+## Stock BAP sink integration audit, 2026-10-15
+
+Read-only trace completed against the pinned SDK and H4 audio archive. CONFIRMED:
+BAP calls internal bt_iso_* functions directly and expects stock PA object/listener
+state, so our public header coverage is insufficient for unchanged BAP reuse.
+Also CONFIRMED: H4 audio objects use single-float ABI versus C3 soft-float; a
+relocatable link probe fails explicitly on that mismatch. This is a packaging/host
+integration blocker, not proof of a C3 radio limitation. No ABI flags patched.
+
+Documented exact call relocations and integration gaps (task ownership, intentional
+PA teardown, codec path requests, BIS mask conventions, termination and resources),
+plus implementation order. Added a read-only archive inventory tool. No BAP bridge
+or new RF functionality implemented; installed player remains unchanged. Next:
+recover BAP PA/data-path callbacks and select a compatible source-port or qualified
+archive-adaptation route. Details in reverse_engineering/bap_sink_integration.md.

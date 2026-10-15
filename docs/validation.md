@@ -121,3 +121,17 @@ steady-state playback artifacts: one PCM drop occurred during the capture.
 Logger minimum observed free stack572bytes. No source interruption or final
 active-stream retirement test was performed. Timestamp accuracy, long-run behavior
 and tighter reservations remain unqualified. Raw captures stay outside Git.
+
+
+## BAP compatibility boundary audit, 2026-10-15
+
+SDK source and H4 archive inspected read-only with ar/nm/objdump/readelf.
+`audit_bap_boundary.py` reproduces extraction/attributes/call-relocation inventory
+for sink, ISO and stream objects using temporary files; generated evidence stays
+outside Git. SDK and archive hashes are recorded in the integration audit.
+Confirmed receiver dependencies: internal BIG register/sync/terminate and path
+setup/remove, rather than the corresponding public esp_ble_iso_* symbols.
+A relocatable link probe combining the actual C3 main object and H4 BAP sink object
+failed as expected: single-float versus soft-float ABI. No device code executed,
+no crashes/asserts, no firmware edits/build/flash. This does not qualify a shim,
+prove full call-graph reachability or establish hardware incompatibility.
