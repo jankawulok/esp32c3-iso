@@ -10,7 +10,45 @@ Experimental ESP-IDF component providing a restricted implementation of the offi
 - Up to 200-byte selected SDUs, subject to airtime and spacing admission.
 - Official ISO types, channel callbacks and BIG reception entry points. Unsupported operations return explicit errors.
 
-Simultaneous two-BIS reception is diagnostic, not the public two-channel API. CIS and broadcast transmission are not implemented. Accurate ISO timestamps and simultaneous ACL control during playback remain unfinished. See [API and integration](docs/integration.md) and [status](docs/status.md).
+Experimental simultaneous BIS1/BIS2 reception supports two public ISO channels and matching FL/FR 48 kHz, 100-byte-per-BIS stereo in the admitted dual profile. Three-copy recovery and public two-channel delivery passed a bounded live test; broader interoperability and long-run stability remain unqualified. ISO receive timestamps are implemented, but their live accuracy still needs qualification. CIS, broadcast transmission and simultaneous ACL control during playback remain unfinished. See [API and integration](docs/integration.md) and [status](docs/status.md).
+
+## Official ISO header coverage
+
+As of 2026-10-15, **8 of 21 functions are functional (~38%)** within the admitted receiver subset. All 21 symbols from the pinned ESP-IDF `esp_ble_iso_common_api.h` are defined. This percentage counts functions; it does not measure receiver completeness, Bluetooth qualification or interoperability.
+
+### Functional receiver subset
+
+| Official function | Supported scope |
+| --- | --- |
+| `esp_ble_iso_common_init` | Component receiver initialization |
+| `esp_ble_iso_data_parse` | ISO LTV data parsing |
+| `esp_ble_iso_big_register_cb` | BIG lifecycle callback registration |
+| `esp_ble_iso_big_sync` | One selected BIS or the admitted experimental BIS1/BIS2 pair |
+| `esp_ble_iso_big_terminate` | Receiver termination with deferred completion after cleanup |
+| `esp_ble_iso_chan_get_info` | Admitted receive-channel information |
+| `esp_ble_iso_setup_data_path` | Receive output path: HCI, transparent coding |
+| `esp_ble_iso_remove_data_path` | Receive output-path removal |
+
+Receive callbacks provide payloads, valid/lost status, sequence numbers and ISO timestamps. Timestamp accuracy inherits the estimated radio anchor and remains subject to hardware qualification. Reception currently admits unencrypted, unframed 2M/10 ms broadcasts with BN=1, PTO=0 and NSE=IRC=3; the functions do not imply support for arbitrary ISO configurations.
+
+### Defined but unsupported
+
+These functions return explicit unsupported errors for otherwise accepted arguments; invalid arguments may return argument errors. Link compatibility does not imply feature support.
+
+| Feature | Official functions |
+| --- | --- |
+| CIS server | `esp_ble_iso_server_register`, `esp_ble_iso_server_unregister` |
+| CIG management | `esp_ble_iso_cig_create`, `esp_ble_iso_cig_reconfigure`, `esp_ble_iso_cig_terminate` |
+| CIS channel lifecycle | `esp_ble_iso_chan_connect`, `esp_ble_iso_chan_disconnect` |
+| Broadcast transmitter advertising | `esp_ble_iso_big_ext_adv_add`, `esp_ble_iso_big_ext_adv_delete` |
+| Broadcast creation | `esp_ble_iso_big_create` |
+| ISO transmission | `esp_ble_iso_chan_send`, `esp_ble_iso_chan_send_ts`, `esp_ble_iso_chan_get_tx_sync` |
+
+Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header.
+
+### Optional component diagnostics
+
+`c3_native_receiver_get_rx_stats` is a component extension, not an official Espressif function, and does not increase the 8/21 coverage. It exposes independent per-channel valid/lost SDUs, later-copy recovery, duplicate/stale sequence rejection, callback counts/bytes and latest delivered ISO metadata. Query it from the receiver owner task after configuration and before detach; publish a fixed snapshot for logging elsewhere. Counters reset on successful attachment. See [integration](docs/integration.md#optional-receive-statistics) for counting semantics and restrictions.
 
 ## Requirements
 
