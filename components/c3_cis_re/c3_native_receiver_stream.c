@@ -36,6 +36,9 @@ static void packet(const uint8_t *payload,unsigned bytes,uint32_t event,
     rc=c3_native_receiver_encoded_offer(&s->encoded,counter,(uint64_t)anchor_coarse*625u+anchor_fine,
         (uint64_t)c*625u+f,payload,(uint16_t)bytes,&offered);
     if(rc!=ESP_OK){fail(s,rc);return;}
+    /* Invalid encoded metadata is not source activity. Valid duplicates/late
+     * copies and local backpressure still prove that the source is present. */
+    if(offered==C3_BIS_ENCODED_REJECTED){++s->rejected_packets;return;}
     ++s->audio_packets;s->last_audio_us=esp_timer_get_time();
 }
 static void consume(void *context)

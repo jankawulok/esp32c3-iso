@@ -127,3 +127,11 @@ CONFIRMED in the host model: production native-owner admission/lifecycle code pa
 Initialization ordering is covered: application callbacks may populate initially empty ISO init information before discovery; preflight must not assume initialize has already run. The stream shape validator is now in a small standalone component source and is exercised directly by the owner test. UNKNOWN: real RTOS interleaving, controller/advertising completion, RF, stack and playback equivalence. No flashing performed.
 
 Target builds for encoded receiver and original player PASS without compiler warnings after extracting the production shape validator. Compile manifests confirm the validator is linked and host-only RTOS headers are absent. No new native-owner defect reproduced; no RF behavior changed or tested.
+
+## Stream adapter failure validation and source liveness, 2026-10-15
+
+CONFIRMED (host regression): encoded-queue REJECTED results previously incremented `audio_packets` and refreshed `last_audio_us` despite failing encoded admission. An out-of-clock-range anchor reproduced the erroneous source-liveness update. The adapter now increments rejected records and excludes them from source liveness, allowing the existing silence policy to expire. Valid duplicates/late copies and local backpressure still count as source activity. No radio programming or delivery-delay change.
+
+New twentieth host suite executes production stream/config, encoded queue/sequence/view and stop-policy code with mocked native/worker/radio boundaries. Twenty-five isolated scenarios cover clean reuse, bounded delivery, duplicate suppression, dual tail draining, frozen-clock timeout, cancellation, retained failure, each startup/run/output error and rejected-versus-backpressure liveness. Total host suites20 pass. This establishes task-side model behavior, not actual RF, callback cadence, controller retirement or playback equivalence. No flashing performed.
+
+Speaker advertising remains the test name `C3-CIS-baseline` and test GATT service. Current BIS radio ownership suspends stock advertising/ACL; adapter-path resumption follows successful native completion. Phone-assisted source selection needs future BASS/control-plane work and qualified control ACL coexistence. No BLE Audio speaker advertising or BASS capability is claimed by this change.
