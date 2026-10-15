@@ -55,3 +55,26 @@ controller ownership, concurrency or paired-channel scheduling.
 
 Target builds PASS: single encoded receiver, dual encoded receiver and original
 player (adapterOFF retained). No flashing performed.
+
+## Paired public ISO relay, 2026-10-15
+
+Twenty-two host suites PASS. Added a dual-channel test compiling the actual ISO
+relay, public request validator and BIG callback registry against pinned SDK
+headers. Its dual-backend option is explicitly enabled for this host case,
+independently of the configured player's option. No firmware options are changed.
+
+The test submits a two-channel request via `esp_ble_iso_big_sync`, establishes
+connection on the first valid BIS2 frame, and checks both channel callbacks
+precede BIG-start notification and receive delivery. Per-channel information
+reports the correct BIS identity. Both channels share timestamps across controller
+wrap and maintain independent sequence/rejection/recovery counters. A missing
+BIS1 SDU does not affect valid BIS2 delivery. Removing either output path leaves
+the other channel delivering; reinstalling resumes without resetting sequence
+or clock state. BIG termination requests stop but emits no premature completion;
+backend disconnect notification completes both channels then BIG exactly once.
+Statistics remain readable in disconnect callbacks and become unavailable after
+detach; frames after disconnect emit no callbacks.
+
+These are deterministic task-side checks with simulated RTOS/time services, not
+RF, baseband, scheduler or concurrency qualification. No production code changed;
+no firmware rebuild or flashing was needed for this test/documentation change.

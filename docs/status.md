@@ -153,3 +153,14 @@ reset/detach lifetime. Single/dual encoded examples and the original player buil
 No flashing or new RF/RTOS concurrency qualification. Next: exercise these relay
 observations with paired public channels and qualify the extracted startup path
 on hardware when flashing resumes. Advertising/BASS remains above ISO.
+
+## Paired ISO relay regression checks, 2026-10-15
+
+CONFIRMED: twenty-two host suites pass. The new real-relay two-BIS suite covers
+official BIG sync, BIS identity, callback order, equal stereo timestamps across
+controller wrap, independent sequence/recovery counters, each output path's
+removal/reinstallation, and deferred exactly-once termination notifications.
+No production behavior, official API coverage or firmware configuration changed.
+No flashing; RF timing, extracted startup and long-run stability still need
+hardware qualification. Next hardware experiment remains minimal encoded receiver
+startup/sync/delivery/termination/restart, followed by paired-channel comparison.
