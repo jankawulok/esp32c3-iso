@@ -180,3 +180,15 @@ CONFIRMED: all 22 host suites plus coverage checks pass; single/dual encoded
 firmware builds pass without warnings. No flash. UNKNOWN: live logging/stack
 impact of the updated example. Next hardware test remains startup through clean
 termination/restart of the reusable encoded receiver, then paired-channel checks.
+
+## Reusable player path flashed, 2026-10-15
+
+The installed image is now source7e4bc52 player with the opt-in component stream
+adapter enabled, dual-BIS recovery and the existing9ms reservation. A30-second
+boot capture showed initial timeout/clean retry, successful two-channel connection
+and stereo decoding. Final valid2596/2597, lost5/4, recovered13/50; decode errors0,
+SDU ring drops0, PCM drops1, I2S underruns1. No observed assert/reset. Serial closed.
+This supersedes earlier build-only status for the adapter's bounded playback path;
+it does not qualify long-run playback, timestamp accuracy or final-stream cleanup.
+The encoded-only statistics example was not flashed. Default source option remains
+OFF; local player build cache is ON to match the installed test image.

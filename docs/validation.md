@@ -98,3 +98,26 @@ the owner poll and disconnect callback into a static one-item overwrite queue;
 the logger peeks copied records, with no owner-only query from another task.
 Per-SDU duplicated application counters were removed. No flashing or live stack,
 logging-load, scheduling or RF qualification performed.
+
+## Reusable player startup live check, 2026-10-15
+
+Flashed player source7e4bc52 with `C3_SAMPLE_STREAM_ADAPTER=ON` to the C3 revision0.4
+on USB JTAG/serial. Controller51d9dfd; runtime identifies IDFv6.1-dirty (local SDK).
+Retained dual-BIS recovery,9ms reservation,12dB amplifier gain/unity PCM,
+one-frame prebuffer and two5ms DMA buffers. App SHA256:
+`41a9bf13da2152268bae18530c36e59284f77fc8ed36e579571f70cc96d3b56c`.
+Esptool verified flash hashes. Initial capture with console control lines inactive
+was empty; a normal reset with console DTR asserted yielded a30-second capture.
+Serial closed afterward; the adapterON player remains installed/running.
+
+CONFIRMED in this bounded run: initial acquisition timed out (BIG stopped08),
+returned a clean stream receipt and automatically reacquired the source. Both
+public channel data paths and BIS identity queries succeeded; BIG started and
+48kHz stereo decoding progressed. At29.6s: valid2596/2597, lost5/4 (unchanged
+from the first successful-stream progress), recovered13/50, decode_errors0.
+SDU input/output drops0; PCM drops1 and underruns1 at final progress. No observed
+assert/panic/watchdog/reset after startup. These counters do not establish zero
+steady-state playback artifacts: one PCM drop occurred during the capture.
+Logger minimum observed free stack572bytes. No source interruption or final
+active-stream retirement test was performed. Timestamp accuracy, long-run behavior
+and tighter reservations remain unqualified. Raw captures stay outside Git.
