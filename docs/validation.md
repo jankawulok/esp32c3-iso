@@ -78,3 +78,23 @@ detach; frames after disconnect emit no callbacks.
 These are deterministic task-side checks with simulated RTOS/time services, not
 RF, baseband, scheduler or concurrency qualification. No production code changed;
 no firmware rebuild or flashing was needed for this test/documentation change.
+
+
+## Coverage guard and encoded example statistics, 2026-10-15
+
+The host gate now includes a source-level official API check: all 21 pinned
+functions have exactly one component definition, declaration tokens match the
+saved reviewed baseline, functional/unsupported classification matches source
+placement, and README names/counts match. Six checker tests cover clean/whitespace
+input, missing/duplicate definitions, SDK additions/removals/signature changes,
+stale documentation/classification and nested callback parameters/comments.
+These checks do not validate public type layouts, preprocessor branches, semantic
+implementation coverage or binary ABI compatibility.
+
+CONFIRMED: six checker tests, the real-tree coverage check (8/21 functional) and
+all 22 receiver host suites PASS. Single/dual encoded example builds PASS without
+compiler warnings. The encoded example now snapshots component statistics from
+the owner poll and disconnect callback into a static one-item overwrite queue;
+the logger peeks copied records, with no owner-only query from another task.
+Per-SDU duplicated application counters were removed. No flashing or live stack,
+logging-load, scheduling or RF qualification performed.

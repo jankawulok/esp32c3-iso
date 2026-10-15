@@ -1,6 +1,7 @@
 #include "esp_ble_iso_common_api.h"
 #include "c3_native_receiver_owner.h"
 #include "c3_native_receiver_stream.h"
+#include "c3_native_receiver_stats.h"
 #include "c3_bis_owner_task.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -11,16 +12,35 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_timer.h"
 #include <stdatomic.h>
 #include <inttypes.h>
 static c3_bis_acquisition_t acquisition;
 static c3_native_receiver_owner_t owner;
 static c3_native_receiver_stream_t stream;
 static esp_ble_iso_big_t *big;
-static atomic_uint valid[C3_ISO_RECEIVER_CHANNELS],lost[C3_ISO_RECEIVER_CHANNELS];
-static atomic_uint bytes[C3_ISO_RECEIVER_CHANNELS],last_ts[C3_ISO_RECEIVER_CHANNELS],last_sequence[C3_ISO_RECEIVER_CHANNELS];
-static atomic_uint last_stage;
 static esp_ble_iso_chan_t channels[C3_ISO_RECEIVER_CHANNELS];
+/* Owner publishes one fixed snapshot; logger never queries owner-only stats.
+ * Overwrite coalesces diagnostics without blocking the receive task. */
+typedef struct {
+    c3_native_receiver_rx_stats_t bis[C3_ISO_RECEIVER_CHANNELS];
+    bool available[C3_ISO_RECEIVER_CHANNELS];
+    uint32_t session;
+} receiver_snapshot_t;
+static StaticQueue_t stats_queue_control;
+static uint8_t stats_queue_storage[sizeof(receiver_snapshot_t)];
+static QueueHandle_t stats_queue;
+static uint32_t session_id;
+static int64_t next_snapshot_us;
+static void publish_stats(void)
+{
+    receiver_snapshot_t snapshot={.session=session_id};
+    for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++)
+        snapshot.available[i]=c3_native_receiver_get_rx_stats(&channels[i],&snapshot.bis[i])==ESP_OK;
+    (void)xQueueOverwrite(stats_queue,&snapshot);
+}
+static atomic_uint last_stage;
 #if C3_ISO_RECEIVER_CHANNELS == 2
 static c3_bis_dual_t dual_storage;
 #endif
@@ -28,16 +48,9 @@ static atomic_int path_status,terminal_rc,api_error;
 static void receive(esp_ble_iso_chan_t *channel,const esp_ble_iso_recv_info_t *info,
     const uint8_t *payload,uint16_t length)
 {
-    unsigned index;
-    for(index=0;index<C3_ISO_RECEIVER_CHANNELS;index++)if(channel==&channels[index])break;
-    if(index==C3_ISO_RECEIVER_CHANNELS)return;
-    /* Callback is bounded; production consumers copy into their fixed queue. */
-    if(!info)return;
-    if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==ESP_BLE_ISO_FLAGS_VALID && payload && length) {
-        atomic_fetch_add(&valid[index],1u);atomic_fetch_add(&bytes[index],length);
-    } else if((info->flags & ~ESP_BLE_ISO_FLAGS_TS)==ESP_BLE_ISO_FLAGS_LOST)atomic_fetch_add(&lost[index],1u);
-    if(info->flags & ESP_BLE_ISO_FLAGS_TS)atomic_store(&last_ts[index],info->ts);
-    atomic_store(&last_sequence[index],info->seq_num);
+    /* Payload is borrowed for this callback only. A consumer can copy it into
+     * fixed storage here. Component statistics already count this delivery. */
+    (void)channel;(void)info;(void)payload;(void)length;
 }
 static void connected(esp_ble_iso_chan_t *channel)
 {
@@ -48,7 +61,7 @@ static void connected(esp_ble_iso_chan_t *channel)
     if(rc!=ESP_OK){atomic_store(&api_error,rc);(void)c3_bis_receiver_request_retire();}
 }
 static void disconnected(esp_ble_iso_chan_t *channel,uint8_t reason)
-{ (void)channel;(void)reason; }
+{ (void)channel;(void)reason;publish_stats(); }
 static esp_ble_iso_chan_io_qos_t rx={.sdu=200,.phy=ESP_BLE_ISO_PHY_2M};
 static esp_ble_iso_chan_qos_t qos={.rx=&rx,.num_subevents=3};
 static esp_ble_iso_chan_ops_t ops={.recv=receive,.connected=connected,.disconnected=disconnected};
@@ -69,11 +82,10 @@ static bool initialize(void *context)
 { (void)context;return esp_ble_iso_common_init(&init_info)==ESP_OK; }
 static bool prepare(uint32_t session,void *context)
 {
-    (void)session;(void)context;big=NULL;
-    for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++) {
-        atomic_store(&valid[i],0);atomic_store(&lost[i],0);atomic_store(&bytes[i],0);
-        atomic_store(&last_ts[i],0);atomic_store(&last_sequence[i],0);
-    }
+    (void)context;big=NULL;session_id=session;next_snapshot_us=0;
+    /* Publish an unavailable marker until this session configures its channels. */
+    receiver_snapshot_t snapshot={.session=session_id};
+    (void)xQueueOverwrite(stats_queue,&snapshot);
     atomic_store(&path_status,ESP_OK);atomic_store(&api_error,ESP_OK);
     return true;
 }
@@ -92,6 +104,14 @@ static bool complete(uint32_t session,bool clean,void *context)
 }
 static esp_err_t path_result(void *context)
 { (void)context;return atomic_load(&api_error)!=ESP_OK?atomic_load(&api_error):atomic_load(&path_status); }
+static void poll_stats(void *context)
+{
+    (void)context;
+    int64_t now=esp_timer_get_time();
+    if(now<next_snapshot_us)return;
+    next_snapshot_us=now+2000000;
+    publish_stats();
+}
 static bool entry(void *context)
 {
     (void)context;
@@ -100,7 +120,7 @@ static bool entry(void *context)
             .duplicates=true,.host_wait_ms=3000},
         .recover_lost_sync=true,.mode=C3_BIS_OWNER_CONTROLLED,
         .initialize=initialize,.prepare=prepare,.complete=complete,.acl_idle=acl_idle,
-        .stream=&stream,.stream_config={.big=&big,.lead_hus=40000,.drain_period_ms=1,
+        .stream=&stream,.stream_config={.big=&big,.lead_hus=40000,.drain_period_ms=1,.poll=poll_stats,
 #if C3_ISO_RECEIVER_CHANNELS == 2
             .dual_storage=&dual_storage,
 #endif
@@ -122,10 +142,22 @@ static void logger(void *context)
     for(;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         c3_bis_receiver_status_t status;c3_bis_receiver_get_status(&status);
+        receiver_snapshot_t snapshot;
+        if(xQueuePeek(stats_queue,&snapshot,0)!=pdTRUE)continue;
         for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++) {
-            ESP_LOGI("iso_receiver","BIS=%u valid=%u lost=%u bytes=%u last_seq=%u ts=%" PRIu32 " state=%u last_end_stage=%u rc=%d api=%d",
-                i+1u,atomic_load(&valid[i]),atomic_load(&lost[i]),atomic_load(&bytes[i]),atomic_load(&last_sequence[i]),
-                atomic_load(&last_ts[i]),(unsigned)status.state,atomic_load(&last_stage),atomic_load(&terminal_rc),atomic_load(&api_error));
+            if(!snapshot.available[i]) {
+                ESP_LOGI("iso_receiver","session=%" PRIu32 " BIS=%u stats_available=0 state=%u rc=%d api=%d",
+                    snapshot.session,i+1u,(unsigned)status.state,atomic_load(&terminal_rc),atomic_load(&api_error));
+                continue;
+            }
+            const c3_native_receiver_rx_stats_t *s=&snapshot.bis[i];
+            ESP_LOGI("iso_receiver","session=%" PRIu32 " BIS=%u valid=%" PRIu32 " lost=%" PRIu32
+                " recovered=%" PRIu32 " seq_rejected=%" PRIu32 " callbacks=%" PRIu32 " bytes=%" PRIu32
+                " last_seq=%u ts=%" PRIu32 " ts_valid=%u state=%u last_end_stage=%u rc=%d api=%d",
+                snapshot.session,i+1u,s->valid_sdus,s->lost_sdus,s->recovered_sdus,s->sequence_rejections,
+                s->callback_sdus,s->callback_bytes,(unsigned)s->last_info.seq_num,s->last_info.ts,
+                (unsigned)(s->have_info && (s->last_info.flags & ESP_BLE_ISO_FLAGS_TS)),
+                (unsigned)status.state,atomic_load(&last_stage),atomic_load(&terminal_rc),atomic_load(&api_error));
         }
     }
 }
@@ -136,6 +168,8 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_erase());rc=nvs_flash_init();
     }
     ESP_ERROR_CHECK(rc);
+    stats_queue=xQueueCreateStatic(1,sizeof(receiver_snapshot_t),stats_queue_storage,&stats_queue_control);
+    if(!stats_queue)return;
     if(!c3_bis_acquisition_init(&acquisition) || !c3_bis_receiver_select_first())return;
     for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++)channels[i]=(esp_ble_iso_chan_t){.qos=&qos,.ops=&ops};
     ESP_ERROR_CHECK(nimble_port_init());

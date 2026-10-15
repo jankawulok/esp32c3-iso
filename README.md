@@ -92,6 +92,14 @@ After configuring/building the example:
 python tools/check_receiver_host.py
 ```
 
+The host gate first checks official API coverage and runs the checker's positive/negative tests. Run the coverage check independently without a configured firmware build:
+
+```sh
+python tools/check_iso_api.py --idf "$IDF_PATH"
+```
+
+It compares the SDK declarations with `tools/iso_api_coverage.json`, requires exactly one component definition per function, checks supported/unsupported source classification and README coverage. SDK additions/removals/declaration changes fail until reviewed; update the manifest deliberately after reviewing compatibility. This source check does not prove implementation semantics, type/layout compatibility or interoperability; firmware builds and behavior tests remain required.
+
 These host tests cover task-side parsing/state/queue behavior, not radio timing. [Reverse-engineering notes](docs/reverse_engineering/) retain ABI and controller evidence. Historical notes may refer to the original investigation tree; captures and blobs are deliberately excluded.
 
 No logs, captures, firmware binaries, build products or credentials belong in this repository. See [provenance](NOTICE.md).

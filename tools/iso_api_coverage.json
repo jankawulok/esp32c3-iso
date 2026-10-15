@@ -1,0 +1,86 @@
+{
+  "esp_ble_iso_big_create": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_big_create ( uint8_t adv_handle , esp_ble_iso_big_create_param_t * param , esp_ble_iso_big_t * * out_big )"
+  },
+  "esp_ble_iso_big_ext_adv_add": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_big_ext_adv_add ( esp_ble_iso_ext_adv_info_t * info )"
+  },
+  "esp_ble_iso_big_ext_adv_delete": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_big_ext_adv_delete ( esp_ble_iso_ext_adv_info_t * info )"
+  },
+  "esp_ble_iso_big_register_cb": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_big_register_cb ( esp_ble_iso_big_cb_t * cb )"
+  },
+  "esp_ble_iso_big_sync": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_big_sync ( uint16_t sync_handle , esp_ble_iso_big_sync_param_t * param , esp_ble_iso_big_t * * out_big )"
+  },
+  "esp_ble_iso_big_terminate": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_big_terminate ( esp_ble_iso_big_t * big )"
+  },
+  "esp_ble_iso_chan_connect": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_chan_connect ( esp_ble_iso_connect_param_t * param , uint16_t conn_handle , size_t count )"
+  },
+  "esp_ble_iso_chan_disconnect": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_chan_disconnect ( esp_ble_iso_chan_t * chan )"
+  },
+  "esp_ble_iso_chan_get_info": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_chan_get_info ( esp_ble_iso_chan_t * chan , esp_ble_iso_info_t * info )"
+  },
+  "esp_ble_iso_chan_get_tx_sync": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_chan_get_tx_sync ( esp_ble_iso_chan_t * chan , esp_ble_iso_tx_info_t * info )"
+  },
+  "esp_ble_iso_chan_send": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_chan_send ( esp_ble_iso_chan_t * chan , const uint8_t * sdu , uint16_t sdu_len , uint16_t seq_num )"
+  },
+  "esp_ble_iso_chan_send_ts": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_chan_send_ts ( esp_ble_iso_chan_t * chan , const uint8_t * sdu , uint16_t sdu_len , uint16_t seq_num , uint32_t ts )"
+  },
+  "esp_ble_iso_cig_create": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_cig_create ( esp_ble_iso_cig_param_t * param , esp_ble_iso_cig_t * * out_cig )"
+  },
+  "esp_ble_iso_cig_reconfigure": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_cig_reconfigure ( esp_ble_iso_cig_t * cig , esp_ble_iso_cig_param_t * param )"
+  },
+  "esp_ble_iso_cig_terminate": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_cig_terminate ( esp_ble_iso_cig_t * cig )"
+  },
+  "esp_ble_iso_common_init": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_common_init ( esp_ble_iso_init_info_t * info )"
+  },
+  "esp_ble_iso_data_parse": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_data_parse ( const uint8_t ltv [ ] , size_t size , bool ( * func ) ( uint8_t type , const uint8_t * data , uint8_t data_len , void * user_data ) , void * user_data )"
+  },
+  "esp_ble_iso_remove_data_path": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_remove_data_path ( const esp_ble_iso_chan_t * chan , uint8_t dir )"
+  },
+  "esp_ble_iso_server_register": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_server_register ( esp_ble_iso_server_t * server )"
+  },
+  "esp_ble_iso_server_unregister": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ble_iso_server_unregister ( esp_ble_iso_server_t * server )"
+  },
+  "esp_ble_iso_setup_data_path": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ble_iso_setup_data_path ( const esp_ble_iso_chan_t * chan , uint8_t dir , const esp_ble_iso_chan_path_t * path )"
+  }
+}

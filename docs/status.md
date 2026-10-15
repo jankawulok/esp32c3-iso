@@ -164,3 +164,19 @@ No production behavior, official API coverage or firmware configuration changed.
 No flashing; RF timing, extracted startup and long-run stability still need
 hardware qualification. Next hardware experiment remains minimal encoded receiver
 startup/sync/delivery/termination/restart, followed by paired-channel comparison.
+
+
+## Coverage automation and example diagnostics, 2026-10-15
+
+Added an automated pinned-header/definition/README coverage guard with six
+positive/negative tests. Official API coverage remains 8/21 functional; the
+remaining 13 functions retain explicit unsupported behavior. The encoded receiver
+example now uses owner-published component-statistics snapshots instead of
+maintaining duplicate counters in its receive callback. A static overwrite queue
+keeps formatting/logging on the normal logger task; snapshots include session,
+valid/lost/recovered SDUs, rejected sequences, callbacks/bytes and ISO metadata.
+
+CONFIRMED: all 22 host suites plus coverage checks pass; single/dual encoded
+firmware builds pass without warnings. No flash. UNKNOWN: live logging/stack
+impact of the updated example. Next hardware test remains startup through clean
+termination/restart of the reusable encoded receiver, then paired-channel checks.
