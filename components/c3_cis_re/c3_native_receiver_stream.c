@@ -82,11 +82,6 @@ static bool stop(void *context)
 }
 static esp_err_t retained(c3_native_receiver_stream_t *s,esp_err_t rc)
 { if(s->error==ESP_OK)s->error=rc;return s->error; }
-bool c3_native_receiver_stream_config_valid(const c3_native_stream_config_t *c)
-{
-    return c && c->discovery && c->big && c->drain_period_ms &&
-        c->delivery_budget<=8u && c->selection_timeout_ms<=10000u && c->lead_hus<=1000000u;
-}
 esp_err_t c3_native_receiver_stream_run(c3_native_receiver_stream_t *s,const c3_native_stream_config_t *c)
 {
     if(!s || !c3_native_receiver_stream_config_valid(c))return ESP_ERR_INVALID_ARG;

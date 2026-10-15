@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Build/run task-side receiver checks using actual IDF public headers.
-No controller or radio behavior is tested. Requires a configured playback build.
+No controller or radio behavior is tested. Requires a configured native playback build
+with sdkconfig.h and compile_commands.json for the actual ISO header contract.
 """
 import argparse
+import json
+import shlex
 import os
 from pathlib import Path
 import subprocess
@@ -29,6 +32,9 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "native_owner": ["tests/test_native_owner.c", "c3_native_receiver_owner.c",
+        "c3_native_receiver_stream_config.c", "c3_bis_receiver_owner.c", "c3_bis_receiver_service.c",
+        "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_bis_sequence.c", "c3_broadcast_select.c"],
     "encoded": ["tests/test_bis_encoded.c", "c3_bis_encoded.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c",
         "c3_bis_sdu_view.c", "c3_bis_sequence.c", "c3_bis_timing.c"],
     "packet_router": ["tests/test_bis_packet_router.c", "c3_bis_packet_router.c", "c3_big_control.c",
@@ -56,11 +62,38 @@ cases = {
     "receiver_dispatch": ["tests/test_bis_receiver.c", "c3_bis_receiver.c",
                           "c3_bis_sdu_view.c", "c3_bis_sequence.c", "c3_broadcast_select.c"],
 }
+# Keep actual ISO/NimBLE/component types and build definitions. Substitute only
+# host OS services; never copy controller/public ISO structures into fixtures.
+manifest = args.build / "compile_commands.json"
+if not manifest.is_file():
+    p.error("configured native build compile_commands.json is required")
+commands = json.loads(manifest.read_text())
+native = next((c for c in commands if Path(c["file"]).name == "c3_native_receiver_owner.c"), None)
+if native is None:
+    p.error("configure a native receiver build for the native-owner suite")
+words = native.get("arguments") or shlex.split(native["command"])
+includes = [w for w in words if w.startswith("-I") and
+    "esp_libc/platform_include" not in w and "newlib/platform_include" not in w]
+defines = [w for w in words if w.startswith("-D")]
+native_flags = [*flags, "-I" + str(component / "tests/host"), *includes, *defines,
+    "-UNDEBUG", "-O1", "-ffunction-sections", "-fdata-sections"]
+# Unused inline wrappers in the real SDK headers reference unlinked transport
+# services. Drop those sections; no transport stub or radio code is executed.
+if sys.platform == "darwin":
+    # NimBLE os/queue.h redefines the host BSD CIRCLEQ macros.
+    native_flags += ["-Wno-macro-redefined", "-Wl,-dead_strip"]
+else:
+    native_flags += ["-Wl,--gc-sections"]
 with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
     for name, sources in cases.items():
         binary = str(Path(directory) / name)
-        subprocess.run([compiler, *flags, *(["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"] if name=="radio_seven" else []), *(str(component / s) for s in sources),
+        subprocess.run([compiler, *(native_flags if name=="native_owner" else flags), *(["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"] if name=="radio_seven" else []), *(str(component / s) for s in sources),
                         "-o", binary], check=True)
-        subprocess.run([binary], check=True)
+        if name=="native_owner":
+            for scenario in ["admission", "isr", "clean", "controlled", "reason", "custom", "initialize",
+                "prepare", "discovery", "stream", "unclean", "path", "detach", "application", "disable", "rearm"]:
+                subprocess.run([binary, scenario], check=True)
+        else:
+            subprocess.run([binary], check=True)
         print(name + ": PASS", flush=True)
 print("Receiver host gate: PASS (radio not tested)")

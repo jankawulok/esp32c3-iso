@@ -119,3 +119,11 @@ Native owner now runs a configured fixed stream directly, binds discovery intern
 Fixed opt-in player advertising order: resumption now follows successful native detach/path-status/application checks, rather than preceding them after radio cleanup. A later failed native/path receipt can no longer leave this opt-in path advertising. UNKNOWN: runtime ordering/error injection/reacquisition/stack behavior until live qualification. Original player stays default; no flashing performed.
 
 CONFIRMED (build only): all four target variants above pass without compiler warnings; eighteen existing host suites pass. New native-owner branch and advertising order are not host/runtime validated. Local player cache returned to the original path (OFF). Encoded example preserves a specific terminal error on service failure. No flash or change to installed firmware.
+
+## Native-owner host validation, 2026-10-15
+
+CONFIRMED in the host model: production native-owner admission/lifecycle code passes sixteen isolated failure/restart scenarios using real IDF ISO types, mocked OS/discovery/stream/detach boundaries and the actual generic service state machine. Invalid preflight leaves the owner and startup counters unchanged; failed native receipts cannot be masked by a permissive application callback; custom/built-in runs, lifecycle/stream context, clean completion order and controlled restart pass. Total host suites19. No new production failure reproduced.
+
+Initialization ordering is covered: application callbacks may populate initially empty ISO init information before discovery; preflight must not assume initialize has already run. The stream shape validator is now in a small standalone component source and is exercised directly by the owner test. UNKNOWN: real RTOS interleaving, controller/advertising completion, RF, stack and playback equivalence. No flashing performed.
+
+Target builds for encoded receiver and original player PASS without compiler warnings after extracting the production shape validator. Compile manifests confirm the validator is linked and host-only RTOS headers are absent. No new native-owner defect reproduced; no RF behavior changed or tested.
