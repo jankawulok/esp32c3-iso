@@ -2592,6 +2592,9 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
         ESP_LOGE(TAG,"Native session startup refused stage=%u discovery_rc=%d",(unsigned)stage,discovery_status);
 #endif
 #endif
+#if C3_SAMPLE_STREAM_ADAPTER
+    if(!rx_progress_start())return false;
+#endif
     rx_session_number=session;
     ESP_LOGI(TAG,"BIS session begin=%" PRIu32,session);
 #if C3_CIS_RE_NATIVE_BACKEND && !C3_BIS_COMPONENT_OWNER
@@ -2659,33 +2662,11 @@ static bool receiver_stream_finish(bool radio_clean,void *context)
     rx_progress_publish();
     return c3_lc3_session_close(&rx_codec_session)==ESP_AUDIO_ERR_OK;
 }
-static bool receiver_stream_run(void)
-{
-    if(!rx_progress_start())return false;
-    const c3_native_stream_config_t config={.discovery=&receiver_discovery,.big=&receiver_native_big,
-        .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
-        .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
-#if C3_CIS_RE_DUAL_BIS_BACKEND
-        .dual_storage=&rx_dual_router,
-#endif
-        .prepare_output=receiver_stream_output,.finish_output=receiver_stream_finish,
-        .frames=receiver_stream_frames,.poll=receiver_stream_poll,.control=receiver_stream_control};
-    esp_err_t rc=c3_native_receiver_stream_run(&receiver_stream,&config);
-    ESP_LOGI(TAG,"Player stream receipt rc=%d stage=%u radio=%u clean=%u SDUs=%" PRIu32,
-        rc,(unsigned)receiver_stream.stage,(unsigned)receiver_stream.run.radio.stage,
-        receiver_stream.clean,receiver_stream.delivered_sdus);
-    if(rc!=ESP_OK || !receiver_stream.clean)return false;
-    rx_sdu_stats=receiver_stream.sdu_stats;
-    dtm_test_active=false;start_advertising();
-    return true;
-}
+
 #endif
 static bool receiver_backend_run(void *context)
 {
     (void)context;
-#if C3_SAMPLE_STREAM_ADAPTER
-    if(C3_SAMPLE_STREAM_ADAPTER)return receiver_stream_run();
-#endif
     return run_bis_handoff_test();
 }
 static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
@@ -2727,6 +2708,16 @@ static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
             ESP_LOGE(TAG,"Native attachment retirement failed; ownership retained");
         }
     } else ESP_LOGE(TAG,"Native channel retained: cleanup unconfirmed");
+#endif
+#if C3_SAMPLE_STREAM_ADAPTER
+    ESP_LOGI(TAG,"Player stream receipt rc=%d stage=%u radio=%u clean=%u SDUs=%" PRIu32,
+        receiver_native_owner.stream_rc,(unsigned)receiver_stream.stage,
+        (unsigned)receiver_stream.run.radio.stage,receiver_stream.clean,receiver_stream.delivered_sdus);
+    if(clean) {
+        rx_sdu_stats=receiver_stream.sdu_stats;
+        /* Native owner completion confirmed detach before advertising resumes. */
+        dtm_test_active=false;start_advertising();
+    }
 #endif
     ESP_LOGI(TAG,"Application frames valid=%" PRIu32 " missing=%" PRIu32,
         rx_app_sink.valid,rx_app_sink.missing);
@@ -2823,9 +2814,6 @@ static esp_err_t receiver_application_path_status(void *context)
 static uint8_t receiver_application_reason(void *context)
 {
     (void)context;
-#if C3_SAMPLE_STREAM_ADAPTER
-    if(C3_SAMPLE_STREAM_ADAPTER)return c3_native_receiver_stream_reason(&receiver_stream);
-#endif
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
     if(rx_terminate_received)return rx_termination.reason;
 #endif
@@ -2841,8 +2829,19 @@ static bool receiver_service_entry(void *context)
             .own_addr_type=own_addr_type,.duplicates=CONFIG_C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER,.host_wait_ms=3000u},
         .recover_lost_sync=C3_CIS_RE_RX_SESSIONS==0,.advertising_instance=0,
         .acl_idle=acquisition_acl_idle,.initialize=receiver_application_initialize,
-        .prepare=receiver_backend_prepare,.run=receiver_backend_run,.complete=receiver_backend_complete,
-        .path_status=receiver_application_path_status,.reason=receiver_application_reason,
+        .prepare=receiver_backend_prepare,.run=C3_SAMPLE_STREAM_ADAPTER?NULL:receiver_backend_run,
+#if C3_SAMPLE_STREAM_ADAPTER
+        .stream=&receiver_stream,.stream_config={.big=&receiver_native_big,
+            .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
+            .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+            .dual_storage=&rx_dual_router,
+#endif
+            .prepare_output=receiver_stream_output,.finish_output=receiver_stream_finish,
+            .frames=receiver_stream_frames,.poll=receiver_stream_poll,.control=receiver_stream_control},
+#endif
+        .complete=receiver_backend_complete,.path_status=receiver_application_path_status,
+        .reason=C3_SAMPLE_STREAM_ADAPTER?NULL:receiver_application_reason,
         .frame=rx_application_frame,.lifecycle=receiver_application_lifecycle,.context=context,
 #if C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_APP_CANCEL_PENDING && !C3_CIS_RE_APP_CANCEL_ACQUISITION
         .mode=C3_BIS_OWNER_CONTROLLED,.max_sessions=0,

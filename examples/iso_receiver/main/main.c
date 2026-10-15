@@ -84,23 +84,14 @@ static bool acl_idle(void *context)
      * ownership/backing checks still reject any nonidle activity. */
     return !ble_gap_conn_active();
 }
-static bool run(void *context)
+static bool complete(uint32_t session,bool clean,void *context)
 {
-    (void)context;
-    const c3_native_stream_config_t config={.discovery=&owner.discovery,.big=&big,
-        .lead_hus=40000,.drain_period_ms=1,
-#if C3_ISO_RECEIVER_CHANNELS == 2
-        .dual_storage=&dual_storage,
-#endif
-    };
-    esp_err_t rc=c3_native_receiver_stream_run(&stream,&config);
-    atomic_store(&last_stage,stream.stage);atomic_store(&terminal_rc,rc);
-    return rc==ESP_OK && stream.clean;
+    (void)session;(void)context;
+    atomic_store(&last_stage,stream.stage);atomic_store(&terminal_rc,owner.stream_rc);
+    return clean;
 }
 static esp_err_t path_result(void *context)
 { (void)context;return atomic_load(&api_error)!=ESP_OK?atomic_load(&api_error):atomic_load(&path_status); }
-static uint8_t reason(void *context)
-{ (void)context;return c3_native_receiver_stream_reason(&stream); }
 static bool entry(void *context)
 {
     (void)context;
@@ -108,11 +99,15 @@ static bool entry(void *context)
         .startup={.info=&init_info,.acquisition=&acquisition,.own_addr_type=BLE_OWN_ADDR_PUBLIC,
             .duplicates=true,.host_wait_ms=3000},
         .recover_lost_sync=true,.mode=C3_BIS_OWNER_CONTROLLED,
-        .initialize=initialize,.prepare=prepare,.run=run,.acl_idle=acl_idle,
-        .path_status=path_result,.reason=reason};
+        .initialize=initialize,.prepare=prepare,.complete=complete,.acl_idle=acl_idle,
+        .stream=&stream,.stream_config={.big=&big,.lead_hus=40000,.drain_period_ms=1,
+#if C3_ISO_RECEIVER_CHANNELS == 2
+            .dual_storage=&dual_storage,
+#endif
+        },.path_status=path_result};
     c3_bis_receiver_start_stage_t stage;
     bool clean=c3_native_receiver_owner_start(&owner,&config,&stage);
-    if(!clean)atomic_store(&terminal_rc,ESP_ERR_INVALID_STATE);
+    if(!clean && atomic_load(&terminal_rc)==ESP_OK)atomic_store(&terminal_rc,ESP_ERR_INVALID_STATE);
     return clean;
 }
 static void synchronized(void)

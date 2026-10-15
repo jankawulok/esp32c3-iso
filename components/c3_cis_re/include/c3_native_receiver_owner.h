@@ -1,6 +1,7 @@
 #pragma once
 #include "c3_native_receiver_discovery.h"
 #include "c3_bis_receiver_owner.h"
+#include "c3_native_receiver_stream.h"
 /* Fixed native owner configuration. Application hooks remain task-side:
  * initialize official ISO callbacks, reset per-session playback/diagnostics,
  * run the prepared stream, and finish application output receipts. Native
@@ -14,7 +15,11 @@ typedef struct {
     bool (*acl_idle)(void *);
     bool (*initialize)(void *);
     bool (*prepare)(uint32_t,void *);
-    bool (*run)(void *);
+    bool (*run)(void *); /* Exactly one: custom run, or stream below. */
+    c3_native_receiver_stream_t *stream;
+    /* For built-in run: discovery must be NULL; owner supplies its binding.
+     * Other pointers/hooks/context keep their own stream lifetime contract. */
+    c3_native_stream_config_t stream_config;
     bool (*complete)(uint32_t,bool,void *);
     esp_err_t (*path_status)(void *);
     uint8_t (*reason)(void *);
@@ -27,7 +32,7 @@ typedef struct {
     c3_native_discovery_t discovery;
     c3_native_session_stage_t startup_stage;
     int discovery_status;
-    esp_err_t startup_rc,retire_rc,path_rc;
+    esp_err_t startup_rc,retire_rc,path_rc,stream_rc;
     bool running,disable_ok;
 } c3_native_receiver_owner_t;
 /* Zero-initialize address-stable storage once. Call on the persistent owner

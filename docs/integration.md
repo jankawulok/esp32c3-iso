@@ -23,3 +23,5 @@ Enable `C3_CIS_RE_DUAL_BIS_BACKEND=ON`, `C3_CIS_RE_DUAL_BIS_RECOVERY=ON`, and `C
 The player admits matching left/right BASE entries and requests two channels through the official BIG API. Both channels need independent data paths; identity comes from scheduled job metadata, not packet arrival order. This profile is bounded-test qualified, not general Auracast qualification. See status for admitted radio/codec parameters. Default builds retain the qualified single selected BIS profile.
 
 Encoded-only projects may also use the experimental two-BIS profile without linking a codec. See `examples/iso_receiver/README.md` for the two-channel stream adapter configuration and isolated sdkconfig build. Radio/profile admission remains unchanged.
+
+For common reception, configure `c3_native_owner_config_t.stream` and `stream_config` instead of writing run/reason wrappers. Leave its discovery pointer NULL so the owner supplies the verified binding. See receiver startup documentation for preflight, context/lifetime and retained-failure contracts.

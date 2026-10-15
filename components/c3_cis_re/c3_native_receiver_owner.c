@@ -11,7 +11,7 @@ static bool prepare(uint32_t session,void *context)
 {
     c3_native_receiver_owner_t *o=context;
     o->startup_rc=ESP_ERR_INVALID_STATE;o->startup_stage=C3_NATIVE_SESSION_ARGUMENT;
-    o->discovery_status=0;
+    o->discovery_status=0;o->stream_rc=ESP_ERR_INVALID_STATE;
     if(o->config.prepare && !o->config.prepare(session,o->config.context))return false;
     o->startup_rc=c3_native_receiver_discovery_begin(&o->config.startup,
         o->config.recover_lost_sync,o->config.acl_idle,o->config.context,
@@ -21,7 +21,11 @@ static bool prepare(uint32_t session,void *context)
 static bool run(void *context)
 {
     c3_native_receiver_owner_t *o=context;
-    return o->config.run(o->config.context);
+    if(!o->config.stream)return o->config.run(o->config.context);
+    c3_native_stream_config_t config=o->config.stream_config;
+    config.discovery=&o->discovery;
+    o->stream_rc=c3_native_receiver_stream_run(o->config.stream,&config);
+    return o->stream_rc==ESP_OK && o->config.stream->clean;
 }
 static bool rearm(void *context)
 {
@@ -35,7 +39,8 @@ static bool complete(uint32_t session,bool clean,void *context)
     o->path_rc=o->config.path_status?o->config.path_status(o->config.context):ESP_OK;
     o->retire_rc=ESP_ERR_INVALID_STATE;
     if(clean && o->path_rc==ESP_OK) {
-        uint8_t reason=o->config.reason?o->config.reason(o->config.context):0x1fu;
+        uint8_t reason=o->config.reason?o->config.reason(o->config.context):
+            o->config.stream?c3_native_receiver_stream_reason(o->config.stream):0x1fu;
         o->retire_rc=c3_native_receiver_retire(true,reason);
     }
     clean=clean && o->path_rc==ESP_OK && o->retire_rc==ESP_OK;
@@ -73,16 +78,24 @@ bool c3_native_receiver_owner_start(c3_native_receiver_owner_t *o,
 {
     if(!stage)return false;
     *stage=C3_BIS_START_ARGUMENT;
-    if(!o || !c || o->running || !c->run || !c->acl_idle || !c->startup.info || c->startup.client ||
+    if(!o || !c || o->running || (c->run!=NULL)==(c->stream!=NULL) || !c->acl_idle || !c->startup.info || c->startup.client ||
        !c3_bis_acquisition_bindings_valid(c->startup.acquisition) || c->advertising_instance!=0u ||
        c->startup.own_addr_type>BLE_OWN_ADDR_RPA_RANDOM_DEFAULT || c->startup.host_wait_ms>3000u ||
        c->mode<C3_BIS_OWNER_AUTOMATIC || c->mode>C3_BIS_OWNER_CONTROLLED ||
        xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return false;
+    if(c->stream) {
+        c3_native_stream_config_t config=c->stream_config;
+        /* Reject competing discovery binding before any initialization/scan. */
+        if(config.discovery || c->stream->active)return false;
+        config.discovery=&o->discovery;
+        if(!c3_native_receiver_stream_config_valid(&config))return false;
+    }
     c3_bis_receiver_status_t status;c3_bis_receiver_get_status(&status);
     *stage=C3_BIS_START_STATE;
     if(status.state!=C3_BIS_RECEIVER_IDLE)return false;
     *o=(c3_native_receiver_owner_t){.config=*c,.running=true,.disable_ok=true,
         .startup_stage=C3_NATIVE_SESSION_ARGUMENT,.startup_rc=ESP_ERR_INVALID_STATE,
+        .stream_rc=ESP_ERR_INVALID_STATE,
         .retire_rc=ESP_ERR_INVALID_STATE};
     const c3_bis_receiver_owner_ops_t ops={prepare,run,rearm,complete,disable};
     const c3_bis_receiver_start_t start={.ops=&ops,.context=o,.initialize=initialize,

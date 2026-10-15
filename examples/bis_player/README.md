@@ -12,7 +12,7 @@ Radio callbacks are allocation-free; codec setup occurs in task context outside 
 
 ## Reusable stream adapter
 
-Build with `-DC3_SAMPLE_STREAM_ADAPTER=ON` to route the player's run hook through `c3_native_receiver_stream_run`. The default remains OFF pending live qualification; use OFF for the original comparison path.
+Build with `-DC3_SAMPLE_STREAM_ADAPTER=ON` to use the native owner's built-in stream run (`.stream`/`.stream_config`). The default remains OFF pending live qualification; use OFF for the original comparison path.
 
 ```sh
 idf.py -C examples/bis_player -DC3_SAMPLE_STREAM_ADAPTER=ON build
@@ -23,3 +23,5 @@ This option uses the currently configured radio profile; it does not enable two-
 The component handles acquisition/handoff, profile/radio setup, packet routing, encoded queues, ISO dispatch, stop supervision and radio/worker retirement. Player hooks open its existing decoder and PCM output, decode borrowed views, publish bounded snapshots to the existing logger and close output only after confirmed radio cleanup. Single/packed-stereo SDUs and independent two-BIS PLC use the same decoder helpers as the original path. No second decoder session, dual queue or logger task is created.
 
 ISO delivery occurs before decode; decoder hooks never dispatch through ISO again. Paired frame hooks update application diagnostics for both views without duplicating official callbacks. DAC gain, PCM gain, prebuffer and DMA policy are unchanged. Failed stream/output receipts retain state and suppress automatic advertising restart. This integration is build-checked only; listening, reception, stop/reacquisition and stack headroom still need live qualification before making it the default. Nothing has been flashed for this change.
+
+On the adapter path, advertising resumes from application completion after successful native detach and path-status checks. A failed detach/path receipt retains advertising suppression. The original comparison path is separate.

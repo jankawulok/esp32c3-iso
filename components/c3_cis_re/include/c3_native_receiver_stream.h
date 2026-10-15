@@ -55,5 +55,8 @@ typedef struct {
  * I2S, heap, task creation or final native detach. Owner service performs detach
  * only after this returns a clean receipt. Failure retains the active singleton
  * and state; never automatically reuse or reset it. */
+/* Configuration shape/range check only; no host/controller/state access.
+ * Discovery must be bound, but its runtime ownership is checked by run. */
+bool c3_native_receiver_stream_config_valid(const c3_native_stream_config_t *);
 esp_err_t c3_native_receiver_stream_run(c3_native_receiver_stream_t *,const c3_native_stream_config_t *);
 uint8_t c3_native_receiver_stream_reason(const c3_native_receiver_stream_t *);

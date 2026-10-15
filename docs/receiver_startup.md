@@ -85,3 +85,13 @@ Two-BIS backend/recovery no longer requires a codec-enabled component. That hist
 `examples/bis_player` now offers `C3_SAMPLE_STREAM_ADAPTER=ON` as an opt-in run path. It supplies codec/PCM prepare, borrowed-frame decode, task poll/progress, control diagnostics and clean-output completion hooks. The adapter's optional `poll` runs after native command service in the normal owner task, before the usual record drain/consume/stop loop. It must remain bounded; the player only publishes snapshots and wakes its existing logger.
 
 Shared decoder helpers keep single SDU diagnostics/packed stereo and independent dual PLC outside ISO dispatch. The component dispatches once before the player's frame hook. Existing decoder, dual storage, PCM output and logger resources are reused. The original run remains the default comparison path until live qualification. Failed receipts retain stream/decoder/output ownership; no blind restart or close is introduced.
+
+## Owner-managed stream run
+
+The native owner now accepts exactly one run mode: an application `run` callback, or `.stream` pointing to fixed `c3_native_receiver_stream_t` storage plus `.stream_config`. For the built-in mode leave `stream_config.discovery=NULL`; the owner binds its own discovery after startup. Other stream hooks, context and pointers keep their independent lifetime contract; stream context is not implicitly replaced with owner context.
+
+Before initialization/discovery, the owner rejects both/neither run modes, an already active stream, a competing discovery binding, or invalid stream pointer/range settings. `c3_native_receiver_stream_config_valid` is a shape check only: it does not access host/controller state or establish runtime ownership. The owner uses it with its discovery binding; runtime stream entry retains the existing owner/lifecycle/worker checks.
+
+Per-session `stream_rc` records the actual built-in run result and resets before prepare. The default disconnect reason comes from that stream; an explicit application reason hook still takes precedence. The run must return both ESP_OK and a clean stream receipt before native completion can detach. Custom run mode remains available for diagnostics and the original player path.
+
+The encoded example and adapter-backed player now configure this built-in mode directly; no run/reason glue is required. The player restarts advertising from its completion hook only after successful native detach and application checks. Previously the opt-in wrapper resumed advertising after radio/output cleanup but before path-status/native-detach checks, allowing advertising even if those later checks failed. Failed completion now retains suppression. This ordering is build-checked, not live-qualified.

@@ -111,3 +111,11 @@ Added an opt-in adapter-backed player run (`C3_SAMPLE_STREAM_ADAPTER`, defaultOF
 CMake admission excludes legacy diagnostic/injection paths and requires normal native BASE/LC3/control reception with 1 kHz ticks. Clean output drain/decoder close follows confirmed radio/worker retirement. Failures retain state; advertising restarts only on a clean stream receipt. The original path remains available and default. UNKNOWN: live audio equivalence, startup/stop/reacquisition and stack headroom for this opt-in integration. No flashing performed.
 
 CONFIRMED (build only): adapterON two-BIS player, adapterOFF original player and both encoded examples build without compiler warnings; eighteen host suites pass. Local player build/cache is back on the original path (OFF). New adapter image0xb43d0 versus original0xb8480. No runtime migration or flashing.
+
+## Built-in native stream ownership, 2026-10-15
+
+Native owner now runs a configured fixed stream directly, binds discovery internally and supplies the stream disconnect reason. Encoded example and adapter-backed player no longer need custom run/reason glue. Configuration is preflighted before initialization/scan; conflicting run modes/discovery bindings, active stream reuse and invalid stream shapes are rejected. Existing runtime ownership and retained-failure guards remain.
+
+Fixed opt-in player advertising order: resumption now follows successful native detach/path-status/application checks, rather than preceding them after radio cleanup. A later failed native/path receipt can no longer leave this opt-in path advertising. UNKNOWN: runtime ordering/error injection/reacquisition/stack behavior until live qualification. Original player stays default; no flashing performed.
+
+CONFIRMED (build only): all four target variants above pass without compiler warnings; eighteen existing host suites pass. New native-owner branch and advertising order are not host/runtime validated. Local player cache returned to the original path (OFF). Encoded example preserves a specific terminal error on service failure. No flash or change to installed firmware.
