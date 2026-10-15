@@ -10,3 +10,8 @@ typedef void *TaskHandle_t;
 #define pdTRUE 1
 #define portMAX_DELAY UINT32_MAX
 #define portTICK_PERIOD_MS 1u
+
+typedef unsigned portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0u
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))

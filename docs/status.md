@@ -135,3 +135,21 @@ CONFIRMED (host regression): encoded-queue REJECTED results previously increment
 New twentieth host suite executes production stream/config, encoded queue/sequence/view and stop-policy code with mocked native/worker/radio boundaries. Twenty-five isolated scenarios cover clean reuse, bounded delivery, duplicate suppression, dual tail draining, frozen-clock timeout, cancellation, retained failure, each startup/run/output error and rejected-versus-backpressure liveness. Total host suites20 pass. This establishes task-side model behavior, not actual RF, callback cadence, controller retirement or playback equivalence. No flashing performed.
 
 Speaker advertising remains the test name `C3-CIS-baseline` and test GATT service. Current BIS radio ownership suspends stock advertising/ACL; adapter-path resumption follows successful native completion. Phone-assisted source selection needs future BASS/control-plane work and qualified control ACL coexistence. No BLE Audio speaker advertising or BASS capability is claimed by this change.
+
+## ISO receive observations, 2026-10-15
+
+Added optional per-channel `c3_native_receiver_get_rx_stats` diagnostics inside
+the reusable ISO relay, without changing official API signatures or coverage.
+Fixed owner-task counters expose admitted valid/lost SDUs, later-copy recovery,
+sequence rejection, delivered bytes/callbacks, and latest official ISO metadata.
+The snapshot remains available through disconnect until detach; successful
+attachment resets it. No callback allocation, logging or controller reads added.
+
+CONFIRMED: twenty-one host suites pass, including the actual native relay with
+real pinned SDK ISO types and simulated task services. The new check covers
+sequence wrap, duplicate/stale rejection, lost delivery, later-copy counters,
+path-disabled admission, callback-visible metadata, task/ISR restrictions and
+reset/detach lifetime. Single/dual encoded examples and the original player build.
+No flashing or new RF/RTOS concurrency qualification. Next: exercise these relay
+observations with paired public channels and qualify the extracted startup path
+on hardware when flashing resumes. Advertising/BASS remains above ISO.

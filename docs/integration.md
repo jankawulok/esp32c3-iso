@@ -25,3 +25,20 @@ The player admits matching left/right BASE entries and requests two channels thr
 Encoded-only projects may also use the experimental two-BIS profile without linking a codec. See `examples/iso_receiver/README.md` for the two-channel stream adapter configuration and isolated sdkconfig build. Radio/profile admission remains unchanged.
 
 For common reception, configure `c3_native_owner_config_t.stream` and `stream_config` instead of writing run/reason wrappers. Leave its discovery pointer NULL so the owner supplies the verified binding. See receiver startup documentation for preflight, context/lifetime and retained-failure contracts.
+
+### Optional receive statistics
+
+`c3_native_receiver_stats.h` exposes `c3_native_receiver_get_rx_stats(channel, &stats)`
+as a component extension. The official Espressif ISO signatures remain unchanged.
+Call it from the receiver owner task (including `recv` or `disconnected` callbacks),
+after transport configuration and before detach. To display statistics in another
+task, publish a fixed snapshot from the owner; foreign tasks and ISRs are rejected.
+
+Each selected channel has independent fixed counters for sequence-admitted valid
+and lost SDUs, recovery from a later copy, duplicate/stale sequence rejection,
+actual callback SDUs/bytes, and the last delivered official ISO metadata. Counters
+reset on successful attachment and wrap modulo 2^32. Valid/lost counts include
+SDUs admitted while the output path is disabled; callback counts do not. They
+are SDU observations, not counts of RF packets or CRC failures. The first lost
+SDUs before connection establishment are not included. Queries do not allocate
+or read controller state; errors leave the output unchanged.

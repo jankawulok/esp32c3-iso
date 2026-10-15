@@ -41,3 +41,17 @@ Stream adapter host failure injection, 2026-10-15: added suite20, using the prod
 Regression initially failed on invalid encoded metadata refreshing liveness. After fixing REJECTED handling, the suite verifies no audio/liveness credit and silence expiry, while valid backpressure retains liveness. All twenty suites PASS. Target builds: single encoded0x8f090, dual encoded0x8dbd0 and adapterON player0xb4450 PASS without compiler warnings. Original player regression and local adapterOFF restoration recorded after completion below. No flashing.
 
 Original player regression PASS without compiler warnings (0xb8cc0); local cache restored to adapterOFF. All four target builds passed. No flashing performed.
+
+## Native relay observations, 2026-10-15
+
+Twenty-one host suites PASS. The new native-relay suite compiles the actual relay,
+public parameter validator and BIG callback registry against the pinned SDK
+headers. Host task/time/critical-section services are test substitutes, never
+firmware ABI definitions. Checks cover callback-visible statistics/ISO metadata,
+sequence wrap, duplicate/stale rejection, missing SDUs, later-copy recovery
+counts, disabled paths, foreign-task/ISR rejection, unchanged error output,
+disconnect visibility and reset after reattachment. It does not simulate RF,
+controller ownership, concurrency or paired-channel scheduling.
+
+Target builds PASS: single encoded receiver, dual encoded receiver and original
+player (adapterOFF retained). No flashing performed.

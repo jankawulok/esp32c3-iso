@@ -32,6 +32,9 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "native_relay": ["tests/test_native_relay.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
+        "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
+        "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
     "native_stream": ["tests/test_native_stream.c", "c3_native_receiver_stream.c",
         "c3_native_receiver_stream_config.c", "c3_bis_encoded.c", "c3_bis_dual.c", "c3_bis_sdu_queue.c",
         "c3_bis_sdu_view.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_rx_policy.c",
@@ -91,7 +94,7 @@ else:
 with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
     for name, sources in cases.items():
         binary = str(Path(directory) / name)
-        subprocess.run([compiler, *(native_flags if name in ("native_owner", "native_stream") else flags), *(["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"] if name=="radio_seven" else []), *(str(component / s) for s in sources),
+        subprocess.run([compiler, *(native_flags if name in ("native_owner", "native_stream", "native_relay") else flags), *(["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"] if name=="radio_seven" else []), *(str(component / s) for s in sources),
                         "-o", binary], check=True)
         if name=="native_stream":
             for scenario in ["clean", "reuse", "budget", "duplicate", "dual_tail", "cancel", "foreign", "worker_busy",

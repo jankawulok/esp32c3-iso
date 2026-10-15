@@ -1,4 +1,5 @@
 #include "c3_native_iso_relay.h"
+#include "c3_native_receiver_stats.h"
 #include "c3_native_big_callbacks.h"
 #include "c3_bis_sequence.h"
 #include <../host/iso_internal.h>
@@ -25,6 +26,19 @@ static c3_bis_sdu_sequence_t sdu_sequence;
 static struct bt_conn connection;
 static bool configured,connected,output_path;
 static uint16_t configured_sdu;
+static c3_native_receiver_rx_stats_t rx_stats[2];
+static void observe_sdu(unsigned index,const c3_bis_receiver_frame_t *frame)
+{
+    c3_native_receiver_rx_stats_t *s=&rx_stats[index];
+    if(frame->valid){++s->valid_sdus;if(frame->selected_subevent>0u)++s->recovered_sdus;}
+    else ++s->lost_sdus;
+}
+static void observe_callback(unsigned index,const esp_ble_iso_recv_info_t *info,uint16_t bytes)
+{
+    c3_native_receiver_rx_stats_t *s=&rx_stats[index];
+    ++s->callback_sdus;s->callback_bytes+=bytes;s->last_info=*info;s->have_info=true;
+}
+
 static c3_bis_timing_t timestamp_timing;
 static c3_bis_timestamp_clock_t timestamp_clock;
 static uint32_t timestamp_bis_offset_us;
@@ -142,6 +156,7 @@ esp_err_t c3_native_iso_relay_bind(esp_ble_iso_chan_t *channel)
         .bis_bitfield=ESP_BLE_ISO_BIS_INDEX_BIT(1),.sync_timeout=100,.mse=3};
     esp_err_t rc=channel ? c3_native_iso_validate_big_sync(&p) : ESP_OK;
     if (rc!=ESP_OK) { atomic_store(&owner_task,NULL);return rc; }
+    rx_stats[0]=(c3_native_receiver_rx_stats_t){0};rx_stats[1]=(c3_native_receiver_rx_stats_t){0};
     sdu_sequence=(c3_bis_sdu_sequence_t){0};configured=connected=output_path=false;
     timestamp_clock=(c3_bis_timestamp_clock_t){0};
     sync_published=big_pending=big_active=false;completion_reason=0;
@@ -193,7 +208,10 @@ void c3_native_iso_relay_frame(const c3_bis_receiver_frame_t *frame)
     }
     if (!connected) return;
     uint16_t sequence;
-    if (!c3_bis_sdu_sequence_next(&sdu_sequence,frame->event_counter,&sequence)) return;
+    if (!c3_bis_sdu_sequence_next(&sdu_sequence,frame->event_counter,&sequence)) {
+        ++rx_stats[0].sequence_rejections;return;
+    }
+    observe_sdu(0,frame);
     if (frame->valid) last_valid_us=esp_timer_get_time();
     if (!output_path) return;
     uint32_t timestamp=0;
@@ -203,6 +221,7 @@ void c3_native_iso_relay_frame(const c3_bis_receiver_frame_t *frame)
         .flags=(frame->valid ? BT_ISO_FLAGS_VALID : BT_ISO_FLAGS_LOST) |
                (timestamp_valid ? ESP_BLE_ISO_FLAGS_TS : 0u),
     };
+    observe_callback(0,&info,frame->valid?frame->length:0u);
     bound_channel->ops->recv(bound_channel,&info,frame->valid ? frame->payload : NULL,
         frame->valid ? frame->length : 0u);
 }
@@ -535,7 +554,10 @@ void c3_native_iso_relay_frame_bis(uint8_t bis,const c3_bis_receiver_frame_t *fr
        (frame->valid && (!frame->payload || !frame->length || frame->length>configured_sdu)))return;
     if(!connected && big_pending && frame->valid){if(c3_native_iso_relay_connected()!=ESP_OK)return;}
     if(!connected)return;
-    uint16_t sequence;if(!c3_bis_sdu_sequence_next(&second_sequence,frame->event_counter,&sequence))return;
+    uint16_t sequence;if(!c3_bis_sdu_sequence_next(&second_sequence,frame->event_counter,&sequence)) {
+        ++rx_stats[1].sequence_rejections;return;
+    }
+    observe_sdu(1,frame);
     if(frame->valid)last_valid_us=esp_timer_get_time();
     if(!second_path)return;
     uint32_t timestamp=0;
@@ -543,5 +565,16 @@ void c3_native_iso_relay_frame_bis(uint8_t bis,const c3_bis_receiver_frame_t *fr
     const esp_ble_iso_recv_info_t info={.ts=timestamp,.seq_num=sequence,
         .flags=(frame->valid?BT_ISO_FLAGS_VALID:BT_ISO_FLAGS_LOST) |
                (timestamp_valid?ESP_BLE_ISO_FLAGS_TS:0u)};
+    observe_callback(1,&info,frame->valid?frame->length:0u);
     second_channel->ops->recv(second_channel,&info,frame->valid?frame->payload:NULL,frame->valid?frame->length:0u);
+}
+
+esp_err_t c3_native_receiver_get_rx_stats(const esp_ble_iso_chan_t *channel,
+    c3_native_receiver_rx_stats_t *out)
+{
+    if(!channel || !out)return ESP_ERR_INVALID_ARG;
+    if(!is_owner() || !configured)return ESP_ERR_INVALID_STATE;
+    if(channel!=bound_channel && (!second_channel || channel!=second_channel))return ESP_ERR_INVALID_STATE;
+    *out=rx_stats[channel==second_channel?1u:0u];
+    return ESP_OK;
 }

@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "c3_native_iso_contract.h"
+#include "c3_native_receiver_stats.h"
 /* Reusable attachment to the existing C3 receiver owner task. Uses real native
  * init/channel types but does not initialize NimBLE or stock ISO host pools.
  * Attach before discovery; init info is copied (only callback retained).

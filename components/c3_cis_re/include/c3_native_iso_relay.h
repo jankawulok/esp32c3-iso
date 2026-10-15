@@ -2,7 +2,8 @@
 #include "c3_native_iso_contract.h"
 #include "c3_bis_receiver.h"
 /* Owner-task-only borrowed channel, with local native lifecycle callbacks.
- * No stock host pool registration. Unbind after dispatch stops. TS unset.
+ * No stock host pool registration. Unbind after dispatch stops. TS is set only
+ * for an admitted controller synchronization reference.
  * NULL channel starts unbound; owner big_sync supplies it after PA publication.
  * Foreign-task channel selection in unbound mode remains unsupported. */
 esp_err_t c3_native_iso_relay_bind(esp_ble_iso_chan_t *channel);
