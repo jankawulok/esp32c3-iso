@@ -79,3 +79,67 @@ undocumented layouts or new official API symbols were introduced.
 
 The model deliberately changes no running receiver behavior. The public ISO API
 still covers8/21 functions; full BAP example compatibility is not claimed.
+
+## Fixed BAP stream / ISO bridge
+
+`c3_bap_stream_binding.h` adds the next opt-in layer. A zero-initialized,
+address-stable `c3_bap_stream_binding_t` supplies up to two fixed ISO channels,
+per-channel RX QoS, BAP QoS, codec configuration and19-byte LC3 LTV storage.
+It uses real SDK structures and its own first-member callback container; it
+reconstructs no vendor-private endpoint/group layout.
+
+After sink selection, `c3_bap_stream_binding_prepare` validates all streams and
+the native request before publishing pointers. It temporarily sets each public
+stream's `codec_cfg`, `qos` and `iso`; original codec/QoS pointers are saved.
+Opaque `ep`/`group` remain unset. Codec LTV reflects the admitted16/24/48kHz
+profile,10ms duration, channel location, frame bytes and one frame block per SDU
+(including a packed stereo block). BASE metadata/context is not preserved by
+this initial codec view and remains future work. QoS records actual SDU/PDU,
+BN/NSE/interval/presentation delay; unused broadcast latency/RTN fields stay zero.
+
+The owner must already have a prepared native relay and the selected PA handle
+published before `c3_bap_stream_binding_sync`. That method calls official BIG
+sync; it neither starts discovery nor terminates PA. After positive local-handoff
+completion is recorded in the sink, first validated ISO reception drives the
+existing ISO connected callbacks through this bridge:
+
+1. Transition the sink to ACTIVE.
+2. Notify stream `connected`.
+3. Configure its evidenced HCI/transparent output path.
+4. Notify stream `started` only after setup succeeds.
+5. Forward stream `recv` with borrowed payload/info unchanged. Sequence numbers,
+   timestamps and duplicate rejection remain the native relay's responsibility.
+
+Paths that fail or malformed SDUs latch `binding.error`, request normal receiver
+retirement, and suppress further delivery. Normal task/owner checks apply;
+callbacks are not an ISR path. Application callbacks must be bounded, must not
+mutate/free binding/sink/streams/ops and must not reenter binding methods.
+
+After backend cleanup, each ISO disconnected callback transitions the sink to
+STOPPING and notifies stream `disconnected`, then `stopped`, exactly once. This
+includes accepted streams cancelled before any data arrived; they get no started
+notification. The ordering is supported by the inspected H4 sink callback
+(section loads ops+44/disconnected before ops+28/stopped), crosschecked with the
+actual SDK stream-ops declaration. The bridge does not emit other BAP callbacks
+(configured/QoS/enabled/released/metadata) or implement opaque endpoint queries.
+
+Release requires caller-confirmed cleanup, all accepted channels' disconnect
+notifications, no native relay attachment, disconnected channel state and intact
+stream pointer ownership. Even pending cancellation cannot release storage while
+the relay still holds its channel array. Failed receipts retain everything;
+there is no force-release path. Successful release restores original codec/QoS
+pointers, clears stream ISO pointers and retires the sink model. Do not separately
+retire/reset that model while the binding is live. Snapshot any terminal
+`binding.error` before release, which resets reusable binding storage.
+
+This bridge is compiled and host-tested but is not connected to live acquisition
+or the player. The next integration step is generation-tagged PA/BASE/BIGInfo
+routing and frontend sink creation/selection. Official BAP example compatibility
+is still pending, as is live callback/load/stack qualification.
+
+Native task ownership is checked through a dedicated relay-owner query, not by
+interpreting a timeout value (the optional fallback silence policy may be zero).
+Generations reject mismatched retained contexts; they do not make it safe to
+reuse channel memory while an old callback can still run. Confirmed quiescence
+and native detach remain mandatory before binding reuse. Callback metadata and
+codec/QoS storage must remain retained after any failed release.

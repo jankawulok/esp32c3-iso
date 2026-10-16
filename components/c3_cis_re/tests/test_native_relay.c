@@ -37,7 +37,9 @@ int main(void)
     c3_biginfo_t big={.num_bis=1,.phy=1,.bn=1,.irc=3,.nse=3,.iso_interval=8,
         .sdu_interval_us=10000,.max_pdu=100,.max_sdu=100,.sub_interval_us=1198};
     c3_native_receiver_rx_stats_t s={0},before;
+    assert(!c3_native_iso_relay_owner_ready());
     assert(c3_native_iso_relay_bind(&ch)==ESP_OK);
+    assert(c3_native_iso_relay_owner_ready());
     assert(c3_native_receiver_get_rx_stats(&ch,&s)==ESP_ERR_INVALID_STATE);
     assert(c3_native_iso_relay_configure_size(&big,100)==ESP_OK);
     assert(c3_native_iso_relay_connected()==ESP_OK);
@@ -59,6 +61,7 @@ int main(void)
     assert(c3_native_receiver_get_rx_stats(&ch,&s)==ESP_OK);
     assert(s.valid_sdus==3 && s.callback_sdus==3);
     before=s;task=&foreign;
+    assert(!c3_native_iso_relay_owner_ready());
     assert(c3_native_receiver_get_rx_stats(&ch,&s)==ESP_ERR_INVALID_STATE);
     task=&owner;isr=1;
     assert(c3_native_receiver_get_rx_stats(&ch,&s)==ESP_ERR_INVALID_STATE);

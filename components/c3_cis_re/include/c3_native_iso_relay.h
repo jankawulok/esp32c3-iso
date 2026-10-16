@@ -47,3 +47,6 @@ esp_err_t c3_native_iso_relay_configure_size(const c3_biginfo_t *,uint16_t);
 
 unsigned c3_native_iso_relay_channel_count(void);
 void c3_native_iso_relay_frame_bis(uint8_t,const c3_bis_receiver_frame_t *);
+
+/* Component task-ownership query; independent of timeout policy/channel binding. */
+bool c3_native_iso_relay_owner_ready(void);

@@ -35,6 +35,10 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "bap_stream_binding": ["tests/test_bap_stream_binding.c", "c3_bap_stream_binding.c",
+        "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
+        "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
+        "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
     "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c",
         "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
@@ -105,20 +109,27 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         binary = str(Path(directory) / name)
         extra = (["-I" + str(root / "components/bt/esp_ble_audio/include"),
                   "-I" + str(root / "components/bt/esp_ble_audio/api/include")]
-                 if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state") else [])
-        if name == "bap_sink_state":
+                 if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state", "bap_stream_binding") else [])
+        if name in ("bap_sink_state", "bap_stream_binding"):
             extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
                       "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",
-                              "native_relay_dual", "bap_rx_contract", "bap_sink_state")
-        if name == "native_relay_dual":
+                              "native_relay_dual", "bap_rx_contract", "bap_sink_state", "bap_stream_binding")
+        if name in ("native_relay_dual", "bap_stream_binding"):
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
+        if name == "bap_stream_binding":
+            # Ownership must not be inferred from optional fallback silence policy.
+            extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0"]
         if name == "radio_seven":
             extra += ["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"]
         subprocess.run([compiler, *(native_flags if use_native else flags), *extra,
                         *(str(component / source) for source in sources),
                         "-o", binary], check=True)
-        if name=="native_stream":
+        if name=="bap_stream_binding":
+            for scenario in ["clean", "pending", "path_error", "bad_frame", "foreign",
+                             "failed_sync", "mutation", "reuse", "single2"]:
+                subprocess.run([binary, scenario], check=True)
+        elif name=="native_stream":
             for scenario in ["clean", "reuse", "budget", "duplicate", "dual_tail", "cancel", "foreign", "worker_busy",
                 "acquire", "profile", "router", "encoded", "output", "open", "run", "service",
                 "route_error", "offer_error", "delivery_error", "pair_error", "finish", "cancel_error",

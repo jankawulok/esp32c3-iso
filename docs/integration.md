@@ -88,3 +88,10 @@ public BAP stream types. See [state/lifetime contract](bap_source_adapter.md) fo
 parsed metadata admission, stable stream selection, tagged asynchronous receipts,
 physical PA handoff versus source loss, and retained cleanup. This model is not
 yet connected to the live backend and does not export official BAP sink functions.
+
+`c3_bap_stream_binding.h` now supplies fixed codec/QoS/ISO channel storage and
+forwards real native ISO events to public BAP stream connected/started/recv/
+disconnected/stopped callbacks. It is part of the same experimental option,
+requires owner-task use and confirmed detach before release, and does not create
+opaque BAP sinks/endpoints. See the [stream binding contract](bap_source_adapter.md#fixed-bap-stream--iso-bridge).
+It remains separate from live acquisition; no official BAP sink API is exported.

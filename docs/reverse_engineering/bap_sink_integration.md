@@ -205,3 +205,15 @@ It does not execute BAP library code or implement its PA/listener/object layer.
 Next concrete boundary: fixed source-level sink state holding a selected source,
 BASE/BIGInfo and stable streams, with explicit physical-PA handoff vs source-loss
 states; prepare its lifecycle contract before exposing any official BAP symbol.
+
+
+## Source-level stream bridge, 2026-10-16
+
+The opt-in source path now owns stable public codec/QoS/ISO channel storage and
+forwards actual relay events to BAP stream callbacks. It uses no private BAP
+endpoint/sink layout and links no H4 archive. Inspecting the H4 disconnected
+callback supports disconnected-before-stopped ordering, including pending streams;
+actual SDK stream-ops declarations give those field identities. The implementation
+requires normal owner context and complete detach before release. The next gap is
+live PA/acquisition routing and frontend sink creation/callback registration,
+not a need to relax the transparent data-path restriction. See [adapter contract](../bap_source_adapter.md).

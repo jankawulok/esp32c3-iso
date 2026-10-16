@@ -48,7 +48,7 @@ Remaining receiver work includes broader formats, encrypted/framed broadcast qua
 
 ### Experimental BAP adapter work
 
-An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection, default HCI/transparent data-path helpers and a fixed sink-state model using actual SDK types. The model retains parsed metadata/stream pointers and distinguishes planned PA handoff from source loss. It is not wired to live PA/radio events, does not implement official BAP sink functions or Assistant control, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
+An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection, default HCI/transparent data-path helpers a fixed sink-state model and a stream-to-ISO callback bridge using actual SDK types. The model retains parsed metadata/stream pointers and distinguishes planned PA handoff from source loss. The bridge supplies fixed codec/QoS/channel storage and forwards native ISO events to BAP stream callbacks. It is not wired to live PA/radio events, does not implement official BAP sink functions or Assistant control, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
 
 ### Optional component diagnostics
 

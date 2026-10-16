@@ -178,3 +178,32 @@ those actual include directories and supplies the pinned Kconfig default 1 only
 when undefined; it does not enable stock Audio/ISO or a BASS service. Both single
 and dual encoded target builds with the option ON PASS without compiler warnings.
 No live backend wiring, firmware flashing or BAP interoperability qualified.
+
+## BAP stream binding through the native relay, 2026-10-16
+
+New bridge suite uses actual SDK BAP/ISO types, the real native ISO relay and
+fixed sink state, with simulated OS/time services and no radio. Nine isolated
+scenarios cover clean paired reception, pending cancellation, path failure,
+wrong SDU length, foreign-task/ISR callbacks, refused BIG sync, pointer-ownership
+violation, clean reuse and single selected BIS2 at24kHz/60bytes. Generated codec
+LTV round-trips through the independent BASE parser. Paired lost/valid data,
+sequence wrap and matching timestamps are forwarded unchanged; selected BIS2's
+synchronization reference normalizes to the common BIG time.
+
+Failures request retirement without early stopped callbacks. Accepted pending
+cancellation notifies disconnected then stopped for every stream, even without
+started. Release during callbacks, before native detach, after pointer ownership
+changes or with a failed cleanup receipt is refused; storage/pointers remain
+retained. Successful release restores original application codec/QoS pointers.
+Tests cover reuse and no premature release, not actual RTOS concurrency or RF.
+
+Review found and removed a timeout-based ownership inference: the bridge now
+uses an explicit native owner query. Its suite compiles with fallback silence0
+to ensure that valid configuration does not prevent owner-side BIG sync. No
+controller layouts or undocumented ABI declarations introduced.
+
+Final gate: all 25 receiver suites, nine bridge scenarios and six API-checker tests
+PASS. Single/dual encoded builds with the experimental bridge enabled and player
+regression with it disabled PASS without compiler warnings. Installed firmware
+was not changed. These are host/build checks, not live BAP startup, callback-load,
+stack-headroom, PA handoff or interoperability qualification.

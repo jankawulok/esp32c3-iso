@@ -1,0 +1,203 @@
+/* Real source bridge + ISO relay. OS/time are simulated; no radio execution. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "freertos/task.h"
+#include "c3_bap_stream_binding.h"
+#include "c3_native_iso_relay.h"
+static int owner_task,other_task,isr;
+static TaskHandle_t task=&owner_task;
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
+int xPortInIsrContext(void){return isr;}
+void vTaskDelay(TickType_t ticks){(void)ticks;}
+int64_t esp_timer_get_time(void){return 1000;}
+static c3_bap_stream_binding_t binding;
+static c3_bap_sink_state_t sink;
+static esp_ble_audio_bap_stream_t streams[2];
+static unsigned connects[2],starts[2],receives[2],disconnects[2],stops[2];
+static esp_ble_iso_recv_info_t last[2];
+static unsigned channel_count=2,first_bis=1,expected_sdu=100;
+static unsigned index_of(esp_ble_audio_bap_stream_t *s)
+{assert(s==&streams[0] || s==&streams[1]);return s==&streams[1];}
+static void connected(esp_ble_audio_bap_stream_t *s)
+{
+    unsigned i=index_of(s);
+    assert(!starts[i] && ++connects[i]==1 && sink.phase==C3_BAP_SINK_ACTIVE);
+    assert(s->iso==binding.channels[i] && s->codec_cfg==&binding.slots[i].codec);
+    assert(s->qos->sdu==expected_sdu && s->qos->interval==10000 && s->qos->pd==40000);
+    assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE);
+}
+static void started(esp_ble_audio_bap_stream_t *s)
+{
+    unsigned i=index_of(s);assert(connects[i]==1 && ++starts[i]==1);
+    esp_ble_iso_info_t info;
+    assert(esp_ble_iso_chan_get_info(s->iso,&info)==ESP_OK && info.sync_receiver.bis_number==first_bis+i);
+}
+static void receive(esp_ble_audio_bap_stream_t *s,const esp_ble_iso_recv_info_t *info,
+    const uint8_t *payload,uint16_t length)
+{
+    unsigned i=index_of(s);
+    for(unsigned c=0;c<channel_count;c++)assert(starts[c]==1);
+    assert(!stops[i]);
+    assert((payload && length==expected_sdu && payload[0]==i+1) || (!payload && !length));
+    assert(info->flags & ESP_BLE_ISO_FLAGS_TS);
+    ++receives[i];last[i]=*info;
+}
+static void disconnected(esp_ble_audio_bap_stream_t *s,uint8_t reason)
+{
+    (void)reason;unsigned i=index_of(s);
+    assert(!stops[i] && ++disconnects[i]==1 && sink.phase==C3_BAP_SINK_STOPPING);
+    assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE);
+}
+static void stopped(esp_ble_audio_bap_stream_t *s,uint8_t reason)
+{(void)reason;unsigned i=index_of(s);assert(disconnects[i]==1 && ++stops[i]==1);}
+static esp_ble_audio_bap_stream_ops_t ops={.connected=connected,.started=started,
+    .recv=receive,.disconnected=disconnected,.stopped=stopped};
+static c3_bis_rx_candidate_t candidate(void)
+{
+    c3_bis_rx_candidate_t m={.biginfo={.num_bis=2,.phy=1,.bn=1,.irc=3,.nse=3,
+        .iso_interval=8,.sdu_interval_us=10000,.max_sdu=100,.max_pdu=100,
+        .sub_interval_us=1198,.bis_spacing_us=3594},.bis2_supported=true};
+    m.bis1_base=(c3_base_selection_t){.bis_index=1,.total_bis=2,.sample_rate_hz=48000,
+        .frame_bytes=100,.channel_allocation=1,.presentation_delay_us=40000};
+    m.bis2_base=m.bis1_base;m.bis2_base.bis_index=2;m.bis2_base.channel_allocation=2;
+    m.base=m.bis1_base;return m;
+}
+static void run(const char *scenario)
+{
+    memset(connects,0,sizeof connects);memset(starts,0,sizeof starts);
+    memset(receives,0,sizeof receives);memset(disconnects,0,sizeof disconnects);memset(stops,0,sizeof stops);
+    esp_ble_audio_codec_cfg_t saved_codec={0};esp_ble_audio_bap_qos_cfg_t saved_qos={0};
+    for(unsigned i=0;i<2;i++)streams[i]=(esp_ble_audio_bap_stream_t){.ops=&ops,
+        .codec_cfg=&saved_codec,.qos=&saved_qos};
+    c3_broadcast_source_t source={.sid=1};uint32_t generation;
+    assert(c3_bap_sink_open(&sink,&source,0x123456,1,&generation)==ESP_OK);
+    c3_bis_rx_candidate_t m=candidate();
+    assert(c3_bap_sink_offer(&sink,generation,1,&m)==ESP_OK);
+    esp_ble_audio_bap_stream_t *list[]={&streams[0],&streams[1]};
+    assert(c3_bap_sink_select(&sink,generation,6,list,2)==ESP_OK);
+    assert(c3_bap_stream_binding_prepare(&binding,&sink,generation,0)==ESP_ERR_INVALID_ARG);
+    assert(streams[0].codec_cfg==&saved_codec && !streams[0].iso);
+    assert(c3_bap_stream_binding_prepare(&binding,&sink,generation,100)==ESP_OK);
+    assert(c3_bap_stream_binding_prepare(&binding,&sink,generation,100)==ESP_ERR_INVALID_STATE);
+    /* Wire configuration round-trips through our existing BASE parser. */
+    const uint8_t expected[19]={2,1,8,2,2,1,5,3,1,0,0,0,3,4,100,0,2,5,1};
+    assert(!memcmp(streams[0].codec_cfg->data,expected,sizeof expected));
+    assert(streams[1].codec_cfg->data[8]==2 && streams[1].codec_cfg->data_len==19);
+    uint8_t base[33]={0x40,0x9c,0,1,1,6,0,0,0,0,19};
+    memcpy(base+11,streams[0].codec_cfg->data,19);base[31]=1;
+    c3_base_selection_t decoded;
+    assert(c3_base_select(base,sizeof base,1,1,&decoded)==C3_BASE_OK);
+    assert(decoded.sample_rate_hz==48000 && decoded.frame_bytes==100 && decoded.channel_allocation==1);
+
+    assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
+    assert(c3_bap_stream_binding_sync(&binding)==ESP_ERR_INVALID_STATE);
+    assert(c3_native_iso_relay_bind(NULL)==ESP_OK);
+    assert(c3_native_iso_relay_owner_ready() && c3_native_iso_relay_timeout_ms()==0);
+    bool failed_sync=!strcmp(scenario,"failed_sync");
+    c3_native_iso_relay_publish_sync(failed_sync?2:1);
+    if(failed_sync) {
+        assert(c3_bap_stream_binding_sync(&binding)==ESP_ERR_NOT_FOUND && !binding.accepted);
+        assert(c3_bap_sink_stop(&sink,generation)==ESP_OK);
+        c3_native_iso_relay_unbind();
+    } else {
+        assert(c3_bap_stream_binding_sync(&binding)==ESP_OK && binding.accepted);
+        assert(c3_bap_stream_binding_sync(&binding)==ESP_ERR_INVALID_STATE);
+        bool pending=!strcmp(scenario,"pending");
+        if(!pending) {
+            if(!strcmp(scenario,"foreign")) {
+                task=&other_task;
+                assert(c3_bap_stream_binding_sync(&binding)==ESP_ERR_INVALID_STATE);
+                binding.channels[0]->ops->connected(binding.channels[0]);
+                task=&owner_task;isr=1;
+                binding.channels[0]->ops->connected(binding.channels[0]);isr=0;
+                assert(!connects[0] && !binding.connected_mask);
+            }
+            assert(c3_bap_sink_arm_handoff(&sink,generation)==ESP_OK);
+            assert(c3_bap_sink_pa_end(&sink,generation,1,true)==ESP_OK);
+            assert(c3_native_iso_relay_configure_size(&m.biginfo,100)==ESP_OK);
+            c3_bis_receiver_receiving();
+            if(!strcmp(scenario,"path_error"))binding.slots[0].codec.ctlr_transcode=true;
+            uint8_t payload[2][100]={{1},{2}};
+            c3_bis_receiver_frame_t frame={.valid=true,.payload=payload[0],.length=100,
+                .event_counter=65535,.anchor_hus=C3_BIS_SDU_CLOCK_WRAP-10000};
+            c3_native_iso_relay_frame_bis(1,&frame);
+            if(!strcmp(scenario,"path_error")) {
+                assert(binding.error==ESP_ERR_NOT_SUPPORTED && !starts[0] && !receives[0]);
+                assert(c3_bis_receiver_stop_requested());
+            } else {
+                frame.payload=payload[1];c3_native_iso_relay_frame_bis(2,&frame);
+                assert(receives[0]==1 && receives[1]==1 && last[0].ts==last[1].ts);
+                if(!strcmp(scenario,"bad_frame")) {
+                    frame.payload=payload[0];frame.event_counter=0;frame.anchor_hus=10000;frame.length=99;
+                    c3_native_iso_relay_frame_bis(1,&frame);
+                    assert(binding.error==ESP_ERR_INVALID_ARG && receives[0]==1);
+                } else {
+                    frame.payload=NULL;frame.length=0;frame.valid=false;
+                    frame.event_counter=0;frame.anchor_hus=10000;
+                    c3_native_iso_relay_frame_bis(1,&frame);
+                    frame.payload=payload[1];frame.length=100;frame.valid=true;frame.selected_subevent=2;
+                    c3_native_iso_relay_frame_bis(2,&frame);
+                    assert(receives[0]==2 && receives[1]==2 && last[0].seq_num==1 && last[1].seq_num==1);
+                    assert(last[0].ts==last[1].ts && !binding.error);
+                }
+            }
+        }
+        if(!c3_bis_receiver_stop_requested())assert(esp_ble_iso_big_terminate(binding.big)==ESP_OK);
+        assert(!stops[0] && !stops[1]);
+        c3_native_iso_relay_disconnected(0x08);
+        assert(stops[0]==1 && stops[1]==1);
+        assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE); /* Still attached, including pending. */
+        c3_native_iso_relay_unbind();
+    }
+    assert(c3_bap_stream_binding_release(&binding,false)==ESP_FAIL && binding.in_use && sink.streams[0]);
+    if(!strcmp(scenario,"mutation")) {
+        streams[0].iso=NULL;
+        assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE && binding.in_use);
+        streams[0].iso=binding.channels[0];
+    }
+    assert(c3_bap_stream_binding_release(&binding,true)==ESP_OK);
+    assert(!binding.in_use && sink.phase==C3_BAP_SINK_RETIRED);
+    for(unsigned i=0;i<2;i++)assert(!streams[i].iso && streams[i].codec_cfg==&saved_codec && streams[i].qos==&saved_qos);
+    assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE);
+    c3_bis_receiver_finish(true);
+}
+static void single_bis2(void)
+{
+    channel_count=1;first_bis=2;expected_sdu=60;
+    streams[0]=(esp_ble_audio_bap_stream_t){.ops=&ops};
+    c3_broadcast_source_t source={.sid=1};uint32_t generation;
+    assert(c3_bap_sink_open(&sink,&source,1,1,&generation)==ESP_OK);
+    c3_bis_rx_candidate_t m=candidate();
+    m.bis2_base.sample_rate_hz=24000;m.bis2_base.frame_bytes=60;
+    assert(c3_bap_sink_offer(&sink,generation,1,&m)==ESP_OK);
+    esp_ble_audio_bap_stream_t *list[]={&streams[0]};
+    assert(c3_bap_sink_select(&sink,generation,4,list,1)==ESP_OK);
+    assert(c3_bap_stream_binding_prepare(&binding,&sink,generation,100)==ESP_OK);
+    assert(streams[0].codec_cfg->data[2]==ESP_BLE_AUDIO_CODEC_CFG_FREQ_24KHZ);
+    assert(streams[0].codec_cfg->data[8]==2 && streams[0].codec_cfg->data[14]==60);
+    assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
+    assert(c3_native_iso_relay_bind(NULL)==ESP_OK);c3_native_iso_relay_publish_sync(1);
+    assert(c3_bap_stream_binding_sync(&binding)==ESP_OK);
+    assert(c3_bap_sink_arm_handoff(&sink,generation)==ESP_OK);
+    assert(c3_bap_sink_pa_end(&sink,generation,1,true)==ESP_OK);
+    assert(c3_native_iso_relay_configure_size(&m.biginfo,60)==ESP_OK);
+    c3_bis_receiver_receiving();
+    uint8_t payload[60]={1};
+    c3_bis_receiver_frame_t frame={.valid=true,.payload=payload,.length=60,
+        .event_counter=9,.anchor_hus=100000+2*3594};
+    c3_native_iso_relay_frame_bis(2,&frame);
+    assert(receives[0]==1 && last[0].ts==56434 && !binding.error);
+    assert(esp_ble_iso_big_terminate(binding.big)==ESP_OK);
+    c3_native_iso_relay_disconnected(0x16);c3_native_iso_relay_unbind();
+    assert(stops[0]==1 && c3_bap_stream_binding_release(&binding,true)==ESP_OK);
+    assert(!streams[0].iso && !streams[0].codec_cfg && !streams[0].qos);
+    c3_bis_receiver_finish(true);
+}
+int main(int argc,char **argv)
+{
+    assert(argc==2);
+    if(!strcmp(argv[1],"single2"))single_bis2();else run(argv[1]);
+    if(!strcmp(argv[1],"reuse")){run("clean");assert(sink.generation==2);}
+    printf("BAP stream binding %s: PASS\n",argv[1]);
+}

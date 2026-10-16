@@ -14,6 +14,7 @@ static bool is_owner(void)
     TaskHandle_t owner=atomic_load_explicit(&owner_task,memory_order_acquire);
     return owner && owner==xTaskGetCurrentTaskHandle();
 }
+bool c3_native_iso_relay_owner_ready(void) { return is_owner(); }
 static esp_ble_iso_chan_t *bound_channel;
 static esp_ble_iso_chan_t *second_channel;
 static struct bt_conn second_connection;

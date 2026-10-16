@@ -255,3 +255,20 @@ builds with the experimental state model enabled pass without compiler warnings.
 Full public BAP header compilation uses the pinned subgroup bound without enabling
 stock BASS/Audio. Next: stable codec/QoS/ISO bindings and tagged acquisition events
 into this state model, followed by callback ordering and complete cleanup tests.
+
+## Source-level BAP stream binding, 2026-10-16
+
+Added fixed codec/LTV, BAP QoS and native ISO channel storage for selected streams.
+Official BIG sync and native relay callbacks now drive public BAP stream
+connected/started/receive/disconnected/stopped notifications through this opt-in
+bridge. Default path setup precedes started; SDU metadata is forwarded unchanged.
+The bridge rejects foreign/ISR access, retains failed retirement and requires
+native detach before pointer restoration/reuse, including pending cancellation.
+It does not fabricate opaque endpoints/groups or preserve BASE codec metadata.
+Live discovery/acquisition wiring and official BAP sink entry points remain next;
+installed player unchanged.
+
+Validation: 25 host suites (nine isolated bridge scenarios), six API-checker tests
+and single/dual encoded plus player target builds pass without compiler warnings.
+The bridge's owner gate is independent of optional timeout policy, explicitly
+tested with fallback silence disabled. No flashing or live acquisition wiring.
