@@ -46,6 +46,10 @@ These functions return explicit unsupported errors for otherwise accepted argume
 
 Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header. Reusing the official BAP sink also requires host-layer integration beyond these public functions; see the [BAP integration audit](docs/reverse_engineering/bap_sink_integration.md).
 
+### Experimental BAP adapter work
+
+An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection and default HCI/transparent data-path helpers using actual SDK types. It does not implement official BAP sink functions, PA lifecycle or Assistant control, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
+
 ### Optional component diagnostics
 
 `c3_native_receiver_get_rx_stats` is a component extension, not an official Espressif function, and does not increase the 8/21 coverage. It exposes independent per-channel valid/lost SDUs, later-copy recovery, duplicate/stale sequence rejection, callback counts/bytes and latest delivered ISO metadata. Query it from the receiver owner task after configuration and before detach; publish a fixed snapshot for logging elsewhere. Counters reset on successful attachment. See [integration](docs/integration.md#optional-receive-statistics) for counting semantics and restrictions.

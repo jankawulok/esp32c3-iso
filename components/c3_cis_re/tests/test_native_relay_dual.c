@@ -4,6 +4,7 @@
 #include "freertos/task.h"
 #include "c3_native_iso_relay.h"
 #include "c3_native_receiver_stats.h"
+#include "c3_bap_rx_contract.h"
 static int owner;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &owner;}
 int xPortInIsrContext(void){return 0;}
@@ -13,8 +14,7 @@ static esp_ble_iso_chan_t channels[2];
 static esp_ble_iso_big_t *big;
 static unsigned received[2],connected_count,disconnected_count,started_count,stopped_count;
 static esp_ble_iso_recv_info_t last[2];
-static const esp_ble_iso_chan_path_t path={.pid=ESP_BLE_ISO_DATA_PATH_HCI,
-    .format=ESP_BLE_ISO_CODING_FORMAT_TRANSPARENT};
+static esp_ble_iso_chan_path_t path;
 static unsigned index_of(esp_ble_iso_chan_t *ch)
 {assert(ch==&channels[0] || ch==&channels[1]);return ch==&channels[1];}
 static void connected(esp_ble_iso_chan_t *ch)
@@ -50,6 +50,10 @@ static void stopped(esp_ble_iso_big_t *value,uint8_t reason)
 {assert(value==big && reason==BT_HCI_ERR_LOCALHOST_TERM_CONN && disconnected_count==2);++stopped_count;}
 int main(void)
 {
+    esp_ble_audio_codec_cfg_t codec={.path_id=ESP_BLE_ISO_DATA_PATH_HCI,.id=6};
+    assert(c3_bap_rx_path(&codec,&path)==ESP_OK);
+    c3_bap_rx_selection_t selected;
+    assert(c3_bap_rx_select(6u,6u,2u,&selected)==ESP_OK);
     esp_ble_iso_chan_io_qos_t rx={.sdu=100,.phy=ESP_BLE_ISO_PHY_2M};
     esp_ble_iso_chan_qos_t qos={.rx=&rx,.num_subevents=3};
     esp_ble_iso_chan_ops_t ops={.recv=receive,.connected=connected,.disconnected=disconnected};
@@ -60,7 +64,7 @@ int main(void)
     assert(c3_native_iso_relay_bind(NULL)==ESP_OK);
     c3_native_iso_relay_publish_sync(1);
     esp_ble_iso_chan_t *list[]={&channels[0],&channels[1]};
-    esp_ble_iso_big_sync_param_t request={.bis_channels=list,.num_bis=2,.bis_bitfield=3,.mse=3,.sync_timeout=100};
+    esp_ble_iso_big_sync_param_t request={.bis_channels=list,.num_bis=selected.count,.bis_bitfield=selected.iso_mask,.mse=3,.sync_timeout=100};
     assert(esp_ble_iso_big_sync(1,&request,&big)==ESP_OK && big);
     assert(c3_native_iso_relay_channel_count()==2);
     c3_biginfo_t info={.num_bis=2,.phy=1,.bn=1,.irc=3,.nse=3,.iso_interval=8,

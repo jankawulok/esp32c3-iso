@@ -53,3 +53,32 @@ mismatch with the C3 build. See the [BAP integration audit](reverse_engineering/
 for the call chain, source/archive evidence, mask/task/lifetime/data-path gaps,
 and proposed implementation order. This is a host integration issue, not new
 evidence against C3 BIS radio feasibility. No BAP adapter is implemented yet.
+
+### Experimental source-level BAP admission helpers
+
+`-DC3_CIS_RE_BAP_RX_CONTRACT=ON` builds `c3_bap_rx_contract.c` and exports the
+pinned SDK's audio header include directories. It does not enable stock
+`CONFIG_BT_AUDIO`/`CONFIG_BT_ISO`, link the H4 archive or provide BAP sink symbols.
+The option requires the component native receiver backend; default is OFF.
+
+`c3_bap_rx_select(requested, available, capacity, &selection)` translates BAP
+BIS-index masks to ISO masks and ascending stream order for BIS1/2. For example,
+BAP6 -> ISO3, BIS order1/2. Explicit requests never silently drop a requested
+channel. `UINT32_MAX` requests no preference: choose the lowest supported BIS
+for capacity1, or available BIS1/2 for capacity2. `available` must be a concrete
+nonzero BASE mask with bit0 clear; a zero request means stop at the BAP layer
+and is not a sync selection. Unsupported BIS indexes are rejected. This is a
+storage/selection check, not hardware/profile admission.
+
+`c3_bap_rx_path(&codec, &path)` uses actual `esp_ble_audio_codec_cfg_t` and
+`esp_ble_iso_chan_path_t`. HCI with controller transcoding disabled maps to a
+zero-initialized transparent ISO path. LC3 codec configuration bytes stay in the
+host and are not passed as controller codec configuration. Vendor paths and
+controller transcoding are rejected. BASE/LC3/radio compatibility still needs
+the existing profile validators. Both helpers leave outputs unchanged on error,
+allocate nothing and do not mutate caller codec data or controller state.
+
+These helpers are a small part of a future source-compatible BAP receiver;
+PA identity, source metadata/lifetime, stream objects, task dispatch, sink
+creation and deletion are not implemented by them. Official ISO coverage remains
+8/21; there is no new official BAP API coverage claim.

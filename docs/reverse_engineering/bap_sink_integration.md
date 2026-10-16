@@ -187,3 +187,21 @@ changed. A compatible source-level BAP receiver port remains the preferred route
 to investigate first; selective archive retargeting remains an alternative with
 unresolved ISA, complete call-graph, layout/table and allocation requirements.
 The demonstrated float-ABI link failure remains in force.
+
+## First source-level boundary implementation, 2026-10-16
+
+Added optional `c3_bap_rx_contract` using actual SDK public codec/ISO types, with
+no H4 archive or opaque object reconstruction. Its two pure functions select
+BIS1/2 and convert mask conventions, and construct the evidenced default
+HCI/non-transcoding path. NO_PREF selection is deterministic; explicit overcapacity
+or unavailable/unsupported requests cannot silently select another channel.
+Tests also verify rejected requests leave outputs unchanged.
+
+The actual paired ISO relay host fixture now obtains both its sync mask and path
+through these helpers before calling official ISO APIs. This exercises the
+BAP6 -> ISO3 boundary, both connections and path operations, equal timestamps,
+independent SDU sequences and deferred cleanup notifications with the real relay.
+It does not execute BAP library code or implement its PA/listener/object layer.
+Next concrete boundary: fixed source-level sink state holding a selected source,
+BASE/BIGInfo and stable streams, with explicit physical-PA handoff vs source-loss
+states; prepare its lifecycle contract before exposing any official BAP symbol.

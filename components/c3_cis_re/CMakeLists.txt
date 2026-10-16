@@ -723,6 +723,16 @@ if(C3_CIS_RE_NATIVE_BACKEND)
         target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
     endif()
 endif()
+option(C3_CIS_RE_BAP_RX_CONTRACT "Experimental source-level BAP mask/path helpers; not a BAP sink" OFF)
+if(C3_CIS_RE_BAP_RX_CONTRACT)
+    if(NOT C3_CIS_RE_NATIVE_BACKEND)
+        message(FATAL_ERROR "BAP receiver helpers require native receiver headers/backend")
+    endif()
+    target_include_directories(${COMPONENT_LIB} PUBLIC
+        "${IDF_PATH}/components/bt/esp_ble_audio/api/include"
+        "${IDF_PATH}/components/bt/esp_ble_audio/include")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bap_rx_contract.c")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_BACKEND=$<BOOL:${C3_CIS_RE_NATIVE_BACKEND}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_CONTRACT_PROBE=$<BOOL:${C3_CIS_RE_NATIVE_CONTRACT_PROBE}>)
 

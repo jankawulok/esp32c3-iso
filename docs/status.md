@@ -225,3 +225,17 @@ shows the capture bank overlaps live data. Raw I/Q is a possible isolated RF
 diagnostic, not an ISO implementation or safe drop-in player feature. See
 reverse_engineering/c3_raw_iq_capture.md. No firmware changed/flashed; no MMIO
 writes. Next implementation route remains a compatible source-level BAP subset.
+
+## Source-level BAP mask/path implementation, 2026-10-16
+
+Added opt-in allocation-free BAP admission helpers using actual public SDK types:
+BIS mask/ascending stream selection for BIS1/2, plus default HCI/transparent path
+mapping. NO_PREF is deterministic; explicit unsupported/overcapacity requests
+are rejected without changing outputs. These are component extensions, not a
+complete BAP sink or new official API functions. No stock Audio/ISO configuration
+or H4 archive is enabled. The existing paired relay host test now uses these
+helpers to request/configure its real ISO channels. Installed firmware unchanged.
+
+Validation: 23 host suites and six coverage-checker tests pass. Single/dual encoded
+builds with helpers ON and player regression with helpers OFF pass without compiler
+warnings. No flashing or runtime qualification; default option remains OFF.

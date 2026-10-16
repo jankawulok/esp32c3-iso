@@ -147,3 +147,18 @@ Read-only nm/objdump of local C3 librftest adctrig corroborates external SDR
 capture-control/SRAM-owner addresses; link-map comparison confirms capture SRAM
 would overlap the player's live data. External SDR code was not executed.
 No device interaction, new asserts/crashes, RF/PHY changes or firmware flashing.
+
+## Source-level BAP mask/path helpers, 2026-10-16
+
+CONFIRMED: all 23 receiver host suites plus six API-checker tests PASS. New helper
+checks cover BAP/ISO mask conversion, ascending stream order, deterministic
+NO_PREF selection, explicit overcapacity/unavailable/unsupported rejection and
+unchanged error outputs. Path tests use actual SDK codec/path types: codec LTV
+is not copied into a transparent controller path; controller transcoding/vendor
+paths are rejected. The actual paired ISO relay test now builds its request and
+path through these helpers before running existing lifecycle/timestamp checks.
+
+Single and dual encoded firmware builds with C3_CIS_RE_BAP_RX_CONTRACT=ON PASS
+without compiler warnings; player regression with option OFF PASS. Default stays
+OFF, player local stream-adapter option remains ON, no flash. No BAP sink creation,
+stock object adaptation, PA/ACL coexistence or library execution was tested.
