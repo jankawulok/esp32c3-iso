@@ -272,3 +272,17 @@ Validation: 25 host suites (nine isolated bridge scenarios), six API-checker tes
 and single/dual encoded plus player target builds pass without compiler warnings.
 The bridge's owner gate is independent of optional timeout policy, explicitly
 tested with fallback silence disabled. No flashing or live acquisition wiring.
+
+## BAP source-tagged event admission, 2026-10-16
+
+Added an owner-side dispatcher for parsed metadata, real PA loss and confirmed
+local PA release. Generation, PA handle, Broadcast_ID and advertiser address,
+address type and SID must all match before a state transition. Rejected and
+repeated release events leave state unchanged. This remains opt-in and is not
+wired into the live discovery/player path; official BAP sink entry points are
+still pending. Metadata pointers are borrowed during dispatch only.
+
+Validation: all 25 host suites and six API-checker tests pass; the single-BIS
+encoded target with BAP contract enabled builds successfully. No radio changes
+or flashing. Next: integrate the acquisition receipt and reconcile its final
+post-release metadata refresh before enabling live BAP stream startup.

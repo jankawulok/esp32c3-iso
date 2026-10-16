@@ -143,3 +143,23 @@ Generations reject mismatched retained contexts; they do not make it safe to
 reuse channel memory while an old callback can still run. Confirmed quiescence
 and native detach remain mandatory before binding reuse. Callback metadata and
 codec/QoS storage must remain retained after any failed release.
+
+### Source-tagged owner events
+
+`c3_bap_sink_dispatch()` admits parsed metadata and PA lifecycle events only
+when generation, PA handle, Broadcast_ID and exact advertiser address/type/SID
+match the open sink. Metadata dispatch reuses the existing profile/freshness
+validation. Invalid events leave the model unchanged. This is a task-side
+adapter; it does not introduce another GAP callback or queue consumer.
+
+The producer must capture the generation and source when issuing/queuing work.
+For queued metadata it must retain a candidate copy until dispatch; the event's
+metadata pointer is borrowed, not an owning queue payload. A real PA-loss event
+stops the model even if local handoff was armed. `HANDOFF_RELEASED` is admitted
+only after arming and must originate from the successful owned acquisition
+release receipt, never from an inferred HCI reason. Duplicate release is rejected.
+
+This adds the event admission boundary, not live acquisition wiring. The
+existing discovery handoff refreshes metadata after releasing PA; integration
+must reconcile that final snapshot with the binding's selected profile before
+starting radio jobs. Official BAP sink functions remain unimplemented.

@@ -39,7 +39,7 @@ cases = {
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
         "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
-    "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c",
+    "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_broadcast_select.c",
         "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
     "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",

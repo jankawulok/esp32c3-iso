@@ -35,7 +35,27 @@ int main(void)
     assert(!memcmp(&s,&saved,sizeof s));
     m=metadata();
     assert(c3_bap_sink_offer(&s,generation,8,&m)==ESP_ERR_INVALID_STATE);
-    assert(c3_bap_sink_offer(&s,generation,7,&m)==ESP_OK);
+    c3_bap_sink_event_t event={.kind=C3_BAP_SINK_EVENT_METADATA,
+        .generation=generation,.broadcast_id=0x123456,.pa_handle=7,.source=source,.metadata=&m};
+    c3_bap_sink_event_t wrong=event;
+    for(unsigned field=0;field<7;field++) {
+        wrong=event;
+        switch(field) {
+        case 0:wrong.generation++;break;
+        case 1:wrong.broadcast_id++;break;
+        case 2:wrong.pa_handle++;break;
+        case 3:wrong.source.address[0]++;break;
+        case 4:wrong.source.address_type=0;break;
+        case 5:wrong.source.sid++;break;
+        default:wrong.broadcast_id|=0x1000000u;break;
+        }
+        assert(c3_bap_sink_dispatch(&s,&wrong)==ESP_ERR_INVALID_STATE);
+        assert(!memcmp(&s,&saved,sizeof s));
+    }
+    wrong=event;wrong.kind=(c3_bap_sink_event_kind_t)99;
+    assert(c3_bap_sink_dispatch(&s,&wrong)==ESP_ERR_INVALID_ARG);
+    assert(!memcmp(&s,&saved,sizeof s));
+    assert(c3_bap_sink_dispatch(&s,&event)==ESP_OK);
     assert(s.phase==C3_BAP_SINK_READY && s.available_bap_mask==6);
     saved=s;m.biginfo.framed=1;
     assert(c3_bap_sink_offer(&s,generation,7,&m)!=ESP_OK && !memcmp(&s,&saved,sizeof s));
@@ -62,7 +82,15 @@ int main(void)
     assert(s.profiles[0].bis_index==1 && s.profiles[1].bis_index==2);
     assert(c3_bap_sink_connected(&s,generation)==ESP_ERR_INVALID_STATE);
     assert(c3_bap_sink_arm_handoff(&s,generation)==ESP_OK);
-    assert(c3_bap_sink_pa_end(&s,generation,7,true)==ESP_OK);
+    event.kind=C3_BAP_SINK_EVENT_HANDOFF_RELEASED;
+    saved=s;
+    assert(c3_bap_sink_dispatch(&s,&event)==ESP_ERR_INVALID_ARG);
+    assert(!memcmp(&s,&saved,sizeof s));
+    event.metadata=NULL;
+    assert(c3_bap_sink_dispatch(&s,&event)==ESP_OK);
+    saved=s;
+    assert(c3_bap_sink_dispatch(&s,&event)==ESP_ERR_INVALID_STATE);
+    assert(!memcmp(&s,&saved,sizeof s));
     assert(!s.pa_active && s.phase==C3_BAP_SINK_PENDING && s.streams[1]==&right);
     assert(c3_bap_sink_connected(&s,generation)==ESP_OK && s.phase==C3_BAP_SINK_ACTIVE);
     assert(c3_bap_sink_retire(&s,generation,true)==ESP_ERR_INVALID_STATE);
@@ -82,7 +110,9 @@ int main(void)
     assert(c3_bap_sink_select(&s,next,4,streams,1)==ESP_OK);
     assert(s.selection.count==1 && s.selection.bis[0]==2 && s.profiles[0].bis_index==2);
     assert(c3_bap_sink_arm_handoff(&s,next)==ESP_OK);
-    assert(c3_bap_sink_pa_end(&s,next,7,false)==ESP_OK && s.phase==C3_BAP_SINK_STOPPING);
+    event=(c3_bap_sink_event_t){.kind=C3_BAP_SINK_EVENT_PA_LOST,
+        .generation=next,.broadcast_id=0x654321,.pa_handle=7,.source=source};
+    assert(c3_bap_sink_dispatch(&s,&event)==ESP_OK && s.phase==C3_BAP_SINK_STOPPING);
     assert(s.streams[0]==&left && !s.handoff_armed);
     assert(c3_bap_sink_connected(&s,next)==ESP_ERR_INVALID_STATE);
     assert(c3_bap_sink_retire(&s,next,true)==ESP_OK);

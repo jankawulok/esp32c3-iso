@@ -4,6 +4,24 @@ static bool current(const c3_bap_sink_state_t *s,uint32_t generation)
     return s && generation && s->generation==generation &&
         s->phase!=C3_BAP_SINK_EMPTY && s->phase!=C3_BAP_SINK_RETIRED;
 }
+esp_err_t c3_bap_sink_dispatch(c3_bap_sink_state_t *s,const c3_bap_sink_event_t *event)
+{
+    if(!event)return ESP_ERR_INVALID_ARG;
+    if(!current(s,event->generation) || s->pa_handle!=event->pa_handle ||
+        !c3_broadcast_source_match(event->broadcast_id,&event->source,
+            s->broadcast_id,&s->source))return ESP_ERR_INVALID_STATE;
+    switch(event->kind) {
+    case C3_BAP_SINK_EVENT_METADATA:
+        return c3_bap_sink_offer(s,event->generation,event->pa_handle,event->metadata);
+    case C3_BAP_SINK_EVENT_PA_LOST:
+    case C3_BAP_SINK_EVENT_HANDOFF_RELEASED:
+        if(event->metadata)return ESP_ERR_INVALID_ARG;
+        return c3_bap_sink_pa_end(s,event->generation,event->pa_handle,
+            event->kind==C3_BAP_SINK_EVENT_HANDOFF_RELEASED);
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+}
 esp_err_t c3_bap_sink_open(c3_bap_sink_state_t *s,const c3_broadcast_source_t *source,
     uint32_t id,uint16_t handle,uint32_t *generation)
 {

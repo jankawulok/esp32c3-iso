@@ -207,3 +207,14 @@ PASS. Single/dual encoded builds with the experimental bridge enabled and player
 regression with it disabled PASS without compiler warnings. Installed firmware
 was not changed. These are host/build checks, not live BAP startup, callback-load,
 stack-headroom, PA handoff or interoperability qualification.
+
+### 2026-10-16: BAP event admission
+
+CONFIRMED (host): mismatched generation, PA handle, Broadcast_ID, advertiser
+address/type/SID and out-of-range ID cannot mutate the sink model. Unknown event
+kinds and metadata attached to a release are rejected. Confirmed armed release
+preserves pending state, duplicate release is rejected, and real loss stops even
+an armed handoff. Existing stream-binding lifecycle scenarios remain passing.
+All 25 host suites and six API-checker tests pass. Single encoded C3 target build
+with `C3_CIS_RE_BAP_RX_CONTRACT=ON` passes. SDK/controller pin unchanged from the
+preceding entry; no hardware test or flash, no new ABI or RF claims.

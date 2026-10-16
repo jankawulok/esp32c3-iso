@@ -34,6 +34,25 @@ esp_err_t c3_bap_sink_open(c3_bap_sink_state_t *,const c3_broadcast_source_t *,
  * Revalidates admitted profiles. Caller must match source before offering. */
 esp_err_t c3_bap_sink_offer(c3_bap_sink_state_t *,uint32_t generation,uint16_t pa_handle,
     const c3_bis_rx_candidate_t *);
+/* Owner-side event envelope. Capture identity/generation when producing an
+ * event, not when draining it. Metadata is borrowed only during dispatch;
+ * asynchronous queues must own their candidate copy separately. */
+typedef enum {
+    C3_BAP_SINK_EVENT_METADATA,
+    C3_BAP_SINK_EVENT_PA_LOST,
+    C3_BAP_SINK_EVENT_HANDOFF_RELEASED
+} c3_bap_sink_event_kind_t;
+typedef struct {
+    c3_bap_sink_event_kind_t kind;
+    uint32_t generation,broadcast_id;
+    uint16_t pa_handle;
+    c3_broadcast_source_t source;
+    const c3_bis_rx_candidate_t *metadata;
+} c3_bap_sink_event_t;
+/* HANDOFF_RELEASED requires the successful owned acquisition release receipt;
+ * it is not a translation of a generic PA-lost notification or HCI reason.
+ * All rejected events leave sink state unchanged. No callback dispatch here. */
+esp_err_t c3_bap_sink_dispatch(c3_bap_sink_state_t *,const c3_bap_sink_event_t *);
 esp_err_t c3_bap_sink_select(c3_bap_sink_state_t *,uint32_t generation,
     uint32_t requested_bap_mask,esp_ble_audio_bap_stream_t *const streams[],uint8_t capacity);
 esp_err_t c3_bap_sink_arm_handoff(c3_bap_sink_state_t *,uint32_t generation);
