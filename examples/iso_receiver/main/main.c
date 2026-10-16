@@ -16,11 +16,24 @@
 #include "esp_timer.h"
 #include <stdatomic.h>
 #include <inttypes.h>
+#if C3_ISO_RECEIVER_BAP_STREAMS
+#include "bap_frontend.h"
+#endif
 static c3_bis_acquisition_t acquisition;
 static c3_native_receiver_owner_t owner;
 static c3_native_receiver_stream_t stream;
 static esp_ble_iso_big_t *big;
+#if !C3_ISO_RECEIVER_BAP_STREAMS
 static esp_ble_iso_chan_t channels[C3_ISO_RECEIVER_CHANNELS];
+#endif
+static esp_ble_iso_chan_t *channel_at(unsigned i)
+{
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    return example_bap_channel(i);
+#else
+    return &channels[i];
+#endif
+}
 /* Owner publishes one fixed snapshot; logger never queries owner-only stats.
  * Overwrite coalesces diagnostics without blocking the receive task. */
 typedef struct {
@@ -37,7 +50,7 @@ static void publish_stats(void)
 {
     receiver_snapshot_t snapshot={.session=session_id};
     for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++)
-        snapshot.available[i]=c3_native_receiver_get_rx_stats(&channels[i],&snapshot.bis[i])==ESP_OK;
+        snapshot.available[i]=c3_native_receiver_get_rx_stats(channel_at(i),&snapshot.bis[i])==ESP_OK;
     (void)xQueueOverwrite(stats_queue,&snapshot);
 }
 static atomic_uint last_stage;
@@ -45,6 +58,7 @@ static atomic_uint last_stage;
 static c3_bis_dual_t dual_storage;
 #endif
 static atomic_int path_status,terminal_rc,api_error;
+#if !C3_ISO_RECEIVER_BAP_STREAMS
 static void receive(esp_ble_iso_chan_t *channel,const esp_ble_iso_recv_info_t *info,
     const uint8_t *payload,uint16_t length)
 {
@@ -66,8 +80,12 @@ static esp_ble_iso_chan_io_qos_t rx={.sdu=200,.phy=ESP_BLE_ISO_PHY_2M};
 static esp_ble_iso_chan_qos_t qos={.rx=&rx,.num_subevents=3};
 static esp_ble_iso_chan_ops_t ops={.recv=receive,.connected=connected,.disconnected=disconnected};
 
+#endif
 static void gap(esp_ble_iso_gap_app_event_t *event)
 {
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    example_bap_gap(event);
+#else
     if(!event || event->type!=ESP_BLE_ISO_GAP_EVENT_BIGINFO_RECV || big)return;
     esp_ble_iso_chan_t *requested[C3_ISO_RECEIVER_CHANNELS];
     for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++)requested[i]=&channels[i];
@@ -76,13 +94,18 @@ static void gap(esp_ble_iso_gap_app_event_t *event)
         .mse=event->biginfo_recv.nse,.encryption=event->biginfo_recv.encryption};
     esp_err_t rc=esp_ble_iso_big_sync(event->biginfo_recv.sync_handle,&param,&big);
     if(rc!=ESP_OK)atomic_store(&api_error,rc);
+#endif
 }
 static esp_ble_iso_init_info_t init_info={.gap_cb=gap};
 static bool initialize(void *context)
 { (void)context;return esp_ble_iso_common_init(&init_info)==ESP_OK; }
 static bool prepare(uint32_t session,void *context)
 {
-    (void)context;big=NULL;session_id=session;next_snapshot_us=0;
+    (void)context;
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    if(!example_bap_prepare())return false;
+#endif
+    big=NULL;session_id=session;next_snapshot_us=0;
     /* Publish an unavailable marker until this session configures its channels. */
     receiver_snapshot_t snapshot={.session=session_id};
     (void)xQueueOverwrite(stats_queue,&snapshot);
@@ -100,16 +123,30 @@ static bool complete(uint32_t session,bool clean,void *context)
 {
     (void)session;(void)context;
     atomic_store(&last_stage,stream.stage);atomic_store(&terminal_rc,owner.stream_rc);
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    return example_bap_complete(clean);
+#else
     return clean;
+#endif
 }
 static esp_err_t path_result(void *context)
-{ (void)context;return atomic_load(&api_error)!=ESP_OK?atomic_load(&api_error):atomic_load(&path_status); }
+{
+    (void)context;
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    return example_bap_error();
+#else
+    return atomic_load(&api_error)!=ESP_OK?atomic_load(&api_error):atomic_load(&path_status);
+#endif
+}
 static void poll_stats(void *context)
 {
     (void)context;
     int64_t now=esp_timer_get_time();
     if(now<next_snapshot_us)return;
     next_snapshot_us=now+2000000;
+#if C3_ISO_RECEIVER_BAP_STREAMS
+    atomic_store(&api_error,example_bap_error());
+#endif
     publish_stats();
 }
 static bool entry(void *context)
@@ -121,6 +158,9 @@ static bool entry(void *context)
         .recover_lost_sync=true,.mode=C3_BIS_OWNER_CONTROLLED,
         .initialize=initialize,.prepare=prepare,.complete=complete,.acl_idle=acl_idle,
         .stream=&stream,.stream_config={.big=&big,.lead_hus=40000,.drain_period_ms=1,.poll=poll_stats,
+#if C3_ISO_RECEIVER_BAP_STREAMS
+            .acquire=example_bap_acquire,
+#endif
 #if C3_ISO_RECEIVER_CHANNELS == 2
             .dual_storage=&dual_storage,
 #endif
@@ -171,7 +211,9 @@ void app_main(void)
     stats_queue=xQueueCreateStatic(1,sizeof(receiver_snapshot_t),stats_queue_storage,&stats_queue_control);
     if(!stats_queue)return;
     if(!c3_bis_acquisition_init(&acquisition) || !c3_bis_receiver_select_first())return;
+#if !C3_ISO_RECEIVER_BAP_STREAMS
     for(unsigned i=0;i<C3_ISO_RECEIVER_CHANNELS;i++)channels[i]=(esp_ble_iso_chan_t){.qos=&qos,.ops=&ops};
+#endif
     ESP_ERROR_CHECK(nimble_port_init());
     ble_hs_cfg.sync_cb=synchronized;
     nimble_port_freertos_init(host);

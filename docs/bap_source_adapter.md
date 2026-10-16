@@ -189,3 +189,29 @@ caller must first establish source identity and publish the PA handle; the bridg
 cannot reconstruct that identity from a numeric PA handle. Success still needs
 the existing native profile/start pipeline. Official sink creation, source event
 marshalling, frontend selection and end-to-end live qualification remain pending.
+
+### Opt-in encoded receiver integration
+
+`examples/iso_receiver` now invokes this path with
+`C3_ISO_RECEIVER_BAP_STREAMS=ON`. Its owner-task frontend caches four complete
+periodic-capable announcements and matches the PA-established address/type/SID
+to obtain Broadcast_ID. Before creating sink state, it checks the acquisition's
+current established handle. Missing/evicted identity is a retained startup failure,
+not a guessed source. Source identity and generation are captured on sink open
+and retained for PA-loss translation; they are not copied from a newer sink at
+loss delivery. Native public GAP events still rely on the existing ordered queue
+and confirmed detach/quiescence before session reuse.
+
+The generic stream config's optional `acquire` callback lets this frontend reuse
+the existing stream's profile preparation, routing, RX loop and retirement.
+NULL keeps the normal direct-ISO acquisition path. After discovery selection,
+the frontend opens/offers/selects fixed BAP streams, publishes verified BIGInfo,
+submits official BIG sync and invokes the owned binding handoff. Clean owner
+completion releases the BAP binding only after native disconnect/detach. Failed
+receipts keep all storage. A true PA-loss event before confirmed local release
+stops the sink and blocks handoff; the local release's later queued loss event
+does not stop the pending logical sink again.
+
+This changes the encoded test application's opt-in path only. The audio speaker
+is unchanged; this example has no decoder/I2S. Official BAP sink API functions,
+full BASS/PACS integration and live RF/stack qualification remain pending.

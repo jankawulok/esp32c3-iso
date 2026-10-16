@@ -35,7 +35,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
-    "bap_stream_binding": ["tests/test_bap_stream_binding.c", "c3_bap_stream_binding.c",
+    "bap_stream_binding": ["tests/test_bap_stream_binding.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
         "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
@@ -119,7 +119,8 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
         if name == "bap_stream_binding":
             # Ownership must not be inferred from optional fallback silence policy.
-            extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0"]
+            extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0",
+                      "-DC3_ISO_RECEIVER_CHANNELS=1"]
         if name == "radio_seven":
             extra += ["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"]
         subprocess.run([compiler, *(native_flags if use_native else flags), *extra,
@@ -128,10 +129,19 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         if name=="bap_stream_binding":
             for scenario in ["clean", "pending", "path_error", "bad_frame", "foreign",
                              "failed_sync", "mutation", "reuse", "single2",
-                             "handoff_release_fail", "handoff_refresh_fail"]:
+                             "handoff_release_fail", "handoff_refresh_fail", "frontend", "frontend_reuse",
+                             "frontend_wrong_source", "frontend_missing_ad", "frontend_wrong_handle", "frontend_loss"]:
                 subprocess.run([binary, scenario], check=True)
+            dual_binary = binary + "_frontend_dual"
+            subprocess.run([compiler, *native_flags, *extra,
+                            "-UC3_ISO_RECEIVER_CHANNELS", "-DC3_ISO_RECEIVER_CHANNELS=2",
+                            *(str(component / source) for source in sources),
+                            "-o", dual_binary], check=True)
+            for scenario in ["frontend", "frontend_reuse", "frontend_wrong_source",
+                             "frontend_missing_ad", "frontend_wrong_handle", "frontend_loss"]:
+                subprocess.run([dual_binary, scenario], check=True)
         elif name=="native_stream":
-            for scenario in ["clean", "reuse", "budget", "duplicate", "dual_tail", "cancel", "foreign", "worker_busy",
+            for scenario in ["clean", "reuse", "budget", "duplicate", "dual_tail", "cancel", "foreign", "worker_busy", "custom_acquire",
                 "acquire", "profile", "router", "encoded", "output", "open", "run", "service",
                 "route_error", "offer_error", "delivery_error", "pair_error", "finish", "cancel_error",
                 "frozen_clock", "backpressure", "rejected"]:

@@ -107,3 +107,11 @@ It compares the SDK declarations with `tools/iso_api_coverage.json`, requires ex
 These host tests cover task-side parsing/state/queue behavior, not radio timing. [Reverse-engineering notes](docs/reverse_engineering/) retain ABI and controller evidence. Historical notes may refer to the original investigation tree; captures and blobs are deliberately excluded.
 
 No logs, captures, firmware binaries, build products or credentials belong in this repository. See [provenance](NOTICE.md).
+
+The encoded receiver also has an experimental source-level BAP stream frontend:
+`C3_ISO_RECEIVER_BAP_STREAMS=ON`. It connects announcement/PA selection to fixed
+public BAP streams and the owned native receiver handoff, for one or two BISes.
+See the [example instructions](examples/iso_receiver/README.md#experimental-bap-stream-frontend)
+and [adapter contract](docs/bap_source_adapter.md). This path is host/build tested;
+it does not yet provide official BAP sink entry points or replace the audio
+speaker frontend. Official ISO coverage remains 8/21 functional.

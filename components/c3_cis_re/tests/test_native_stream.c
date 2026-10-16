@@ -38,6 +38,13 @@ esp_err_t c3_native_receiver_acquire(const c3_native_acquire_t *c,c3_biginfo_t *
         C3_BIS_ACQUISITION_CANCELLED:C3_BIS_ACQUISITION_WAITING};
     return is("acquire")?ESP_FAIL:ESP_OK;
 }
+static unsigned custom_acquired;
+static esp_err_t custom_acquire(const c3_native_acquire_t *c,c3_biginfo_t *i,
+    c3_bis_plan_t *p,c3_bis_rx_candidate_t *candidate,c3_native_acquire_result_t *out,void *context)
+{
+    assert(context==&app_context);++custom_acquired;
+    return c3_native_receiver_acquire(c,i,p,candidate,out);
+}
 esp_err_t c3_native_receiver_prepare_candidate(const c3_biginfo_t *i,c3_bis_plan_t *p,
     c3_bis_rx_candidate_t *c,c3_bis_profile_t *profile,c3_native_profile_result_t *out)
 {
@@ -147,9 +154,10 @@ int main(int argc,char **argv)
     c3_native_stream_config_t config={.discovery=&discovery,.big=&big,.lead_hus=40000,
         .drain_period_ms=1,.prepare_output=output,.finish_output=finish,.frames=frame,.context=&app_context,
         .dual_storage=paired()?&dual:NULL,.delivery_budget=is("budget")?8u:0u};
+    if(is("custom_acquire"))config.acquire=custom_acquire;
     assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
     esp_err_t rc=c3_native_receiver_stream_run(&stream,&config);
-    bool clean=is("reuse") || is("clean") || is("budget") || is("duplicate") || is("dual_tail") || is("cancel") || is("rejected") || is("backpressure");
+    bool clean=is("custom_acquire") || is("reuse") || is("clean") || is("budget") || is("duplicate") || is("dual_tail") || is("cancel") || is("rejected") || is("backpressure");
     if(is("foreign") || is("worker_busy"))assert(rc==ESP_ERR_INVALID_STATE && !acquired && !stream.active);
     else if(clean) {
         assert(rc==ESP_OK && stream.clean && !stream.active);
@@ -174,5 +182,6 @@ int main(int argc,char **argv)
         assert(c3_native_receiver_stream_run(&stream,&config)==ESP_OK);
         assert(stream.clean && !stream.active && frames==3 && dispatches==3 && finished==1);
     }
+    if(is("custom_acquire"))assert(custom_acquired==1 && acquired==1);
     printf("native stream %s: PASS\n",scenario);return 0;
 }

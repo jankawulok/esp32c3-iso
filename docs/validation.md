@@ -236,3 +236,22 @@ it disabled pass without compiler warnings. SDK/controller pin unchanged; no
 silicon experiments, firmware flash or new ABI evidence. The optional final
 acquisition callback runs before controller preparation; NULL preserves current
 callers. Live frontend adoption, RF timing and callback-load tests remain UNKNOWN.
+
+### 2026-10-16: opt-in encoded BAP frontend
+
+CONFIRMED (host/build): real example frontend + BAP binding + ISO relay exercise
+announcement/PA matching, parsed metadata selection, official BIG request,
+confirmed local release, encoded delivery, disconnect/detach and pointer release.
+Both one/two-channel builds run clean and reused sessions, missing announcement,
+wrong advertiser, wrong established handle and real PA-loss-before-release
+scenarios (six each). Positive local release drains a simulated queued PA-loss
+notification without retiring the logical sink. Real loss blocks handoff and
+retains the accepted BIG until normal termination/disconnect/detach. A false
+completion receipt retains storage. Generic stream tests verify dispatch through
+the new optional acquisition callback and correct context propagation.
+
+All 25 host suites, six API-checker tests, single/two-BIS opt-in target builds and
+normal player regression build PASS without compiler warnings. Pin remains IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd; no new ROM ABI,
+MMIO or silicon claims. No firmware flashed. Hardware discovery, native ownership
+receipts, RF timing and task/stack headroom are not simulated-test conclusions.

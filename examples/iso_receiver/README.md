@@ -31,3 +31,37 @@ Run this from the repository root. An existing single-BIS sdkconfig has five act
 The paired request is BIS1/BIS2, one official callback channel per BIS. Each connected callback sets its own receive data path; the logger reports per-BIS component-statistics snapshots, reset per session. The owner-managed stream adapter routes and dispatches each channel, and recovers duplicates through the fixed encoded pair queue. No codec or PCM buffers are linked. Current paired BASE admission remains matching FL/FR 48 kHz, 10 ms, 100-byte LC3 per BIS, unencrypted/unframed BN1/PTO0/NSE3. This option does not broaden radio compatibility or implement encryption.
 
 The encoded paired application is build-validated only. The earlier bounded stereo player test does not qualify this new application's lifecycle, callbacks or stack usage. No firmware is flashed as part of these checks.
+
+## Experimental BAP stream frontend
+
+Build with `-DC3_ISO_RECEIVER_BAP_STREAMS=ON` to exercise the source-level BAP
+stream bridge instead of the example's direct ISO channel callbacks. This also
+enables `C3_CIS_RE_BAP_RX_CONTRACT`. Combine it with the two-BIS option above to
+request both FL/FR streams. Keep separate sdkconfig/build directories for the
+single- and two-BIS radio profiles.
+
+The frontend runs on the existing receiver owner task. Four fixed announcement
+entries hold Broadcast_ID and exact advertiser address/type/SID; the PA-established
+event must match an entry and the current acquisition handle. Missing identity
+fails closed. The selected parsed BASE/BIGInfo opens fixed sink state, selects
+BIS1 (or BIS1/BIS2), binds public BAP stream objects, publishes BIGInfo and submits
+the official BIG request. The binding's handoff then uses existing owned PA
+release and final-snapshot checks. BAP connected handling configures the ISO data
+path, and BAP receive callbacks borrow encoded SDUs. This example still performs
+no LC3 decoding or audio output.
+
+Real PA loss is handled separately from the positively confirmed local handoff
+release. Failed receipts retain state for diagnosis; they are not force-reset or
+automatically retried. Clean completion releases stream pointers only after the
+native owner has disconnected channels and detached. Reacquisition clears the
+announcement cache, not the sink generation. The normal periodic logger queries
+these bound ISO channels; unlike the direct-ISO path, the BAP frontend has no
+extra disconnect-time statistics snapshot.
+
+This is an experimental integration path, not an implementation of official
+`esp_ble_audio_bap_broadcast_sink_*` entry points, BASS, PACS or a complete SDK
+broadcast-sink example replacement. Host tests simulate discovery/acquisition
+receipts; target builds are not evidence of radio interoperability. Hardware
+qualification is pending and enabling this option does not flash the speaker.
+To restore the ISO-only build, set `C3_ISO_RECEIVER_BAP_STREAMS=OFF`; the optional
+contract objects can also be removed with `C3_CIS_RE_BAP_RX_CONTRACT=OFF`.

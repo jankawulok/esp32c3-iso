@@ -303,3 +303,24 @@ API-checker tests; encoded single-BIS experimental and normal player target buil
 pass. Release and refresh failures use simulated acquisition receipts, not live
 hardware. No flashing. Next: frontend source selection/open and accepted BIG
 publication followed by this handoff, with explicit retirement on every failure.
+
+## Encoded BAP frontend integration, 2026-10-16
+
+The opt-in `C3_ISO_RECEIVER_BAP_STREAMS` encoded example now calls the binding
+from actual discovery/startup code. It matches announcement identity to PA sync,
+checks the established acquisition handle, opens/selects public BAP streams,
+publishes BIGInfo, submits official sync and performs owned handoff. The existing
+stream profile/RX/encoded delivery loop is reused via an optional acquisition
+callback; NULL preserves normal ISO-only startup. Clean completion releases the
+binding after native disconnect/detach; failed receipts retain state. Real PA loss
+before local release blocks handoff; the confirmed local release's queued loss
+notification does not stop the logical sink again.
+
+Validation: all 25 host suites and six API-checker tests pass, including six
+frontend scenarios in both one- and two-channel variants, plus generic custom
+acquisition dispatch. Single/two-BIS opt-in target builds and normal speaker
+regression build pass without compiler warnings. Host discovery/release receipts
+are simulated; RF and callback stack/load qualification remain UNKNOWN. No flash.
+The speaker audio path and official BAP sink entry points are unchanged. Next:
+bounded hardware qualification of the encoded frontend, then adopt the same
+frontend in the player and implement the official source-compatible sink facade.

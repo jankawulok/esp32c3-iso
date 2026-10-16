@@ -11,6 +11,11 @@ typedef struct {
     uint32_t selection_timeout_ms,lead_hus,run_seconds,drain_period_ms;
     uint8_t delivery_budget; /* 0 defaults to1 single/4 dual; maximum8. */
     c3_bis_dual_t *dual_storage; /* Required only for two official channels. */
+    /* Optional owner-side acquisition frontend. NULL uses the standard ISO
+     * discovery path. Must preserve selection/cancellation/handoff receipts;
+     * failure retains attachment and storage just like default acquisition. */
+    esp_err_t (*acquire)(const c3_native_acquire_t *,c3_biginfo_t *,c3_bis_plan_t *,
+        c3_bis_rx_candidate_t *,c3_native_acquire_result_t *,void *);
     esp_err_t (*prepare_output)(const c3_bis_profile_t *,uint8_t channels,void *);
     bool (*finish_output)(bool radio_clean,void *);
     void (*poll)(void *); /* Optional bounded owner-task service; no ISO re-dispatch. */

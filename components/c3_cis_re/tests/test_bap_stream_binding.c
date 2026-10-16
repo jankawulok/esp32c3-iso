@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 #include "c3_bap_stream_binding.h"
 #include "c3_native_iso_relay.h"
+#include "../../../examples/iso_receiver/main/bap_frontend.h"
 static int owner_task,other_task,isr;
 static TaskHandle_t task=&owner_task;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
@@ -13,7 +14,7 @@ void vTaskDelay(TickType_t ticks){(void)ticks;}
 int64_t esp_timer_get_time(void){return 1000;}
 /* Simulated acquisition receipts exercise bridge callbacks, not hardware gates. */
 static unsigned released,refreshed;
-static bool release_failure,refresh_failure;
+static bool release_failure,refresh_failure,frontend_loss;
 static bool idle(void *p){assert(p==&released);return true;}
 static bool release_note(void *p){assert(p==&released);released++;return true;}
 static bool refresh_note(const c3_biginfo_t *i,const c3_bis_rx_candidate_t *m,void *p)
@@ -25,6 +26,10 @@ bool c3_bis_acquisition_handoff_run(const c3_bis_acquisition_handoff_t *h,
     (void)plan;
     result->stage=C3_BIS_HANDOFF_REQUEST;
     assert(h->acl_idle(h->context));
+    if(frontend_loss) {
+        esp_ble_iso_gap_app_event_t lost={.type=ESP_BLE_ISO_GAP_EVENT_PA_SYNC_LOST};
+        lost.pa_sync_lost.sync_handle=1;example_bap_gap(&lost);
+    }
     if(!h->before_release(info,candidate,1,h->context))return false;
     result->stage=C3_BIS_HANDOFF_RELEASE;
     if(release_failure)return false;
@@ -245,10 +250,86 @@ static void single_bis2(const char *scenario)
     assert(!streams[0].iso && !streams[0].codec_cfg && !streams[0].qos);
     c3_bis_receiver_finish(true);
 }
+bool c3_native_gap_nimble_drain_pa(void){return true;}
+bool c3_native_receiver_discovery_release_notify(void)
+{
+    esp_ble_iso_gap_app_event_t lost={.type=ESP_BLE_ISO_GAP_EVENT_PA_SYNC_LOST};
+    lost.pa_sync_lost.sync_handle=1;example_bap_gap(&lost);return true;
+}
+esp_err_t c3_native_receiver_announcement(uint16_t handle,const c3_biginfo_t *info)
+{(void)info;c3_native_iso_relay_publish_sync(handle);return ESP_OK;}
+c3_bis_acquisition_wait_result_t c3_native_receiver_discovery_wait(
+    const c3_native_discovery_t *d,uint32_t timeout,c3_biginfo_t *info,
+    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *m,c3_native_discovery_stage_t *stage)
+{
+    (void)d;(void)timeout;*m=candidate();*info=m->biginfo;*plan=(c3_bis_plan_t){0};
+    *stage=C3_NATIVE_DISCOVERY_READY;return C3_BIS_ACQUISITION_READY;
+}
+static void frontend(const char *scenario)
+{
+    frontend_loss=!strcmp(scenario,"frontend_loss");
+    assert(example_bap_prepare());
+    assert(!example_bap_channel(0) && !example_bap_error());
+    esp_ble_iso_gap_app_event_t event={.type=ESP_BLE_ISO_GAP_EVENT_EXT_SCAN_RECV};
+    uint8_t ad[]={6,0x16,0x52,0x18,0x56,0x34,0x12};
+    event.ext_scan_recv.sid=1;event.ext_scan_recv.per_adv_itvl=48;
+    event.ext_scan_recv.addr.val[0]=7;
+    event.ext_scan_recv.data=ad;event.ext_scan_recv.data_len=sizeof ad;
+    if(strcmp(scenario,"frontend_missing_ad"))example_bap_gap(&event);
+    event=(esp_ble_iso_gap_app_event_t){.type=ESP_BLE_ISO_GAP_EVENT_PA_SYNC};
+    event.pa_sync.sync_handle=1;event.pa_sync.sid=1;
+    event.pa_sync.addr.val[0]=!strcmp(scenario,"frontend_wrong_source")?8:7;
+    example_bap_gap(&event);
+    static c3_bis_acquisition_t acquisition;
+    atomic_store(&acquisition.owner.sync_handle,!strcmp(scenario,"frontend_wrong_handle")?2:1);
+    atomic_store(&acquisition.owner.sync_established,true);
+    const c3_native_discovery_t discovery={.acquisition=&acquisition,.acl_idle=idle,.context=&released};
+    esp_ble_iso_big_t *big=NULL;
+    const c3_native_acquire_t a={.discovery=&discovery,.big=&big,.lead_hus=40000};
+    c3_biginfo_t info;c3_bis_plan_t plan;c3_bis_rx_candidate_t m;c3_native_acquire_result_t receipt;
+    assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
+    assert(c3_native_iso_relay_bind(NULL)==ESP_OK);
+    esp_err_t rc=example_bap_acquire(&a,&info,&plan,&m,&receipt,NULL);
+    if(!strcmp(scenario,"frontend_wrong_source") || !strcmp(scenario,"frontend_missing_ad") ||
+        !strcmp(scenario,"frontend_wrong_handle")) {
+        assert(rc==ESP_ERR_INVALID_STATE && !big && !example_bap_channel(0));
+        c3_native_iso_relay_unbind();assert(example_bap_complete(true));
+    } else if(frontend_loss) {
+        assert(rc==ESP_FAIL && big && example_bap_channel(0));
+        assert(c3_bis_receiver_stop_requested() && !example_bap_complete(true));
+        assert(esp_ble_iso_big_terminate(big)==ESP_OK);
+        c3_native_iso_relay_disconnected(0x08);c3_native_iso_relay_unbind();
+        assert(example_bap_complete(true));
+    } else {
+        assert(rc==ESP_OK && big && receipt.handoff.stage==C3_BIS_HANDOFF_READY);
+        esp_ble_iso_chan_t *channel=example_bap_channel(0);
+        assert(channel && !example_bap_channel(C3_ISO_RECEIVER_CHANNELS));
+        if(C3_ISO_RECEIVER_CHANNELS==2)assert(example_bap_channel(1));
+        assert(!example_bap_prepare() && !example_bap_complete(true));
+        assert(c3_native_iso_relay_configure_size(&info,100)==ESP_OK);
+        c3_bis_receiver_receiving();uint8_t payload[100]={1};
+        const c3_bis_receiver_frame_t frame={.valid=true,.payload=payload,.length=100,
+            .event_counter=7,.anchor_hus=100000};
+        c3_native_iso_relay_frame_bis(1,&frame);
+        if(C3_ISO_RECEIVER_CHANNELS==2) {
+            c3_native_iso_relay_frame_bis(2,&frame);
+            assert(example_bap_channel(1)->state==BT_ISO_STATE_CONNECTED);
+        }
+        assert(channel->state==BT_ISO_STATE_CONNECTED && !example_bap_error());
+        assert(esp_ble_iso_big_terminate(big)==ESP_OK);
+        c3_native_iso_relay_disconnected(0x16);c3_native_iso_relay_unbind();
+        assert(!example_bap_complete(false) && example_bap_channel(0)==channel);
+        assert(example_bap_complete(true) && !example_bap_channel(0));
+    }
+    c3_bis_receiver_finish(true);
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    if(!strcmp(argv[1],"single2") || !strncmp(argv[1],"handoff_",8))single_bis2(argv[1]);else run(argv[1]);
+    if(!strncmp(argv[1],"frontend",8)) {
+        frontend(argv[1]);
+        if(!strcmp(argv[1],"frontend_reuse"))frontend("frontend");
+    } else if(!strcmp(argv[1],"single2") || !strncmp(argv[1],"handoff_",8))single_bis2(argv[1]);else run(argv[1]);
     if(!strcmp(argv[1],"reuse")){run("clean");assert(sink.generation==2);}
     printf("BAP stream binding %s: PASS\n",argv[1]);
 }

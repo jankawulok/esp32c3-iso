@@ -95,7 +95,9 @@ esp_err_t c3_native_receiver_stream_run(c3_native_receiver_stream_t *s,const c3_
     active_stream=s;
     const c3_native_acquire_t acquisition={.discovery=c->discovery,.big=c->big,
         .timeout_ms=c->selection_timeout_ms,.lead_hus=c->lead_hus};
-    esp_err_t rc=c3_native_receiver_acquire(&acquisition,&s->info,&s->plan,&s->candidate,&s->acquisition);
+    esp_err_t rc=c->acquire?c->acquire(&acquisition,&s->info,&s->plan,&s->candidate,
+        &s->acquisition,c->context):c3_native_receiver_acquire(&acquisition,
+        &s->info,&s->plan,&s->candidate,&s->acquisition);
     if(s->acquisition.selection==C3_BIS_ACQUISITION_CANCELLED) {
         s->stage=C3_NATIVE_STREAM_CANCELLED;
         if(!c3_bis_acquisition_cancel_owned(c->discovery->acquisition))return retained(s,ESP_ERR_INVALID_STATE);

@@ -101,3 +101,11 @@ already accepted BIG. It reuses acquisition release/drain/reset guards and admit
 the final snapshot before controller preparation, rejecting a changed selected
 profile. See the source adapter guide for retained failure state and required
 caller source provenance. The normal discovery/player frontend is unchanged.
+
+The encoded example now has an opt-in end-to-end frontend using those helpers:
+`-DC3_ISO_RECEIVER_BAP_STREAMS=ON`. It matches announcement identity to PA sync,
+creates fixed public BAP streams and invokes the binding handoff through the
+stream config's optional owner-side `acquire` hook. The default NULL hook uses
+the unchanged ISO-only acquisition. See the [example](../examples/iso_receiver/README.md)
+for single/two-BIS build options and retained failure behavior. This is not yet
+an implementation of the official opaque BAP sink API or the speaker's audio path.
