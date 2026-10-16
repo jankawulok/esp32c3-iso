@@ -11,6 +11,32 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
 int xPortInIsrContext(void){return isr;}
 void vTaskDelay(TickType_t ticks){(void)ticks;}
 int64_t esp_timer_get_time(void){return 1000;}
+/* Simulated acquisition receipts exercise bridge callbacks, not hardware gates. */
+static unsigned released,refreshed;
+static bool release_failure,refresh_failure;
+static bool idle(void *p){assert(p==&released);return true;}
+static bool release_note(void *p){assert(p==&released);released++;return true;}
+static bool refresh_note(const c3_biginfo_t *i,const c3_bis_rx_candidate_t *m,void *p)
+{assert(p==&released && i->payload_count==m->biginfo.payload_count);refreshed++;return true;}
+bool c3_bis_acquisition_handoff_run(const c3_bis_acquisition_handoff_t *h,
+    c3_biginfo_t *info,c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate,
+    c3_bis_acquisition_handoff_result_t *result)
+{
+    (void)plan;
+    result->stage=C3_BIS_HANDOFF_REQUEST;
+    assert(h->acl_idle(h->context));
+    if(!h->before_release(info,candidate,1,h->context))return false;
+    result->stage=C3_BIS_HANDOFF_RELEASE;
+    if(release_failure)return false;
+    result->stage=C3_BIS_HANDOFF_NOTIFY;
+    if(!h->after_release(h->context))return false;
+    candidate->biginfo.payload_count++;*info=candidate->biginfo;
+    if(refresh_failure)candidate->bis2_base.frame_bytes++;
+    result->stage=C3_BIS_HANDOFF_REFRESH;
+    if(!h->after_refresh(info,candidate,h->context))return false;
+    result->stage=C3_BIS_HANDOFF_READY;
+    return true;
+}
 static c3_bap_stream_binding_t binding;
 static c3_bap_sink_state_t sink;
 static esp_ble_audio_bap_stream_t streams[2];
@@ -162,8 +188,10 @@ static void run(const char *scenario)
     assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE);
     c3_bis_receiver_finish(true);
 }
-static void single_bis2(void)
+static void single_bis2(const char *scenario)
 {
+    release_failure=!strcmp(scenario,"handoff_release_fail");
+    refresh_failure=!strcmp(scenario,"handoff_refresh_fail");
     channel_count=1;first_bis=2;expected_sdu=60;
     streams[0]=(esp_ble_audio_bap_stream_t){.ops=&ops};
     c3_broadcast_source_t source={.sid=1};uint32_t generation;
@@ -179,8 +207,31 @@ static void single_bis2(void)
     assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
     assert(c3_native_iso_relay_bind(NULL)==ESP_OK);c3_native_iso_relay_publish_sync(1);
     assert(c3_bap_stream_binding_sync(&binding)==ESP_OK);
-    assert(c3_bap_sink_arm_handoff(&sink,generation)==ESP_OK);
-    assert(c3_bap_sink_pa_end(&sink,generation,1,true)==ESP_OK);
+    const c3_bis_acquisition_handoff_t h={.acl_idle=idle,.after_release=release_note,
+        .after_refresh=refresh_note,.context=&released};
+    c3_bis_acquisition_handoff_result_t receipt;c3_bis_plan_t plan={0};
+    c3_biginfo_t info=m.biginfo;
+    if(release_failure || refresh_failure) {
+        assert(!c3_bap_stream_binding_handoff(&binding,&h,&info,&plan,&m,&receipt));
+        assert(receipt.stage==(release_failure?C3_BIS_HANDOFF_RELEASE:C3_BIS_HANDOFF_REFRESH));
+        assert(binding.in_use && binding.accepted && sink.phase==C3_BAP_SINK_PENDING);
+        assert(sink.pa_active==release_failure && sink.handoff_armed==release_failure);
+        assert(refreshed==0 && released==(refresh_failure?1u:0u));
+        assert(c3_bap_stream_binding_release(&binding,true)==ESP_ERR_INVALID_STATE);
+        assert(esp_ble_iso_big_terminate(binding.big)==ESP_OK);
+        c3_native_iso_relay_disconnected(0x16);c3_native_iso_relay_unbind();
+        assert(stops[0]==1 && !starts[0] && c3_bap_stream_binding_release(&binding,true)==ESP_OK);
+        c3_bis_receiver_finish(true);return;
+    }
+    task=&other_task;
+    assert(!c3_bap_stream_binding_handoff(&binding,&h,&info,&plan,&m,&receipt));
+    task=&owner_task;
+    assert(!released && !sink.handoff_armed);
+    assert(c3_bap_stream_binding_handoff(&binding,&h,&info,&plan,&m,&receipt));
+    assert(receipt.stage==C3_BIS_HANDOFF_READY && released==1 && refreshed==1);
+    assert(!sink.pa_active && !sink.handoff_armed && sink.metadata.biginfo.payload_count==1);
+    assert(!c3_bap_stream_binding_handoff(&binding,&h,&info,&plan,&m,&receipt));
+    assert(receipt.stage==C3_BIS_HANDOFF_ARGUMENT && released==1);
     assert(c3_native_iso_relay_configure_size(&m.biginfo,60)==ESP_OK);
     c3_bis_receiver_receiving();
     uint8_t payload[60]={1};
@@ -197,7 +248,7 @@ static void single_bis2(void)
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    if(!strcmp(argv[1],"single2"))single_bis2();else run(argv[1]);
+    if(!strcmp(argv[1],"single2") || !strncmp(argv[1],"handoff_",8))single_bis2(argv[1]);else run(argv[1]);
     if(!strcmp(argv[1],"reuse")){run("clean");assert(sink.generation==2);}
     printf("BAP stream binding %s: PASS\n",argv[1]);
 }

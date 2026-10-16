@@ -92,6 +92,25 @@ int main(void)
     assert(c3_bap_sink_dispatch(&s,&event)==ESP_ERR_INVALID_STATE);
     assert(!memcmp(&s,&saved,sizeof s));
     assert(!s.pa_active && s.phase==C3_BAP_SINK_PENDING && s.streams[1]==&right);
+    m=s.metadata;m.biginfo.payload_count++;m.biginfo.offset++;
+    assert(c3_bap_sink_refresh_released(&s,generation,&m)==ESP_OK);
+    saved=s;
+    for(unsigned field=0;field<9;field++) {
+        c3_bis_rx_candidate_t changed=m;
+        switch(field) {
+        case 0:changed.bis1_base.sample_rate_hz=24000;break;
+        case 1:changed.bis2_base.frame_bytes=120;break;
+        case 2:changed.bis1_base.presentation_delay_us++;break;
+        case 3:changed.bis2_base.channel_allocation=1;break;
+        case 4:changed.bis2_base.subgroup_index++;break;
+        case 5:changed.bis2_supported=false;break;
+        case 6:changed.biginfo.seed_access_address++;break;
+        case 7:changed.biginfo.payload_count--;break;
+        default:changed.bis1_base.total_bis=1;break;
+        }
+        assert(c3_bap_sink_refresh_released(&s,generation,&changed)!=ESP_OK);
+        assert(!memcmp(&s,&saved,sizeof s));
+    }
     assert(c3_bap_sink_connected(&s,generation)==ESP_OK && s.phase==C3_BAP_SINK_ACTIVE);
     assert(c3_bap_sink_retire(&s,generation,true)==ESP_ERR_INVALID_STATE);
     assert(c3_bap_sink_stop(&s,generation)==ESP_OK);

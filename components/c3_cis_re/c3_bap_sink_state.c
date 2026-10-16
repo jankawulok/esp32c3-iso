@@ -87,6 +87,32 @@ esp_err_t c3_bap_sink_arm_handoff(c3_bap_sink_state_t *s,uint32_t generation)
         !s->pa_active || s->handoff_armed)return ESP_ERR_INVALID_STATE;
     s->handoff_armed=true;return ESP_OK;
 }
+static bool same_base(const c3_base_selection_t *a,const c3_base_selection_t *b)
+{
+    return a->presentation_delay_us==b->presentation_delay_us &&
+        a->sample_rate_hz==b->sample_rate_hz && a->channel_allocation==b->channel_allocation &&
+        a->frame_bytes==b->frame_bytes && a->bis_index==b->bis_index &&
+        a->total_bis==b->total_bis && a->subgroup_index==b->subgroup_index;
+}
+esp_err_t c3_bap_sink_refresh_released(c3_bap_sink_state_t *s,uint32_t generation,
+    const c3_bis_rx_candidate_t *metadata)
+{
+    if(!metadata)return ESP_ERR_INVALID_ARG;
+    if(!current(s,generation) || s->phase!=C3_BAP_SINK_PENDING || s->pa_active ||
+        s->handoff_armed)return ESP_ERR_INVALID_STATE;
+    for(unsigned i=0;i<s->selection.count;i++) {
+        bool second=s->selection.bis[i]==2;
+        if((second && !metadata->bis2_supported) || !same_base(
+            second?&s->metadata.bis2_base:&s->metadata.bis1_base,
+            second?&metadata->bis2_base:&metadata->bis1_base))return ESP_ERR_INVALID_STATE;
+    }
+    c3_bap_sink_state_t next=*s;
+    next.phase=C3_BAP_SINK_READY;next.pa_active=true;
+    esp_err_t rc=c3_bap_sink_offer(&next,generation,s->pa_handle,metadata);
+    if(rc!=ESP_OK)return rc;
+    s->metadata=next.metadata;s->available_bap_mask=next.available_bap_mask;
+    return ESP_OK;
+}
 esp_err_t c3_bap_sink_pa_end(c3_bap_sink_state_t *s,uint32_t generation,uint16_t handle,bool handoff)
 {
     if(!current(s,generation) || !s->pa_active || handle!=s->pa_handle ||

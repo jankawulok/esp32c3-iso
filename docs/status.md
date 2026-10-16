@@ -286,3 +286,20 @@ Validation: all 25 host suites and six API-checker tests pass; the single-BIS
 encoded target with BAP contract enabled builds successfully. No radio changes
 or flashing. Next: integrate the acquisition receipt and reconcile its final
 post-release metadata refresh before enabling live BAP stream startup.
+
+## BAP acquisition bridge and final snapshot gate, 2026-10-16
+
+The experimental stream binding can now call the existing owned acquisition
+handoff. It arms local PA termination, consumes the successful release receipt,
+then validates the final drained snapshot before controller preparation. Selected
+BASE fields (including presentation delay/location/subgroup) must match; transport
+must be unchanged/non-older. Dynamic offset/map/count updates are admitted.
+Failure retains accepted BIG, stream pointers and sink state for normal teardown.
+No RF or controller ABI changes. The discovery/player frontend does not yet call
+this bridge, and official BAP sink functions remain unimplemented.
+
+Validation: 25 host suites, now eleven isolated binding scenarios, plus six
+API-checker tests; encoded single-BIS experimental and normal player target builds
+pass. Release and refresh failures use simulated acquisition receipts, not live
+hardware. No flashing. Next: frontend source selection/open and accepted BIG
+publication followed by this handoff, with explicit retirement on every failure.

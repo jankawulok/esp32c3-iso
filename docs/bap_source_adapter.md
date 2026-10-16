@@ -163,3 +163,29 @@ This adds the event admission boundary, not live acquisition wiring. The
 existing discovery handoff refreshes metadata after releasing PA; integration
 must reconcile that final snapshot with the binding's selected profile before
 starting radio jobs. Official BAP sink functions remain unimplemented.
+
+### Owned acquisition handoff bridge
+
+After source-matched open/offer/select, binding prepare and accepted official BIG
+sync, `c3_bap_stream_binding_handoff()` reuses
+`c3_bis_acquisition_handoff_run()`. It checks the actual selected PA handle,
+arms local handoff, and dispatches release only after the owned acquisition
+release succeeds. Optional caller `after_release` (for example queued PA event
+drain), `after_refresh`, and ACL-idle callbacks retain their original context.
+`before_release` must be NULL: BIG acceptance has already occurred.
+
+The new optional acquisition `after_refresh` gate runs after the final snapshot
+is drained/refreshed and before controller preparation/reset. The binding uses
+it to call `c3_bap_sink_refresh_released()`. Transport must remain unchanged and
+non-older, and every selected BASE configuration must match all semantic fields,
+including presentation delay, location and subgroup. Timing offsets, payload
+count and channel map may advance. No codec/QoS pointers are rebound during this
+step. An incompatible refresh returns failure with the accepted BIG/storage
+retained for normal explicit retirement; it cannot start radio jobs.
+
+This callable bridge connects the BAP binding to the existing acquisition
+implementation, but the player/discovery frontend does not yet invoke it. The
+caller must first establish source identity and publish the PA handle; the bridge
+cannot reconstruct that identity from a numeric PA handle. Success still needs
+the existing native profile/start pipeline. Official sink creation, source event
+marshalling, frontend selection and end-to-end live qualification remain pending.

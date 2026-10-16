@@ -148,6 +148,63 @@ esp_err_t c3_bap_stream_binding_sync(c3_bap_stream_binding_t *b)
     if(rc==ESP_OK)b->accepted=true;
     return rc;
 }
+typedef struct {
+    c3_bap_stream_binding_t *binding;
+    const c3_bis_acquisition_handoff_t *base;
+} binding_handoff_t;
+static bool handoff_arm(const c3_biginfo_t *info,const c3_bis_rx_candidate_t *candidate,
+    uint16_t handle,void *context)
+{
+    binding_handoff_t *h=context;
+    c3_bap_stream_binding_t *b=h->binding;
+    return owner(b) && b->accepted && candidate && handle==b->sink->pa_handle &&
+        c3_biginfo_not_older(&b->sink->metadata.biginfo,info) &&
+        c3_bap_sink_arm_handoff(b->sink,b->generation)==ESP_OK;
+}
+static bool handoff_released(void *context)
+{
+    binding_handoff_t *h=context;
+    c3_bap_stream_binding_t *b=h->binding;
+    if(!owner(b))return false;
+    const c3_bap_sink_event_t event={.kind=C3_BAP_SINK_EVENT_HANDOFF_RELEASED,
+        .generation=b->generation,.broadcast_id=b->sink->broadcast_id,
+        .source=b->sink->source,.pa_handle=b->sink->pa_handle};
+    if(c3_bap_sink_dispatch(b->sink,&event)!=ESP_OK)return false;
+    return !h->base->after_release || h->base->after_release(h->base->context);
+}
+static bool handoff_refreshed(const c3_biginfo_t *info,
+    const c3_bis_rx_candidate_t *candidate,void *context)
+{
+    binding_handoff_t *h=context;
+    c3_bap_stream_binding_t *b=h->binding;
+    if(!owner(b) || !candidate || !c3_biginfo_not_older(info,&candidate->biginfo) ||
+        !c3_biginfo_not_older(&candidate->biginfo,info) ||
+        c3_bap_sink_refresh_released(b->sink,b->generation,candidate)!=ESP_OK)return false;
+    return !h->base->after_refresh ||
+        h->base->after_refresh(info,candidate,h->base->context);
+}
+static bool handoff_idle(void *context)
+{
+    binding_handoff_t *h=context;
+    return h->base->acl_idle(h->base->context);
+}
+bool c3_bap_stream_binding_handoff(c3_bap_stream_binding_t *b,
+    const c3_bis_acquisition_handoff_t *base,c3_biginfo_t *info,c3_bis_plan_t *plan,
+    c3_bis_rx_candidate_t *candidate,c3_bis_acquisition_handoff_result_t *result)
+{
+    if(!result)return false;
+    *result=(c3_bis_acquisition_handoff_result_t){.stage=C3_BIS_HANDOFF_ARGUMENT};
+    if(!owner(b) || b->in_callback || !b->accepted || !base || base->before_release ||
+        !base->acl_idle || !info || !plan || !candidate ||
+        b->sink->phase!=C3_BAP_SINK_PENDING || !b->sink->pa_active || b->sink->handoff_armed)
+        return false;
+    binding_handoff_t context={.binding=b,.base=base};
+    const c3_bis_acquisition_handoff_t handoff={.acquisition=base->acquisition,
+        .before_release=handoff_arm,.after_release=handoff_released,
+        .after_refresh=handoff_refreshed,.acl_idle=handoff_idle,
+        .context=&context,.lead_hus=base->lead_hus};
+    return c3_bis_acquisition_handoff_run(&handoff,info,plan,candidate,result);
+}
 esp_err_t c3_bap_stream_binding_release(c3_bap_stream_binding_t *b,bool clean)
 {
     if(!owner(b) || b->in_callback || b->sink->phase!=C3_BAP_SINK_STOPPING)return ESP_ERR_INVALID_STATE;

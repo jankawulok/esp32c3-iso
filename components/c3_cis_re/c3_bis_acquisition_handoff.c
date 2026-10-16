@@ -49,6 +49,7 @@ bool c3_bis_acquisition_handoff_run(const c3_bis_acquisition_handoff_t *s,
         latest_info.channel_map[0],latest_info.channel_map[1],latest_info.channel_map[2],
         latest_info.channel_map[3],latest_info.channel_map[4]);
     *info=latest_info;*plan=latest_plan;
+    if(s->after_refresh && !s->after_refresh(info,candidate,s->context))return false;
     c3_sync_probe_set_established(false);
     atomic_store_explicit(&s->acquisition->owner.sync_established,false,memory_order_release);
     result->stage=C3_BIS_HANDOFF_PREPARE;

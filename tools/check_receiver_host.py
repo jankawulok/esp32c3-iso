@@ -127,7 +127,8 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
                         "-o", binary], check=True)
         if name=="bap_stream_binding":
             for scenario in ["clean", "pending", "path_error", "bad_frame", "foreign",
-                             "failed_sync", "mutation", "reuse", "single2"]:
+                             "failed_sync", "mutation", "reuse", "single2",
+                             "handoff_release_fail", "handoff_refresh_fail"]:
                 subprocess.run([binary, scenario], check=True)
         elif name=="native_stream":
             for scenario in ["clean", "reuse", "budget", "duplicate", "dual_tail", "cancel", "foreign", "worker_busy",

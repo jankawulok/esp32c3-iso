@@ -14,6 +14,9 @@ typedef struct {
     c3_bis_acquisition_t *acquisition;
     bool (*before_release)(const c3_biginfo_t *,const c3_bis_rx_candidate_t *,uint16_t,void *);
     bool (*after_release)(void *);
+    /* Optional final snapshot admission after drain, before controller reset.
+     * False retains released state; no radio preparation follows. */
+    bool (*after_refresh)(const c3_biginfo_t *,const c3_bis_rx_candidate_t *,void *);
     bool (*acl_idle)(void *);
     void *context;
     uint32_t lead_hus;

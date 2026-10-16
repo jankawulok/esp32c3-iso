@@ -39,6 +39,15 @@ esp_err_t c3_bap_stream_binding_prepare(c3_bap_stream_binding_t *,
 /* Requires the native relay already prepared with this PA handle published.
  * Calls official BIG sync; does not perform acquisition/handoff itself. */
 esp_err_t c3_bap_stream_binding_sync(c3_bap_stream_binding_t *);
+#include "c3_bis_acquisition_handoff.h"
+/* After accepted sync, reuse owned PA release/drain/reset gates. before_release
+ * must be NULL; after_release/after_refresh and acl_idle retain caller context.
+ * Caller has already established source identity and published the PA handle.
+ * Failure retains binding/sink/accepted BIG for explicit normal retirement.
+ * Success prepares the handoff, not RX jobs; existing profile/start gates follow. */
+bool c3_bap_stream_binding_handoff(c3_bap_stream_binding_t *,
+    const c3_bis_acquisition_handoff_t *,c3_biginfo_t *,c3_bis_plan_t *,
+    c3_bis_rx_candidate_t *,c3_bis_acquisition_handoff_result_t *);
 /* After confirmed backend cleanup AND native detach. Accepted sync must have
  * completed each channel's disconnected callback, including pending cancellation.
  * A false receipt or any outstanding channel retains all storage/state.

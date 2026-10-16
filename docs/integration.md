@@ -95,3 +95,9 @@ disconnected/stopped callbacks. It is part of the same experimental option,
 requires owner-task use and confirmed detach before release, and does not create
 opaque BAP sinks/endpoints. See the [stream binding contract](bap_source_adapter.md#fixed-bap-stream--iso-bridge).
 It remains separate from live acquisition; no official BAP sink API is exported.
+
+The optional binding now also exposes `c3_bap_stream_binding_handoff()` for an
+already accepted BIG. It reuses acquisition release/drain/reset guards and admits
+the final snapshot before controller preparation, rejecting a changed selected
+profile. See the source adapter guide for retained failure state and required
+caller source provenance. The normal discovery/player frontend is unchanged.

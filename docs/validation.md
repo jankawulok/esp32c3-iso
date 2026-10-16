@@ -218,3 +218,21 @@ an armed handoff. Existing stream-binding lifecycle scenarios remain passing.
 All 25 host suites and six API-checker tests pass. Single encoded C3 target build
 with `C3_CIS_RE_BAP_RX_CONTRACT=ON` passes. SDK/controller pin unchanged from the
 preceding entry; no hardware test or flash, no new ABI or RF claims.
+
+### 2026-10-16: BAP acquisition handoff and final refresh
+
+CONFIRMED (host/build): existing 25 suites and six API-checker tests pass. Binding
+suite now has eleven scenarios; BIS2 exercises the callable acquisition bridge
+with simulated release/refresh receipts and real ISO relay delivery. Foreign-task
+and duplicate handoff are refused. Simulated release failure retains armed PA;
+selected-profile refresh failure retains released pending state. Both retire via
+normal accepted BIG disconnect and native detach, with no started callback.
+State tests reject changes to selected frequency/frame size/presentation delay/
+location/subgroup/topology, missing BIS2, changed transport and backwards count;
+rejections preserve state. Advancing count/offset is accepted.
+
+Single encoded C3 build with BAP option enabled and player regression build with
+it disabled pass without compiler warnings. SDK/controller pin unchanged; no
+silicon experiments, firmware flash or new ABI evidence. The optional final
+acquisition callback runs before controller preparation; NULL preserves current
+callers. Live frontend adoption, RF timing and callback-load tests remain UNKNOWN.

@@ -56,6 +56,11 @@ esp_err_t c3_bap_sink_dispatch(c3_bap_sink_state_t *,const c3_bap_sink_event_t *
 esp_err_t c3_bap_sink_select(c3_bap_sink_state_t *,uint32_t generation,
     uint32_t requested_bap_mask,esp_ble_audio_bap_stream_t *const streams[],uint8_t capacity);
 esp_err_t c3_bap_sink_arm_handoff(c3_bap_sink_state_t *,uint32_t generation);
+/* Final drained snapshot after confirmed local PA release, before radio start.
+ * Transport must be unchanged/non-older and selected BASE configurations must
+ * match exactly. Dynamic anchor offsets/map/count may advance. No rebinding. */
+esp_err_t c3_bap_sink_refresh_released(c3_bap_sink_state_t *,uint32_t generation,
+    const c3_bis_rx_candidate_t *);
 /* handoff=true only for a positively identified completion of our armed local
  * PA terminate. Never infer it solely from an HCI reason. Real PA loss requests
  * stop and retains all state; planned handoff retains readiness/selection. */
