@@ -139,3 +139,51 @@ Confidence: call targets, source lifecycle and ELF/link mismatch **CONFIRMED**;
 small internal receiver bridge being sufficient **UNKNOWN**; compatible BAP port
 being feasible **LIKELY** but not built; full H4 archive execution on C3 **UNKNOWN**.
 No assert/crash occurred: nothing was executed on the device in this investigation.
+
+## PA and default data-path follow-up, 2026-10-16
+
+H4 archive disassembly narrows two earlier unknowns:
+
+- `lib_broadcast_sink_init` loads function-table slot+280 and passes relocated
+  `cb.4` to it. Counting function-pointer fields in the exact SDK
+  `host/common/init.c:struct lib_ext_funcs` places `_pa_sync_cb_register` at
+  index70 (280bytes for this32-bit build), followed by get_info/lookup_addr.
+  The source initializer names those callbacks. No new function-pointer ABI
+  declaration is introduced; indirect table offsets remain version-pinned.
+- `pa_recv` compares the incoming PA object with the saved pointer and hands its
+  `net_buf_simple` input to `lib_data_parse` with `pa_decode_base`. `biginfo_recv`
+  likewise selects the saved object before updating sink state and notifying
+  sink callbacks. `pa_synced_cb` calls scan-delegator PA-state update. These
+  corroborate object/listener identity as a required boundary, not just a handle.
+- `bt_bap_setup_iso_data_path` reads codec path_id and ctlr_transcode. With
+  transcode false it zeroes the path record and uses coding format3, copying
+  the path ID. The codec-specific fields are copied only in the transcode branch.
+  The SDK codec macro defaults to HCI path and transcode false. Thus the default
+  HCI/transparent path matches our admitted path; no validation relaxation is
+  justified. Non-default/vendor/controller-transcode paths remain unsupported.
+- `broadcast_sink_iso_connected` directly calls `bt_bap_setup_iso_data_path`
+  at section offset0x64. `broadcast_sink_iso_recv` forwards the existing info,
+  byte pointer and length to stream recv; no direct allocation call appears in
+  that inspected section. Indirect logging callbacks exist, so this alone is
+  not proof of an allocation-free or bounded whole receive call graph.
+
+A compile-only C3 probe against actual SDK headers confirms the observed codec
+field offsets(path0,transcode1,id12,cid14,vid16,data_len20,data24), path record
+layout(pid0,format1,cid2,vid4,delay8,cc_len12,cc16), and HCI0/transparent3 constants.
+It does not validate opaque endpoint/sink layouts or make the H4 ABI compatible.
+The initial probe omitted the SDK compiler response file and failed in libc
+headers; retaining `@toolchain/cflags` fixes toolchain/libc selection and passes.
+
+Reproduce with an already configured player build:
+
+```sh
+python tools/check_bap_layout.py --idf "$IDF_PATH"
+```
+
+The tool compiles `tests/c3_bap_layout_probe.c` to temporary storage using the
+existing native-owner compile manifest. It does not link it into firmware or
+execute the archive. No production source, firmware configuration or device state
+changed. A compatible source-level BAP receiver port remains the preferred route
+to investigate first; selective archive retargeting remains an alternative with
+unresolved ISA, complete call-graph, layout/table and allocation requirements.
+The demonstrated float-ABI link failure remains in force.

@@ -135,3 +135,15 @@ A relocatable link probe combining the actual C3 main object and H4 BAP sink obj
 failed as expected: single-float versus soft-float ABI. No device code executed,
 no crashes/asserts, no firmware edits/build/flash. This does not qualify a shim,
 prove full call-graph reachability or establish hardware incompatibility.
+
+## BAP path compile probe and SDR evidence, 2026-10-16
+
+`check_bap_layout.py --idf <pinned SDK>` PASS: real C3 compiler/header layout
+assertions agree with recovered H4 codec/path accesses and public constants.
+The probe preserves the manifest's toolchain response file, uses temporary output,
+and is not part of firmware sources. No opaque BAP layout or runtime qualified.
+
+Read-only nm/objdump of local C3 librftest adctrig corroborates external SDR
+capture-control/SRAM-owner addresses; link-map comparison confirms capture SRAM
+would overlap the player's live data. External SDR code was not executed.
+No device interaction, new asserts/crashes, RF/PHY changes or firmware flashing.

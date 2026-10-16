@@ -209,3 +209,19 @@ plus implementation order. Added a read-only archive inventory tool. No BAP brid
 or new RF functionality implemented; installed player remains unchanged. Next:
 recover BAP PA/data-path callbacks and select a compatible source-port or qualified
 archive-adaptation route. Details in reverse_engineering/bap_sink_integration.md.
+
+## BAP callback and raw-I/Q follow-up, 2026-10-16
+
+CONFIRMED by archive call sites plus a compile-only C3 header probe: BAP's default
+HCI/non-transcoding data path matches our transparent path; no relaxed path
+validation is needed for that default. PA callbacks depend on saved stock object
+identity and listener registration. A read-only probe/tool records public codec
+and path layout evidence, without guessing opaque BAP structures. Stock BAP
+reuse still needs compatible code packaging, PA lifetime and owner dispatch.
+
+Separately inspected ESPARGOS C3 SDR capture code. Our pinned RF-test archive
+corroborates its capture control/SRAM-owner addresses, but our player link map
+shows the capture bank overlaps live data. Raw I/Q is a possible isolated RF
+diagnostic, not an ISO implementation or safe drop-in player feature. See
+reverse_engineering/c3_raw_iq_capture.md. No firmware changed/flashed; no MMIO
+writes. Next implementation route remains a compatible source-level BAP subset.
