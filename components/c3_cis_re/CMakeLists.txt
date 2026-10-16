@@ -730,8 +730,14 @@ if(C3_CIS_RE_BAP_RX_CONTRACT)
     endif()
     target_include_directories(${COMPONENT_LIB} PUBLIC
         "${IDF_PATH}/components/bt/esp_ble_audio/api/include"
-        "${IDF_PATH}/components/bt/esp_ble_audio/include")
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_bap_rx_contract.c")
+        "${IDF_PATH}/components/bt/esp_ble_audio/include"
+        "${IDF_PATH}/components/bt/esp_ble_audio/host/common/include")
+    # Public BAP prototypes use this bound even with stock Audio disabled.
+    # Match the pinned SDK Kconfig default; this does not enable a BASS service.
+    if(NOT DEFINED CONFIG_BT_BAP_BASS_MAX_SUBGROUPS)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1)
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bap_rx_contract.c" "c3_bap_sink_state.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_BACKEND=$<BOOL:${C3_CIS_RE_NATIVE_BACKEND}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_CONTRACT_PROBE=$<BOOL:${C3_CIS_RE_NATIVE_CONTRACT_PROBE}>)

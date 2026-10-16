@@ -82,3 +82,9 @@ These helpers are a small part of a future source-compatible BAP receiver;
 PA identity, source metadata/lifetime, stream objects, task dispatch, sink
 creation and deletion are not implemented by them. Official ISO coverage remains
 8/21; there is no new official BAP API coverage claim.
+
+The same experimental option now builds fixed source-level sink state using real
+public BAP stream types. See [state/lifetime contract](bap_source_adapter.md) for
+parsed metadata admission, stable stream selection, tagged asynchronous receipts,
+physical PA handoff versus source loss, and retained cleanup. This model is not
+yet connected to the live backend and does not export official BAP sink functions.

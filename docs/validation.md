@@ -162,3 +162,19 @@ Single and dual encoded firmware builds with C3_CIS_RE_BAP_RX_CONTRACT=ON PASS
 without compiler warnings; player regression with option OFF PASS. Default stays
 OFF, player local stream-adapter option remains ON, no flash. No BAP sink creation,
 stock object adaptation, PA/ACL coexistence or library execution was tested.
+
+## Fixed source-level BAP sink state, 2026-10-16
+
+CONFIRMED: all 24 receiver host suites and six API-checker tests PASS. New tests
+exercise parsed-profile admission and rejection, metadata freshness, explicit
+paired-profile mismatch, stable distinct unbound stream objects, selected BIS2,
+armed local PA handoff versus real loss, connection gating, stale generations
+across reused PA handles, generation exhaustion, retained failed retirement and
+blocked reopen. The state model emits no callbacks or radio operations.
+
+Initial header compilation exposed the SDK's unconditional BAP subgroup-bound
+prototypes and audio common-header dependency. The experimental option now exports
+those actual include directories and supplies the pinned Kconfig default 1 only
+when undefined; it does not enable stock Audio/ISO or a BASS service. Both single
+and dual encoded target builds with the option ON PASS without compiler warnings.
+No live backend wiring, firmware flashing or BAP interoperability qualified.

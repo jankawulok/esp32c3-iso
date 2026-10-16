@@ -35,6 +35,8 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c",
+        "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
     "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
@@ -103,9 +105,12 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         binary = str(Path(directory) / name)
         extra = (["-I" + str(root / "components/bt/esp_ble_audio/include"),
                   "-I" + str(root / "components/bt/esp_ble_audio/api/include")]
-                 if name in ("bap_rx_contract", "native_relay_dual") else [])
+                 if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state") else [])
+        if name == "bap_sink_state":
+            extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
+                      "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",
-                              "native_relay_dual", "bap_rx_contract")
+                              "native_relay_dual", "bap_rx_contract", "bap_sink_state")
         if name == "native_relay_dual":
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
         if name == "radio_seven":

@@ -239,3 +239,19 @@ helpers to request/configure its real ISO channels. Installed firmware unchanged
 Validation: 23 host suites and six coverage-checker tests pass. Single/dual encoded
 builds with helpers ON and player regression with helpers OFF pass without compiler
 warnings. No flashing or runtime qualification; default option remains OFF.
+
+## Source-level BAP sink state, 2026-10-16
+
+Added optional fixed sink state for public source identity, parsed BASE/BIGInfo,
+admitted profiles and stable application BAP stream pointers. A generation tags
+receipts to reject stale events after PA-handle reuse. Explicit local handoff
+preserves selection; actual source loss requests stop. Failed retirement retains
+state and blocks reuse. No opaque BAP object layouts, controller writes, heap or
+callbacks are introduced. The state model is not yet wired to the live backend
+or official BAP sink entry points; installed speaker remains unchanged.
+
+Validation: 24 host suites and six coverage-checker tests pass; single/dual encoded
+builds with the experimental state model enabled pass without compiler warnings.
+Full public BAP header compilation uses the pinned subgroup bound without enabling
+stock BASS/Audio. Next: stable codec/QoS/ISO bindings and tagged acquisition events
+into this state model, followed by callback ordering and complete cleanup tests.
