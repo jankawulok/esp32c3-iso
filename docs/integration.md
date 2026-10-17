@@ -153,3 +153,17 @@ activity ownership. Check the linked table target with
 `tools/check_controller_poll_link.py` using IDF Python; a wrapper symbol alone
 is insufficient. The host observer check is part of the receiver gate. See the
 ACL/BIS audit for bounded hardware evidence, quota/context/cache guards and limits.
+
+### Retained stopped-scan configuration experiment
+
+`C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG=ON` requires
+`C3_CIS_RE_HANDOFF_NO_RESET=ON`; both remain OFF by default. This research path
+permits only logical slot0 state6 with all other states zero, no scan/link/test
+environment, released PA, empty scheduler lists/active pointer and empty program
+queue. It checks twice10ms apart while retaining the ACL-idle admission guard.
+It neither allocates native activity records nor enables ACL/BIS coexistence.
+Host and target build checks passed; hardware qualification is pending.
+
+The poll observer now requests eight distinct lifecycle tags once per boot.
+Capture happens after a subsequent native scheduler dispatch; request-to-capture
+ticks are logged. Tags are observations, not serialized ownership receipts.

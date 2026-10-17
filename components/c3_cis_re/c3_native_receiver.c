@@ -1,3 +1,4 @@
+#include "c3_controller_poll_probe.h"
 #include "c3_native_receiver.h"
 #include "c3_native_receiver_profile.h"
 #include "c3_native_receiver_rx.h"
@@ -221,6 +222,7 @@ esp_err_t c3_native_receiver_start_rx(const c3_bis_timing_t *timing,c3_dtm_paylo
      * second bootstrap BEFORE probe setup, preserving that state for analysis.
      * Same task-owner requirement as the worker start below. */
     if(!c3_bis_sdu_task_restart_ready()) return ESP_ERR_INVALID_STATE;
+    (void)c3_controller_poll_probe_mark(C3_POLL_RX_PREPARE);
     out->stage=C3_NATIVE_RX_PROBE;
     out->probe_rc=c3_rx_param_probe_init();
     if(out->probe_rc!=ESP_OK) return out->probe_rc;
@@ -233,6 +235,7 @@ esp_err_t c3_native_receiver_start_rx(const c3_bis_timing_t *timing,c3_dtm_paylo
     out->stage=C3_NATIVE_RX_OPEN;
     if(!c3_bis_rx_open(19u,2u,&out->open)) return ESP_FAIL;
     out->stage=C3_NATIVE_RX_READY;
+    (void)c3_controller_poll_probe_mark(C3_POLL_RX_RUNNING);
     return ESP_OK;
 #else
     (void)sink_context;(void)acl_context;

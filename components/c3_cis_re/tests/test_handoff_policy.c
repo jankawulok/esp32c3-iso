@@ -6,7 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 static bool acl,manager,released=true,scan;
-static unsigned waits,resets,advances;
+static unsigned waits,resets,advances,retained_reads;
+static bool unstable;
 static int task,context;
 int xPortInIsrContext(void){return 0;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &task;}
@@ -14,6 +15,7 @@ void vTaskDelay(TickType_t ticks){assert(ticks==pdMS_TO_TICKS(10));waits++;}
 void test_reacquire_log(const char *format,...){(void)format;}
 bool c3_sync_probe_activity_released(void){return released;}
 bool c3_sync_probe_controller_idle(void){return manager;}
+bool c3_sync_probe_retained_scan_idle(void){retained_reads++;return !unstable || retained_reads%2u;}
 void c3_sync_probe_log_manager_states(void){}
 int ble_gap_disc_active(void){return scan;}
 int ble_hs_startup_go(void){resets++;manager=true;return 0;}
@@ -41,7 +43,13 @@ int main(void)
     assert(c3_bis_handoff_prepare(&info,&plan,idle,&context,40000,&coarse,&fine));
     assert(!resets && advances==1 && coarse==100 && fine==20);
     advances=0;manager=false;coarse=9;fine=8;
-#if C3_CIS_RE_HANDOFF_NO_RESET
+#if C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG
+    assert(c3_bis_handoff_prepare(&info,&plan,idle,&context,40000,&coarse,&fine));
+    assert(waits==1 && !resets && advances==1 && retained_reads==2);
+    unstable=true;retained_reads=waits=resets=advances=0;coarse=9;fine=8;
+    assert(!c3_bis_handoff_prepare(&info,&plan,idle,&context,40000,&coarse,&fine));
+    assert(waits==1 && !resets && !advances && coarse==9 && fine==8 && !memcmp(&plan,&saved,sizeof plan));
+#elif C3_CIS_RE_HANDOFF_NO_RESET
     assert(!c3_bis_handoff_prepare(&info,&plan,idle,&context,40000,&coarse,&fine));
     assert(waits==20 && !resets && !advances && coarse==9 && fine==8 && !memcmp(&plan,&saved,sizeof plan));
 #else

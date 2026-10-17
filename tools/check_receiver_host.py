@@ -37,6 +37,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "handoff_idle": ["tests/test_handoff_idle.c", "c3_handoff_idle.c"],
     "bap_stream_binding": ["c3_bap_stream_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
         "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
@@ -99,8 +100,11 @@ words = native.get("arguments") or shlex.split(native["command"])
 includes = [w for w in words if w.startswith("-I") and
     "esp_libc/platform_include" not in w and "newlib/platform_include" not in w]
 defines = [w for w in words if w.startswith("-D")]
+# Lifecycle trace is checked separately with explicit controller/OS substitutes.
 native_flags = [*flags, "-I" + str(component / "tests/host"), *includes, *defines,
-    "-UNDEBUG", "-O1", "-ffunction-sections", "-fdata-sections"]
+    "-UNDEBUG", "-O1", "-ffunction-sections", "-fdata-sections",
+    "-UC3_CIS_RE_CONTROLLER_POLL_PROBE", "-DC3_CIS_RE_CONTROLLER_POLL_PROBE=0",
+    "-UC3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG", "-DC3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG=0"]
 # Unused inline wrappers in the real SDK headers reference unlinked transport
 # services. Drop those sections; no transport stub or radio code is executed.
 if sys.platform == "darwin":

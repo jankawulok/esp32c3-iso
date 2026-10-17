@@ -1,3 +1,4 @@
+#include "c3_controller_poll_probe.h"
 #include "c3_bap_receiver.h"
 #include "freertos/task.h"
 #include "c3_native_gap_nimble.h"
@@ -72,6 +73,7 @@ void c3_bap_receiver_gap(esp_ble_iso_gap_app_event_t *event)
             c3_broadcast_source_match(announcements[i].id,&pa_source,announcements[i].id,&announcements[i].source)) {
             pa_id=announcements[i].id;pa_ready=true;break;
         }
+        if(pa_ready)(void)c3_controller_poll_probe_mark(C3_POLL_PA_ESTABLISHED);
     } else if(event->type==ESP_BLE_ISO_GAP_EVENT_PA_SYNC_LOST && event->pa_sync_lost.sync_handle==pa_handle) {
         pa_ready=false;
         /* Binding consumes the positive local release receipt BEFORE draining

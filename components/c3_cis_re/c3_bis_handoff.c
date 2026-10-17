@@ -1,3 +1,4 @@
+#include "c3_controller_poll_probe.h"
 #include "sdkconfig.h"
 #include "c3_bis_handoff.h"
 bool c3_bis_handoff_refresh_selected(c3_biginfo_t *info,c3_bis_plan_t *plan,
@@ -82,6 +83,7 @@ bool c3_bis_handoff_controller_reset(c3_bis_plan_t *plan)
     ESP_LOGI("c3_bis_handoff", "stock startup/reset rc=0 elapsed_us=%" PRId64
              " clock_shift_hus=%" PRId64 " continuous=%u pair_span_us=%" PRId64 "/%" PRId64,
              elapsed, shift, continuous, span_before, span_after);
+    (void)c3_controller_poll_probe_mark(C3_POLL_RESET_DONE);
     return true;
 }
 bool c3_bis_handoff_prepare(const c3_biginfo_t *info,c3_bis_plan_t *plan,
@@ -93,6 +95,14 @@ bool c3_bis_handoff_prepare(const c3_biginfo_t *info,c3_bis_plan_t *plan,
         !c3_sync_probe_activity_released() || !acl_idle(context)) return false;
     c3_sync_probe_log_manager_states();
     bool idle=c3_sync_probe_controller_idle();
+#if C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG
+    if(!idle && c3_sync_probe_retained_scan_idle()) {
+        vTaskDelay(pdMS_TO_TICKS(10u));
+        if(!acl_idle(context) || ble_gap_disc_active() || !c3_sync_probe_retained_scan_idle())return false;
+        idle=true;
+        ESP_LOGI("c3_bis_handoff","retained scan configuration quiescent; no controller reset");
+    }
+#endif
     for (unsigned i=0;i<20u && !idle;++i) {
         vTaskDelay(pdMS_TO_TICKS(10u));idle=c3_sync_probe_controller_idle();
     }

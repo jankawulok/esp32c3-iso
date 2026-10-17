@@ -489,3 +489,27 @@ short capture. This is NOT simultaneous ACL/BIS or allocator qualification.
 Serial closed; continuous probe image left running. Next: capture ownership
 transitions over PA/BIS and recover bounded command/interrupt serialization
 before publishing custom activity state.
+
+## Lifecycle trace and retained-scan handoff candidate, 2026-10-17
+
+CONFIRMED: lifecycle-tagged controller snapshots now cover discovery, PA,
+handoff, reset, RX preparation and RX running rather than exhausting the quota
+at startup. All eight snapshots came from btController in the bounded capture.
+Requests are observed on a later normal controller poll; they are not atomic
+receipts of state at the request instant. Playback reached 2000 valid frames per
+BIS, zero lost/decode errors, recovery3/3, I2S drops/errors0 and one unchanged
+startup underrun. No panic/assert observed.
+
+CONFIRMED: after scan/PA release, logical slot0 remained state6 while scan_env,
+both scheduler list heads and active pointer were NULL, queue indices6/6 and
+all16 valid flags zero, including a second observation after about200ms. Native
+scan-end call sites explicitly publish state6 and clear the low-level scan
+environment. A nonzero logical state alone does not establish active radio use.
+
+Added default-OFF HANDOFF_RETAIN_SCAN_CONFIG, requiring HANDOFF_NO_RESET. It
+admits only that exact stopped-scan configuration, checks ACL/PA/test/link and
+scheduler ownership, and repeats the predicate after10ms. No guessed state write
+or native allocator call. Host gate and target build PASS. UNKNOWN: actual BIS
+startup and retirement without reset. Flash was refused because the selected
+USB port identified an ESP32-C5; no image was written. C3 hardware test pending.
+This does not enable ACL/BIS coexistence.

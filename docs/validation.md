@@ -539,3 +539,23 @@ Final full receiver gate PASS including observer, previous policy/registration
 checks and API tests. Next: lifecycle-spaced sampling/serialized command receipt
 and interrupt interaction, then controller activity publication; not direct use
 of a guessed state or signal1 mailbox.
+
+### Lifecycle and retained-scan checks, 2026-10-17
+
+Pinned IDF/controller and C3rev0.4 remain as above. Lifecycle observer image
+SHA256 fc37b89196220351d1953247343a97f6b78c5e563709cc650d2cbd5d15e57d02:
+24-second capture, all eight tags captured on btController; delays included
+286ticks for release and163ticks for reset (1000Hz ticks). These are deferred
+observations. Playback2000valid/BIS, lost0/0, recovery3/3, no decode errors,
+I2S drops/errors0, one unchanged startup underrun. Raw follow-up capture showed
+state6 with scan_env/list heads/active NULL and queue6/6 valid0000 before and
+after the200ms wait; ordinary reset then cleared logical state and queue indices.
+
+Pure retained-scan classifier and actual handoff policy tests PASS, including
+changed second observation refusing without reset/plan mutation. Full receiver
+host gate PASS (26 suites plus API/policy/observer checks); target build PASS.
+Candidate10-second, one-session no-reset image SHA256
+4d99e7f9e204bdf620a58836d97af11a70917b04da9544a284936c89dce08026.
+NOT EXECUTED: esptool identified ESP32-C5 on usbmodem1101 and refused flashing.
+No firmware crash or radio result can be inferred. Next: confirmed C3 flash,
+positive receive and clean bounded retirement; keep experiment default OFF.

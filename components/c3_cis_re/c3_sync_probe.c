@@ -1,6 +1,7 @@
 #include "c3_radio_callback_probe.h"
 #include "sdkconfig.h"
 #include "c3_sync_probe.h"
+#include "c3_handoff_idle.h"
 #include "c3_biginfo.h"
 #include "c3_bis_channel.h"
 #include "c3_bis_plan.h"
@@ -334,6 +335,28 @@ bool c3_sync_probe_controller_idle(void)
     for (unsigned i = 0; i < count; ++i) if (states[i]) return false;
     return true;
 }
+bool c3_sync_probe_retained_scan_idle(void)
+{
+    extern uint8_t *lld_scan_env;
+    extern uint8_t sch_arb_env[],sch_prog_env[];
+    if(!c3_sync_probe_activity_released() || lld_test_env ||
+       !internal_range((uintptr_t)sch_arb_env,20u) ||
+       !internal_range((uintptr_t)sch_prog_env,258u))return false;
+    for(unsigned i=0;i<10u;i++)if(((volatile const uintptr_t *)lld_con_env)[i])return false;
+    uint8_t states[20];uint32_t address;
+    unsigned count=manager_states_read(states,&address);
+    if(!count || count>10u)return false;
+    c3_handoff_idle_snapshot_t snapshot={.count=(uint8_t)count,
+        .scan_env=(uint32_t)(uintptr_t)lld_scan_env,
+        .arb_head=*(volatile const uint32_t *)(sch_arb_env+0u),
+        .arb_active=*(volatile const uint32_t *)(sch_arb_env+8u),
+        .arb_secondary=*(volatile const uint32_t *)(sch_arb_env+12u),
+        .consumer=*(volatile const uint8_t *)(sch_prog_env+256u),
+        .producer=*(volatile const uint8_t *)(sch_prog_env+257u)};
+    for(unsigned i=0;i<count;i++)snapshot.states[i]=states[i];
+    for(unsigned i=0;i<16u;i++)if(*(volatile const uint8_t *)(sch_prog_env+i*16u+12u))snapshot.valid_entries|=(uint16_t)(1u<<i);
+    return c3_handoff_retained_scan_idle(&snapshot);
+}
 void c3_sync_probe_log_manager_states(void)
 {
     uint8_t states[20];
@@ -341,6 +364,26 @@ void c3_sync_probe_log_manager_states(void)
     unsigned count = manager_states_read(states, &address);
     ESP_LOGI("c3_sync_probe", "LLM raw activity table=%08" PRIx32 " count=%u state64:", address, count);
     if (count) ESP_LOG_BUFFER_HEX("c3_sync_probe", states, count);
+#if C3_CIS_RE_CONTROLLER_POLL_PROBE
+    /* Raw read-only observations, not an atomic quiescence receipt. State6 can
+     * retain scan parameters after native scan EOF. Inspect low-level ownership
+     * before assigning 'active radio' meaning to a nonzero logical state. */
+    extern uint8_t *lld_scan_env;
+    extern uint8_t sch_arb_env[],sch_prog_env[];
+    if(internal_range((uintptr_t)sch_arb_env,20u) &&
+       internal_range((uintptr_t)sch_prog_env,258u)) {
+        uint32_t valid=0;
+        for(unsigned i=0;i<16u;i++)if(*(volatile const uint8_t *)(sch_prog_env+i*16u+12u))valid|=1u<<i;
+        ESP_LOGI("c3_sync_probe","handoff raw scan=%08" PRIxPTR
+            " arb_head=%08" PRIx32 " active=%08" PRIx32 " secondary=%08" PRIx32
+            " queue=%u/%u valid=%04" PRIx32,(uintptr_t)lld_scan_env,
+            *(volatile const uint32_t *)(sch_arb_env+0u),
+            *(volatile const uint32_t *)(sch_arb_env+8u),
+            *(volatile const uint32_t *)(sch_arb_env+12u),
+            *(volatile const uint8_t *)(sch_prog_env+256u),
+            *(volatile const uint8_t *)(sch_prog_env+257u),valid);
+    }
+#endif
 }
 
 #if C3_CIS_RE_PERIODIC_CHAIN_RESERVE
@@ -1223,6 +1266,7 @@ bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan)
 bool c3_sync_probe_activity_released(void) { return false; }
 unsigned c3_sync_probe_manager_snapshot(uint8_t states[20],uint32_t *address)
 { (void)states;if(address)*address=0;return 0; }
+bool c3_sync_probe_retained_scan_idle(void) { return false; }
 bool c3_sync_probe_controller_idle(void) { return false; }
 void c3_sync_probe_log_manager_states(void) {}
 #endif

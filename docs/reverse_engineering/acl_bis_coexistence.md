@@ -289,3 +289,30 @@ quota and no further snapshots/log records. Warnings-as-errors, ASan/UBSan PASS.
 The host check is included in the full receiver gate. Next sample across PA
 release/BIS ownership, then qualify a bounded serialized command boundary and
 its interrupt interactions before any logical activity publication experiment.
+
+## Stopped scan state versus radio ownership (2026-10-17)
+
+CONFIRMED static evidence: controller archive
+`f_lld_scan_end_ind_handler_hack` at offsets0x4c..0x56 and0x13a..0x144 stores
+state6 at logical activity+64 on scan-end paths. ROM `r_lld_scan_end` at
+0xae..0xb8 frees the scan environment through module+272 and clears
+`lld_scan_env`. These offsets refer to the pinned binaries, not a portable ABI.
+
+CONFIRMED bounded read-only C3 observation after PA/scan release: logical states
+06/00/00/00/00/00/00/00, scan_env NULL, arbiter+0/+8/+12 NULL, program
+consumer/producer6/6, all16 entry valid bytes(+12) zero. Same result after the
+existing approximately200ms wait. Thus retained logical scan configuration is
+not itself proof of active radio ownership. It still must not be overwritten
+using a guessed allocator state.
+
+LIKELY: the all-zero-state requirement causes an unnecessary controller reset
+in this exact stopped-scan case. Added a default-OFF candidate accepting only
+this evidence-backed shape with a10ms second check, no ACL/link/test/PA ownership
+and no pending scheduler entry. Host policy and classifier checks pass. UNKNOWN:
+whether subsequent BIS construction and cleanup tolerate this warm state.
+Hardware execution pending: selected port was C5, so esptool refused the image.
+
+Lifecycle poll capture separately confirmed all eight tags on btController,
+including post-reset/RX tags. It preserves native dispatch and provides no
+command serialization or allocator ownership guarantee. Actual ACL coexistence
+still requires record mapping/publication and event-scoped baseband ownership.

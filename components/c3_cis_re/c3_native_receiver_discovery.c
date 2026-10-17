@@ -1,3 +1,4 @@
+#include "c3_controller_poll_probe.h"
 #include "c3_native_receiver_discovery.h"
 #include "c3_native_gap_nimble.h"
 #include "host/ble_gap.h"
@@ -137,7 +138,7 @@ esp_err_t c3_native_receiver_discovery_begin(const c3_native_session_start_t *s,
         .own_addr_type=s->own_addr_type,.duplicates=s->duplicates,
         .recover_lost_sync=recover,.acl_idle=acl_idle,.context=context};
     esp_err_t rc=c3_native_receiver_session_begin(s,stage,status);
-    if(rc==ESP_OK)*out=next;
+    if(rc==ESP_OK){*out=next;(void)c3_controller_poll_probe_mark(C3_POLL_DISCOVERY);}
     return rc;
 }
 
