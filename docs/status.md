@@ -373,3 +373,29 @@ cleanly. Repeatable acquisition is therefore still blocked; the extraction is
 not live-qualified for reception despite passing host/build/lifecycle checks.
 The next focused comparison is original versus extracted frontend with matched
 startup/anchor/program traces, before player migration or API facade work.
+
+## Startup margin correction and player integration, 2026-10-17
+
+Matched comparisons reproduced poor acquisition in the original frontend too,
+so the extraction itself is not established as the cause. The failed receiver
+was scheduling and retiring jobs correctly; it had only error RX descriptors.
+A poor original run measured packets slightly before the planned anchor.
+
+An explicit 50 us early-RX experiment produced two successful 30 second runs of the
+extracted component: 6002/6000 SDU deliveries, zero losses in periodic snapshots,
+clean teardown and no asserts. It preserves native ownership, existing9ms group
+reservation,780/750us occupancy/deadline and logical ISO timestamps. The optional
+profile is opt-in; it does not change RF/PHY registers. More extensive acquisition
+and interoperability coverage remains pending.
+
+An opt-in player `C3_SAMPLE_BAP_FRONTEND` now uses this same component acquisition,
+fixed BAP streams and teardown, while retaining the existing LC3/I2S output path.
+The bounded player delivered 3001 valid frames per BIS, zero lost frames and
+clean teardown. That source interval decoded silence (PCM peak zero).
+
+The continuous player was then flashed with run duration/session limits both zero.
+It received 1399 valid frames per BIS with zero missing frames or decode errors
+and nonzero PCM peak 30376. I2S consumed PCM without drops; two startup underruns
+remained unchanged during the captured interval. Serial was closed afterward.
+Official BAP sink entry points remain separate work; official ISO coverage is
+still 8/21 functional.

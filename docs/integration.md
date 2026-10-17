@@ -115,3 +115,20 @@ one/two internal BAP streams, forward registered owner GAP events, set the strea
 acquisition hook, and complete only after native detach. See the [reusable frontend
 contract](bap_source_adapter.md#reusable-receiver-frontend). Its singleton follows
 the existing native owner; this is not a new official BAP API coverage claim.
+
+
+### Opt-in early acquisition and BAP player
+
+`C3_CIS_RE_RX_EARLY_ADJACENT_PROBE=ON` permits exactly
+`C3_CIS_RE_RX_EARLY_US=50` with dual recovery and adjacent jobs. Keep the dual
+profile's existing 9 ms reservation, 780 us occupancy and 750 us deadline.
+Matched original/extracted frontend tests support an acquisition-margin issue;
+this is an experimental correction, not a recovered hardware timing constant.
+Logical ISO anchor metadata remains unchanged. See validation for bounded results.
+
+The player uses component acquisition with `C3_SAMPLE_STREAM_ADAPTER=ON`,
+`C3_SAMPLE_BAP_FRONTEND=ON` and `C3_CIS_RE_BAP_RX_CONTRACT=ON`. Its existing
+LC3/I2S hooks remain application-owned. The BAP frontend uses fixed component
+storage, a 10-second startup/supervision timeout and confirmed retirement before
+completion. This timeout is not playback buffering. Official BAP sink API entry
+points are still unimplemented. See the player README for configuration.

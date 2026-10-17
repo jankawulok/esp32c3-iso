@@ -114,6 +114,9 @@ static c3_native_discovery_t receiver_discovery;
 #endif
 
 #define C3_TEST_SERVICE_UUID 0xFFF0
+#if C3_SAMPLE_BAP_FRONTEND
+#include "c3_bap_receiver.h"
+#endif
 #define C3_TEST_VALUE_UUID 0xFFF1
 
 static const char *TAG = "c3_cis_baseline";
@@ -2558,6 +2561,10 @@ static void receiver_application_lifecycle(const c3_bis_receiver_status_t *statu
 static bool receiver_backend_prepare(uint32_t session,void *context)
 {
     (void)context;
+#if C3_SAMPLE_BAP_FRONTEND
+    if(!c3_bap_receiver_prepare(C3_CIS_RE_DUAL_BIS_BACKEND?2u:1u,
+        C3_CIS_RE_DUAL_BIS_BACKEND?6u:(1u<<C3_SAMPLE_BIS_INDEX),1000u))return false;
+#endif
     rx_app_sink=(c3_bis_frame_sink_t){0};
 #if C3_CIS_RE_APP_STOP_FRAMES > 0
     rx_app_stop_sent=false;
@@ -2673,9 +2680,11 @@ static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
 {
     (void)context;
 #if C3_BIS_COMPONENT_OWNER
+#if !C3_SAMPLE_BAP_FRONTEND
     ESP_LOGI(TAG,"native application callbacks valid=%u missing=%u errors=%u connected=%u disconnected=%u",
         receiver_native_valid,receiver_native_missing,receiver_native_errors,
         receiver_native_connections,receiver_native_disconnections);
+#endif
     if(receiver_native_owner.startup_rc!=ESP_OK)
         ESP_LOGE(TAG,"Native startup refused rc=%d stage=%u discovery_rc=%d",
             receiver_native_owner.startup_rc,(unsigned)receiver_native_owner.startup_stage,
@@ -2685,6 +2694,10 @@ static bool receiver_backend_complete(uint32_t session,bool clean,void *context)
         ESP_LOGE(TAG,"Native completion failed retire=%d path=%d; service stopped",
             receiver_native_owner.retire_rc,receiver_native_owner.path_rc);
     }
+#if C3_SAMPLE_BAP_FRONTEND
+    clean=c3_bap_receiver_complete(clean);
+    ESP_LOGI(TAG,"BAP frontend completion clean=%u",(unsigned)clean);
+#endif
 #elif C3_CIS_RE_NATIVE_BACKEND
     if (clean) {
         uint8_t reason=rx_terminate_received ? rx_termination.reason : (rx_silence_timeout ? 0x08u : 0x1fu);
@@ -2792,9 +2805,14 @@ static bool receiver_application_initialize(void *context)
         ESP_LOGE(TAG,"Native common GAP initialization refused");return false;
     }
 #else
+#if C3_SAMPLE_BAP_FRONTEND
+    receiver_native_application.info=(esp_ble_iso_init_info_t){.gap_cb=c3_bap_receiver_gap};
+    if(esp_ble_iso_common_init(&receiver_native_application.info)!=ESP_OK)return false;
+#else
     if(native_bis_app_init(&receiver_native_application)!=ESP_OK) {
         ESP_LOGE(TAG,"Official-header application initialization refused");return false;
     }
+#endif
 #endif
     ESP_LOGI(TAG,"Application-owned native receiver initialized; common GAP persistent");
 #endif
@@ -2810,7 +2828,14 @@ static bool receiver_application_initialize(void *context)
 }
 #if C3_BIS_COMPONENT_OWNER
 static esp_err_t receiver_application_path_status(void *context)
-{ (void)context;return receiver_native_path_error; }
+{
+    (void)context;
+#if C3_SAMPLE_BAP_FRONTEND
+    return c3_bap_receiver_error();
+#else
+    return receiver_native_path_error;
+#endif
+}
 static uint8_t receiver_application_reason(void *context)
 {
     (void)context;
@@ -2832,6 +2857,9 @@ static bool receiver_service_entry(void *context)
         .prepare=receiver_backend_prepare,.run=C3_SAMPLE_STREAM_ADAPTER?NULL:receiver_backend_run,
 #if C3_SAMPLE_STREAM_ADAPTER
         .stream=&receiver_stream,.stream_config={.big=&receiver_native_big,
+#if C3_SAMPLE_BAP_FRONTEND
+            .acquire=c3_bap_receiver_acquire,
+#endif
             .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
             .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
 #if C3_CIS_RE_DUAL_BIS_BACKEND

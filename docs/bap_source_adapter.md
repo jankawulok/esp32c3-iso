@@ -243,5 +243,8 @@ qualified cold-start budget. It is not an added ten-second audio buffer.
 
 The earlier live result qualifies the pre-extraction frontend for one bounded
 run; the extracted frontend's own hardware receipts are recorded separately in
-validation. Official opaque BAP sink entry points and audio-player adoption
-remain pending. This factory does not create BASS/PACS services or coexistence.
+validation. The player now optionally uses this factory through
+`C3_SAMPLE_BAP_FRONTEND=ON`; bounded LC3/I2S teardown and a short continuous
+nonzero-PCM check passed with the explicit 50 us early profile. Official opaque
+BAP sink entry points remain pending. This factory does not create BASS/PACS
+services or coexistence.

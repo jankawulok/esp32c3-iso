@@ -2,6 +2,7 @@
 #include "c3_native_receiver_owner.h"
 #include "c3_native_receiver_stream.h"
 #include "c3_native_receiver_stats.h"
+#include "c3_dtm_probe.h"
 #include "c3_bis_owner_task.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -180,6 +181,9 @@ static bool entry(void *context)
         (unsigned)stream.acquisition.handoff.stage,(unsigned)stream.preparation.stage,
         (unsigned)stream.preparation.radio_stage,(unsigned)stream.opened.stage,
         stream.opened.probe_rc,stream.opened.worker_rc);
+    if(C3_ISO_RECEIVER_TEST_SECONDS && clean) {
+        c3_dtm_probe_log();
+    }
     ESP_LOGI("iso_receiver","RX result stop=%u packets=%" PRIu32 " delivered=%" PRIu32 " service=%d",
         (unsigned)stream.stop_reason,stream.audio_packets,stream.delivered_sdus,stream.run.service_rc);
     return clean;

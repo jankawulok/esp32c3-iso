@@ -48,7 +48,7 @@ Remaining receiver work includes broader formats, encrypted/framed broadcast qua
 
 ### Experimental BAP adapter work
 
-An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection, default HCI/transparent data-path helpers a fixed sink-state model and a stream-to-ISO callback bridge using actual SDK types. The model retains parsed metadata/stream pointers and distinguishes planned PA handoff from source loss. The bridge supplies fixed codec/QoS/channel storage and forwards native ISO events to BAP stream callbacks. It is not wired to live PA/radio events, does not implement official BAP sink functions or Assistant control, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
+An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection, default HCI/transparent data-path helpers a fixed sink-state model and a stream-to-ISO callback bridge using actual SDK types. The model retains parsed metadata/stream pointers and distinguishes planned PA handoff from source loss. The bridge supplies fixed codec/QoS/channel storage and forwards native ISO events to BAP stream callbacks. The optional receiver frontend connects it to live PA/radio acquisition. It does not implement official BAP sink functions or Assistant control, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
 
 ### Optional component diagnostics
 
@@ -112,9 +112,9 @@ The encoded receiver also has an experimental source-level BAP stream frontend:
 `C3_ISO_RECEIVER_BAP_STREAMS=ON`. It connects announcement/PA selection to fixed
 public BAP streams and the owned native receiver handoff, for one or two BISes.
 See the [example instructions](examples/iso_receiver/README.md#experimental-bap-stream-frontend)
-and [adapter contract](docs/bap_source_adapter.md). This path is host/build tested;
-it does not yet provide official BAP sink entry points or replace the audio
-speaker frontend. Official ISO coverage remains 8/21 functional.
+and [adapter contract](docs/bap_source_adapter.md). This path has bounded live two-BIS reception checks;
+it does not yet provide official BAP sink entry points. The player can opt into
+the same frontend with `C3_SAMPLE_BAP_FRONTEND=ON`. Official ISO coverage remains 8/21 functional.
 
 The same frontend is now available directly as `c3_bap_receiver.h` inside the
 component; the encoded example is a thin wrapper. It uses fixed storage and one
@@ -122,3 +122,9 @@ persistent owner, admits explicit BIS1/BIS2/both masks, and retains failed nativ
 ownership. A bounded30-second two-BIS test of the earlier frontend passed with
 6000 combined SDU deliveries and clean teardown. See validation for the tested
 image, startup-timeout caveat and separate extracted-component qualification.
+
+The explicit 50 us early acquisition profile passed two extracted-frontend
+30-second tests and a bounded LC3/I2S player run, followed by a short continuous
+check with nonzero PCM. See [player configuration](examples/bis_player/README.md#component-bap-frontend)
+and [validation](docs/validation.md) for limits. This remains opt-in; long-run
+startup reliability and interoperability are not yet qualified.

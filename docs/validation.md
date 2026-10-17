@@ -335,3 +335,53 @@ positive run. This narrows the current blocker to repeatable packet acquisition
 or an extraction/layout/timing regression; it does not justify a hardware-support
 no-go conclusion. Test image remains installed and serial is closed. No further
 restoration, as requested. RF/scheduler guards remain intact.
+
+### 2026-10-17: matched frontend comparison and early-RX experiment
+
+CONFIRMED: recompiled original frontend with the same10second timeout and detailed
+post-retirement diagnostics. One run again delivered6000 SDUs cleanly. A second
+original-frontend run caught only4audio packet/copies, then timed out on silence
+with2006valid/lost deliveries. Therefore zero/poor reception is not exclusive to
+the extracted component. Source console yielded no additional evidence; no nRF
+firmware/configuration was changed.
+
+Extracted comparison:952groups/6664jobs completed, no rejected backing, no queue
+retirement errors,108RX descriptors all with low-level errors and no valid SDUs.
+Original poor run measured first valid packet phases of-27/-29half-microseconds
+against its estimated anchor. LIKELY: margin0 can open too late for acquisition;
+this is not a recovered hardware constant or proof of a new ABI defect.
+
+Added explicit default-OFF `C3_CIS_RE_RX_EARLY_ADJACENT_PROBE`, admitted only with
+dual-BIS recovery, adjacent jobs and exactly50us early margin. Existing grouping,
+window/deadline, native ownership/retirement and other timing gates remain.
+The existing early-RX arithmetic preserves the logical anchor in metadata. No
+MMIO/PHY changes.9ms reservation,780us occupancy and750us deadline remain.
+
+CONFIRMED bounded hardware: extracted image SHA256
+`8f4a3157cb4be2358e187520321adb19d7b660d75b71abd2ec92680f87f9254e`
+passed two30second runs. Combined SDU deliveries6002/6000; audio packet/copy
+observations18006/18000. Periodic per-BIS samples showed zero lost SDUs and zero
+sequence/API errors. Both reached the configured limit, radio/native/BAP cleanup
+clean1, minimum owner stack1688bytes, no assert/panic. Second run clock phase
+samples6000, min/max-30/+27HUS, no deadline-arm errors; all21000 native jobs retired.
+This supports early acquisition as the correction, but does not qualify long-run
+playback/interoperability or exclude every other startup failure.
+
+Host gate25suites plus six API-checker tests PASS. Single baseline encoded build
+and explicit dual early-profile build PASS without compiler warnings. Bounded
+example logging now drains existing compact records only AFTER confirmed clean
+retirement, providing packet-error/backing/scheduler evidence without ISR logging.
+
+
+### Continuous BAP player follow-up, 2026-10-17
+
+The bounded player completed 30 seconds: 3001 valid SDUs per BIS, zero losses,
+zero decode errors and clean BAP/frontend teardown. PCM peak was zero, so this
+run verified reception/output lifecycle, not audible content.
+
+Built and flashed the same player with RX_RUN_SECONDS=0 and RX_SESSIONS=0.
+The subsequent capture showed 1399 valid frames per BIS, no missing frames or
+decode errors, PCM peak 30376 and I2S consumption advancing without drops.
+Two startup underruns did not increase during the capture. Serial was closed
+and the continuous image left running. This is a short live check, not a long
+playback or interoperability qualification.

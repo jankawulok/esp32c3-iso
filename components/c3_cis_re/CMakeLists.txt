@@ -614,12 +614,18 @@ if(C3_CIS_RE_RX_PENDING_END_PROBE)
         message(FATAL_ERROR "Pending-end experiment timing must match default or explicit tail probe")
     endif()
 endif()
+option(C3_CIS_RE_RX_EARLY_ADJACENT_PROBE "Explicit dual-BIS 50us early acquisition experiment" OFF)
+if(C3_CIS_RE_RX_EARLY_ADJACENT_PROBE AND
+   (NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_RX_ADJACENT_PAIR OR
+    NOT C3_CIS_RE_RX_EARLY_US STREQUAL "50"))
+    message(FATAL_ERROR "Early adjacent probe requires dual recovery, adjacent jobs and exactly 50us")
+endif()
 if(C3_CIS_RE_RX_ADJACENT_PAIR)
     if(NOT C3_CIS_RE_RX_GROUP_PAIR OR NOT C3_CIS_RE_RX_SHORT_DEADLINE_PROBE OR
-       NOT C3_CIS_RE_RX_EARLY_US STREQUAL "0" OR
+       (NOT C3_CIS_RE_RX_EARLY_US STREQUAL "0" AND NOT C3_CIS_RE_RX_EARLY_ADJACENT_PROBE) OR
        (NOT C3_CIS_RE_RX_DEADLINE_US STREQUAL "400" AND NOT C3_CIS_RE_RX_PENDING_END_PROBE) OR
        NOT C3_CIS_RE_RX_PAIR_WINDOW_US MATCHES "^(600|700|750|780|800|930)$" OR NOT C3_CIS_RE_RX_WINDOW_INPUT STREQUAL "500")
-        message(FATAL_ERROR "Adjacent pair requires group, deadline400 or explicit pending-end probe, margin0, occupancy600/700/750/780/800 and input500")
+        message(FATAL_ERROR "Adjacent pair requires group, deadline400 or explicit pending-end probe, margin0 or explicit early probe, occupancy600/700/750/780/800 and input500")
     endif()
 elseif(C3_CIS_RE_RX_PAIR_WINDOW_US MATCHES "^(600|700|750|780|800|930)$")
     message(FATAL_ERROR "600/700/750/780/800us occupancy is adjacent-pair experiment only")
