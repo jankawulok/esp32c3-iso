@@ -534,3 +534,17 @@ and HCI submit/receipt, plus constructor counters. No guard bypass or native
 state write. Full receiver host gate and player build PASS; not flashed. Working
 unlimited stereo playback firmware remains running. Next: bounded diagnostic
 confirmation, then a scoped startup design retaining normal ACL admission.
+
+### Native HCI rejection confirmed live, 2026-10-17
+
+Bounded no-reset diagnostic received a two-BIS source and passed retained-scan
+quiescence. RX open then reported submit0, confirmed1, result0x810c0000
+(HCI status0x0c). Static owner installed; constructor step0/acquired0/
+constructed0/globalNULL: replacement constructor never entered. No assert or
+reset observed. Together with disassembly this confirms the stock admission
+check blocks the stopped scan state before radio construction. This is a
+software admission blocker, not a demonstrated hardware limitation.
+
+Next implementation: a narrowly scoped admission mechanism for this owned
+startup, preserving native behavior for every unrelated HCI/ACL call; no global
+no_activity override and no logical state6 overwrite. Keep default reset path.

@@ -585,3 +585,15 @@ Failure receipt diagnostics2026-10-17: full receiver host gate PASS and C3
 player build PASS after adding normal-task failure-only RX-open logging. No
 callback/ISR changes or new real-time allocation. No flash or live claim for
 these diagnostics; previous working continuous playback remains installed.
+
+Live failure-receipt diagnostic2026-10-17: no-reset/retained-scan ON,10s/one
+session, build and flash PASS on confirmed C3. Source present, handoff admitted;
+listener and static-owner installation passed. HCI start submit0 confirmed1
+result0x810c0000, constructor step0, acquired/released/rejected0, globalNULL,
+constructed0/bad0. Stream stage6 rc-1, SDUs0. No panic/assert observed.
+This confirms Command Disallowed before constructor entry; no CIS/BIS radio
+capability conclusion follows. Raw capture outside Git.
+
+Restored reset handoff and unlimited playback after diagnostic: build/flash
+PASS;798valid/BIS, lost0/0, recovery1/1, decode errors0, I2S drops/errors0
+and one stable startup underrun. Serial closed; continuous audio left running.

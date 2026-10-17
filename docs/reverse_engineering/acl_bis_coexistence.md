@@ -337,3 +337,12 @@ submit/confirmed/result and existing constructor counters. Hardware confirmation
 is still required; do not describe the inferred live status as observed.
 Any future bypass must be scoped to the owned experimental startup and preserve
 ordinary HCI/ACL admission; globally returning true from no_activity is unsafe.
+
+Live corroboration: failure-only RX-open log reports submit0 confirmed1
+result0x810c0000 (RX-start event with status12); owner installation succeeded
+but constructor step/acquired/completed remain0 and lld_test_envNULL. The
+source-present no-reset path therefore reaches native HCI rejection before the
+replacement constructor. Final linked handler additionally verifies the call at
+f_hci_le_enh_rx_test_cmd_handler+0x1a and return+0x1c, IP-slot load+0x10;
+link relaxation shifts later calls, so any caller filter must validate final
+instruction bytes rather than assume archive-relative offsets are universal.
