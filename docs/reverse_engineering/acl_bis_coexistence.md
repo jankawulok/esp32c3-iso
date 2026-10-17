@@ -456,3 +456,24 @@ errors0, clean no-reset reacquisition, zero changed record1 bytes each. A separa
 unchanged and completed501valid/BIS lost0/0. This qualifies actual RX data use
 of native record8 in the tested profile. Existing shared constructor mode/RF
 changes and admission guards still prevent claiming ACL/BIS coexistence.
+
+## Normal-mode constructor qualification (2026-10-17)
+
+CONFIRMED: resolved rwip_rf+4 via archive initialization/module relocation,
+linked module+488=40001408, and ROM target4002e074=ret. This specific retained
+call is not an RF lifecycle mutation in the pinned image; other RF/coexistence
+paths remain separate. See receive_constructor_reconstruction.md.
+
+Default-OFF RX_CONSTRUCTOR_NORMAL_MODE removes constructor setters for mode
+bit14/control bit27, refuses inherited test/stop bits, and adapts the first-start
+format guard to require normal mode. ACL-idle, allocation, retirement and record
+witness guards remain. No active ACL test is authorized by this result alone.
+
+Host gate and all three link checks passed. Two consecutive5s live sessions
+without controller reset each delivered501valid/BIS, decode_errors0, clean1.
+Record1 changed_bytes0 both; actual record8 payloads499/500. Running snapshots
+at198and398frames/BIS had lost0/0; final shutdown statistics had lost2/2 each
+session, so this is not a claim of zero total missing frames. PCM peak1675
+confirms nonzero decoded content. No observed panic/assert/watchdog. Native
+stop/EOF still modify global mode/control; shared-radio ownership of those
+operations remains the next blocker before live ACL/BIS coexistence.

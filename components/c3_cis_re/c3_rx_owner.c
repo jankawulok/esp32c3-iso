@@ -85,6 +85,14 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
         ++s_constructor_bad;
         return 12u;
     }
+#if C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
+    /* Exclusive idle experiment: refuse inherited test/stop mode. */
+    if ((*(volatile uint32_t *)0x60031000u & 0x04004000u) ||
+        (*(volatile uint32_t *)0x600310d0u & 0x08000000u)) {
+        ++s_constructor_bad;
+        return 12u;
+    }
+#endif
     s_constructor_step=3u;
     uintptr_t base = raw_call1(mapper, 0x400u);
     uintptr_t raw_channel = raw_call1(channel, input[1]);
@@ -116,11 +124,13 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     s_in_use = true;
     ++s_acquired;
     lld_test_env = (uint8_t *)s_storage;
-    /* Retain the evidenced RX constructor MMIO sequence; no new RF bits. */
+    /* Default retains native test setup; opt-in normal mode omits it. */
+#if !C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
     volatile uint32_t *mode = (volatile uint32_t *)0x60031000u;
     volatile uint32_t *control = (volatile uint32_t *)0x600310d0u;
     *mode = (*mode & ~0x4000u) | 0x4000u;
     *control = (*control & ~0x08000000u) | 0x08000000u;
+#endif
     volatile uint16_t *record = (volatile uint16_t *)base;
     record[37] = 0u; record[38] = 0u; record[39] = 0u;
     uint8_t bit7 = 0u, bit6 = 0u;

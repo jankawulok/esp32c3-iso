@@ -718,3 +718,35 @@ unchanged startup underrun. No panic/assert. PCM peak0 in this capture: receive/
 decode succeeded but this capture alone does not establish audible source
 content. Serial closed; continuous receiver left running. Local SDK count9,
 base2/ID2, unlimited run and research guards ON; repository base defaults remain1.
+
+## Normal-mode constructor qualification (2026-10-17)
+
+CONFIRMED: resolved rwip_rf+4 via archive initialization/module relocation,
+linked module+488=40001408, and ROM target4002e074=ret. This specific retained
+call is not an RF lifecycle mutation in the pinned image; other RF/coexistence
+paths remain separate. See receive_constructor_reconstruction.md.
+
+Default-OFF RX_CONSTRUCTOR_NORMAL_MODE removes constructor setters for mode
+bit14/control bit27, refuses inherited test/stop bits, and adapts the first-start
+format guard to require normal mode. ACL-idle, allocation, retirement and record
+witness guards remain. No active ACL test is authorized by this result alone.
+
+Host gate and all three link checks passed. Two consecutive5s live sessions
+without controller reset each delivered501valid/BIS, decode_errors0, clean1.
+Record1 changed_bytes0 both; actual record8 payloads499/500. Running snapshots
+at198and398frames/BIS had lost0/0; final shutdown statistics had lost2/2 each
+session, so this is not a claim of zero total missing frames. PCM peak1675
+confirms nonzero decoded content. No observed panic/assert/watchdog. Native
+stop/EOF still modify global mode/control; shared-radio ownership of those
+operations remains the next blocker before live ACL/BIS coexistence.
+
+I2S counters: running snapshots had one startup underrun per session; each
+final stopped counter was two, with drops0/errors0. These are not zero-underrun
+tests. Raw captures and firmware remain outside Git under /tmp.
+
+Continuous follow-up installed SHA256
+cc7abe84c3d34d15f4362f47d78a042c99ac3dab2891dbd30913bc01aa919019.
+Last captured running snapshot1198valid/BIS, lost0/0, decoder_errors0,
+I2S drops0/errors0, startup underrun1 unchanged. PCM peak0 in this follow-up
+(source silent); earlier bounded runs had nonzero content. Serial closed and
+receiver left running. No concurrent ACL test performed.

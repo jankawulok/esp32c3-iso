@@ -126,3 +126,25 @@ and record mode low5. The helper return width/range and RF function side effects
 remain UNKNOWN. Do not omit this write or reinterpret it as PHY selection.
 Evidence20261002_rx_owner_mode_helper.dis and IP relocations. The pure start
 plan intentionally does not model this unresolved helper effect.
+
+## RF table resolution and normal-mode constructor experiment (2026-10-17)
+
+CONFIRMED static evidence: archive r_rw_rf_init +0x50..0x58 loads module
+entry +488 (384+104) and stores that pointer into rwip_rf +4. Module-table
+relocation +0x1e8 is r_rf_force_agc_enable. The pinned ROM trampoline
+40001408 jumps to4002e074; that body is exactly8082 (ret). The archive body
+also consists solely of ret. Thus the native constructor's argument0 and stop's
+argument1 do not themselves alter RF registers through this pinned target.
+This conclusion does not cover a runtime replacement of rwip_rf or its table;
+the implementation retains the original indirect call. RF calibration, PHY,
+coexistence helpers and rwip_rf+28 are separate paths and remain unchanged.
+
+Added default-OFF C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE. It requires the
+replacement constructor, normal-format conversion, control clearing and native
+allocation guard. Before acquiring ownership it refuses inherited mode bit14,
+stop bit26 or control bit27. It omits the stock constructor's transient bit14/
+bit27 setters. First event conversion requires bit14 already clear for this
+profile instead of requiring set; activity format, AA/CRC, PHY and window
+programming follow the existing path. Native stop/EOF behavior is unchanged.
+This tests whether the temporary global test-mode transition can be removed;
+it neither enables ACL admission nor claims simultaneous ACL/BIS operation.

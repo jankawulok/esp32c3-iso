@@ -1658,7 +1658,11 @@ IRAM_ATTR uintptr_t c3_rx_param_start(uintptr_t env)
                         volatile uint32_t *mode = (volatile uint32_t *)0x60031000u;
                         s_mmio_before = *mode;
                         if ((s_control_before & 0x3fu) == 0x1du &&
+#if C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
+                            !(s_mmio_before & 0x4000u)) {
+#else
                             (s_mmio_before & 0x4000u)) {
+#endif
                             /* Raw values from stock constructors, not names
                              * assigned to undocumented format/test bits. */
                             record[0] = (uint16_t)((s_control_before & ~0x3fu) |

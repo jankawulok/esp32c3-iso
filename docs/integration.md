@@ -217,3 +217,12 @@ radio retirement. Mismatch retains ownership and stops reuse. A task-side
 record8 payload count is included in that receipt. These checks passed with
 two-BIS48kHz/100byte/2M/10ms source. This does NOT permit active ACL admission
 or new connections during playback; shared global/RF ownership remains work.
+
+### Experimental normal-mode constructor
+
+`-D C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE=ON` additionally requires the
+replacement constructor, normal-format probe, DTM-control clearing and activity
+allocation guard. Default is OFF. It removes transient constructor writes to
+mode bit14/control bit27, retaining the existing RF indirect call and stop path.
+Two consecutive bounded stereo sessions passed; see validation for final
+shutdown missing-frame counts. This option does not enable concurrent ACL.
