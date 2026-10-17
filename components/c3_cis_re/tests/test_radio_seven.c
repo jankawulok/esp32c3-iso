@@ -29,7 +29,14 @@ int main(void)
      * the component model; the test never allocates controller activity IDs. */
     c3_radio_jobs_t mapped={0},before=mapped;
     c3_radio_group_t mapped_group={0};
-    for(unsigned i=0;i<7;i++)specs[i].activity=(uint8_t)(i+2u);
+    const uint8_t expected_ids[7]={2,3,8,4,5,6,7};
+    assert(!c3_radio_jobs_dual_activity(0,0) && !c3_radio_jobs_dual_activity(3,0));
+    assert(!c3_radio_jobs_dual_activity(2,7));
+    for(unsigned i=0;i<7;i++) {
+        assert(c3_radio_jobs_dual_activity(1,i)==i+1u);
+        specs[i].activity=c3_radio_jobs_dual_activity(2,i);
+        assert(specs[i].activity==expected_ids[i]);
+    }
     assert(!c3_radio_jobs_prepare_set(&mapped,specs,7));
     assert(!memcmp(&mapped,&before,sizeof mapped));
     assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0xfeu));
@@ -41,12 +48,12 @@ int main(void)
         uint32_t token=mapped.jobs[i].token;
         uint8_t image[C3_RADIO_PROGRAM_BYTES];
         assert(c3_radio_jobs_program_image(&mapped,token,0x40380000,750,5,image));
-        assert(image[24]==i+2u);
+        assert(image[24]==expected_ids[i]);
         assert(c3_radio_jobs_queued(&mapped,token));
         assert(!c3_radio_jobs_rx_claim(&mapped,token,1,1));
-        assert(c3_radio_jobs_rx_claim(&mapped,token,1,(uint8_t)(i+2u)));
+        assert(c3_radio_jobs_rx_claim(&mapped,token,1,expected_ids[i]));
         assert(c3_radio_jobs_frame(&mapped,token,0,&action));
-        assert(action.activity==i+2u);
+        assert(action.activity==expected_ids[i]);
         assert(!c3_radio_jobs_released(&mapped,token,true));
         assert(!c3_radio_jobs_rx_retired(&mapped,token,1));
         assert(c3_radio_jobs_rx_retired(&mapped,token,2));

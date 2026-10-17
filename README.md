@@ -148,3 +148,10 @@ cleanup/reacquisition cycles. It removes its stopped advertising configuration
 through NimBLE. An additional default-OFF allocation guard can deny new native
 activity allocations while BIS backing is owned; this is conservative exclusion,
 not simultaneous ACL/BIS support or a general record allocator.
+
+An optional nine-activity shifted receive map now leaves record1 byte-for-byte
+unchanged during tested BIS reception and uses record8 for an audio copy. Two
+receive/reacquisition cycles passed, and499 payloads were copied through record8
+in a separate bounded run. See [integration](docs/integration.md) for
+`C3_CIS_RE_DUAL_RECORD_BASE=2` and required SDK configuration. This separates
+receive backing; active ACL admission/shared baseband control remain unfinished.

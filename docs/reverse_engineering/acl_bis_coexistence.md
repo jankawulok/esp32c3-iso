@@ -427,3 +427,32 @@ refuse under NO_RESET instead of resetting. Default reset policy is unchanged.
 Two5s sessions subsequently started, retired, removed advertising configuration
 and reacquired without any startup/reset log. Each ended501valid/BIS, lost0/0,
 decoder errors0, clean1; second session recovery1/0. This is not ACL coexistence.
+
+## Ninth record and record1-preserving dual mapping (2026-10-17)
+
+CONFIRMED local SDK: BT_CTRL_BLE_MAX_ACT accepts1..10 and documents828bytes
+per activity. Normal SDK configuration changed8->9 for these experiments, not a
+manual backing-allocation patch. Read-only audit now covers every configured
+record in dual recovery. Hardware reports count9, record8 at3fcbd2c8, ID0008,
+logical state0; other logged initialization fields zero. The original1..7 map
+then completed501valid/BIS with lost0/0 and clean retirement.
+
+Added opt-in DUAL_RECORD_BASE=2, requiring nine activities, allocation guard,
+dual recovery and first native ID2. Component mapping is2,3,8,4,5,6,7 for the
+six audio opportunities/control. Record8 carries BIS1 third copy, not just an
+empty control slot. Metadata/program IDs and native destination validation follow
+the explicit specs. Default base1 remains1..7. Existing ACL-idle checks remain.
+
+A normal-task witness captures all90bytes of record1 after allocation freeze
+and compares after confirmed native radio cleanup, before guard release. Any
+change fails the receipt and retains ownership. A byte of component ring metadata
+now carries activity ID; normal task counts copied record8 payloads. No new
+callback allocation/log or native layout. The witness proves memory preservation
+only during this exclusive RX interval, not a live ACL or RMA/MMIO preservation.
+
+CONFIRMED shifted-map tests: two5s sessions,501valid/BIS each, lost0/0, decoder
+errors0, clean no-reset reacquisition, zero changed record1 bytes each. A separate
+5s copy-counter test delivered499 copied payloads through record8, kept record1
+unchanged and completed501valid/BIS lost0/0. This qualifies actual RX data use
+of native record8 in the tested profile. Existing shared constructor mode/RF
+changes and admission guards still prevent claiming ACL/BIS coexistence.

@@ -37,3 +37,8 @@ unsigned c3_dtm_probe_native_payload_capacity(void);
 /* Scheduled identity, borrowed only during the serialized task sink callback. */
 uint8_t c3_dtm_probe_current_bis(void);
 uint8_t c3_dtm_probe_current_copy(void);
+
+#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+/* Single normal drain-task counter, not a controller ABI. */
+uint32_t c3_dtm_probe_record8_payloads(void);
+#endif

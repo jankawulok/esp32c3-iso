@@ -604,3 +604,23 @@ arming:1198valid/BIS, lost0/0, decoder errors0, recovery0/4 in15s. Audio left
 running, serial closed. New guard/rearm code and previous mapped backing now
 share live coverage for the existing1..7 record map. Additional record8 and
 competing allocation rejection on hardware remain untested.
+
+### Shifted backing and ninth record qualified, 2026-10-17
+
+Configured nine activities through SDK. Native record8 initialized correctly
+and is now confirmed receiving copied audio payloads. Added optional
+DUAL_RECORD_BASE=2 (IDs2,3,8,4,5,6,7), leaving record1 unused. Allocation freeze
+and ACL-idle guards remain; defaults still use base1.
+
+Two5s shifted sessions passed,501valid/BIS each, lost0/0, no decode errors,
+clean no-reset rearm. All90bytes of record1 unchanged after each. Follow-up
+received499 copied payloads via record8 and kept record1 unchanged. Full host
+gate and sanitizer checks cover permuted map/program/RX identity/retirement.
+Next: move/qualify constructor and RF/global control operations inside owned
+event boundaries before testing an existing ACL. We have separated receive
+backing; concurrent ACL operation has not been enabled or demonstrated.
+
+Final continuous shifted image reached1398valid/BIS, lost0/0, recovery5/4,
+decode errors0, I2S drops/errors0 in18s. Serial closed, receiver left running.
+No active ACL was admitted. Current next blocker is shared global/RF lifecycle
+ownership, not capacity to initialize or receive through native record8.

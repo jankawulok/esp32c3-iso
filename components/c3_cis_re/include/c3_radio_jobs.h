@@ -139,3 +139,7 @@ bool c3_radio_jobs_prepare_triple(c3_radio_jobs_t *pool,
 
 /* Experimental first/middle pair; preserves ordinary first/third validation. */
 bool c3_radio_jobs_prepare_adjacent(c3_radio_jobs_t *pool, const c3_radio_job_spec_t specs[2]);
+
+/* Component mapping only, no native reservation. Base2 leaves record1 unused
+ * and puts audio-copy3 on record8 so live tests exercise its RX data path. */
+uint8_t c3_radio_jobs_dual_activity(unsigned base,unsigned job);

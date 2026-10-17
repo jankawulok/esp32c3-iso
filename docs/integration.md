@@ -202,3 +202,18 @@ The NO_RESET profile now also covers receiver rearm: its stopped advertising
 instance0 is removed via NimBLE before reusing retained scan configuration. Other
 non-idle states fail closed. Two consecutive receive/cleanup sessions passed
 without controller reset; reset-enabled defaults retain their existing policy.
+
+### Shifted receive backing experiment
+
+Set SDK `CONFIG_BT_CTRL_BLE_MAX_ACT=9` (BLE Max Instances), then enable
+`C3_CIS_RE_DUAL_RECORD_BASE=2` and `C3_CIS_RE_RX_ACTIVITY_ID_VALUE=2`. This
+requires dual recovery and the allocation/no-reset admission research profile.
+It maps six audio jobs/control to2,3,8,4,5,6,7, leaving record1 unchanged.
+Base1 is the default. Record8 intentionally carries an audio copy so it is
+qualified for receive data rather than only event completion.
+
+The component snapshots record1 in the owner task and compares it after clean
+radio retirement. Mismatch retains ownership and stops reuse. A task-side
+record8 payload count is included in that receipt. These checks passed with
+two-BIS48kHz/100byte/2M/10ms source. This does NOT permit active ACL admission
+or new connections during playback; shared global/RF ownership remains work.

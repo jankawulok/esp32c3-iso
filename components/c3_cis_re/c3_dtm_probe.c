@@ -211,7 +211,7 @@ typedef struct {
     uint8_t payload_copied;
     uint8_t error_flags_raw;
     uint8_t bis_subevent; /* Component-owned record, not controller ABI. */
-    uint8_t bis_index,copy_index;
+    uint8_t bis_index,copy_index,activity;
 } dtm_record_t;
 static DRAM_ATTR dtm_record_t s_records[DTM_RECORD_CAPACITY];
 #if C3_CIS_RE_RX_REQUEST_EVENT_END
@@ -385,7 +385,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     }
 #endif
     dtm_record_t *sample = &s_records[head % DTM_RECORD_CAPACITY];
-    sample->payload_count=0;sample->payload_count_valid=false;sample->bis_index=0;sample->copy_index=0;
+    sample->payload_count=0;sample->payload_count_valid=false;sample->bis_index=0;sample->copy_index=0;sample->activity=0;
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
 #if C3_CIS_RE_RX_JOB_CALLBACK
     sample->applied_hus = metadata.applied_hus;
@@ -393,7 +393,7 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     sample->payload_count=metadata.payload_count;
     sample->payload_count_valid=metadata.payload_count_valid;
     sample->bis_subevent = metadata.subevent;
-    sample->bis_index=metadata.bis_index;sample->copy_index=metadata.copy_index;
+    sample->bis_index=metadata.bis_index;sample->copy_index=metadata.copy_index;sample->activity=metadata.activity;
     sample->anchor_coarse = metadata.anchor_coarse;
     sample->anchor_fine = metadata.anchor_fine;
     sample->anchor_uncertainty = metadata.uncertainty_hus;
@@ -475,6 +475,10 @@ void c3_dtm_probe_set_sink(c3_dtm_payload_fn sink, void *context)
 }
 
 /* Single normal-task consumer. Validate copied bytes before releasing slot. */
+#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+static uint32_t s_record8_payloads; /* Normal drain task is the only writer. */
+uint32_t c3_dtm_probe_record8_payloads(void){return s_record8_payloads;}
+#endif
 void c3_dtm_probe_drain(void)
 {
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && C3_CIS_RE_RX_JOB_CALLBACK
@@ -497,6 +501,9 @@ void c3_dtm_probe_drain(void)
             }
             mismatches += sample->payload[i] != expected;
         }
+#endif
+#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+        if(sample->activity==8u && sample->payload_copied)++s_record8_payloads;
 #endif
         ++s_delivered;
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST

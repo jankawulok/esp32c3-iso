@@ -1076,7 +1076,7 @@ bool c3_rx_param_probe_backing_inventory(void)
         return false;
     ESP_LOGI("c3_rx_params","backing audit configured_activities=%u",count);
     bool identities=true;
-    for (unsigned slot=0;slot<(C3_CIS_RE_DUAL_BIS_RECOVERY?8u:C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 5u : 4u);++slot) {
+    for (unsigned slot=0;slot<(C3_CIS_RE_DUAL_BIS_RECOVERY?count:C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 5u : 4u);++slot) {
         uintptr_t address=map_offset(r_plf_funcs_p[188u/sizeof(uintptr_t)],0x400u+slot*90u);
         if (address<0x3fc80000u || address>0x3fce0000u-90u || (address&1u)) return false;
         volatile const uint16_t *record=(volatile const uint16_t *)address;
@@ -1091,6 +1091,38 @@ bool c3_rx_param_probe_backing_inventory(void)
     return identities;
 }
 
+#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+static uint8_t s_spare_before[90];
+static uintptr_t s_spare_address;
+static bool s_spare_held;
+static uint32_t s_record8_before;
+bool c3_rx_param_probe_spare_record(bool begin)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return false;
+    if(begin) {
+        if(s_spare_held || !c3_sync_probe_retained_scan_idle() || !r_plf_funcs_p || !r_plf_funcs_p[47])return false;
+        uintptr_t address=map_offset(r_plf_funcs_p[47],0x400u+90u);
+        if(address<0x3fc80000u || address>0x3fce0000u-90u || (address&1u) ||
+           (*(volatile uint16_t *)(address+2u)&31u)!=1u)return false;
+        s_spare_address=address;
+        s_record8_before=c3_dtm_probe_record8_payloads();
+        for(unsigned i=0;i<90u;i++)s_spare_before[i]=*(volatile uint8_t *)(address+i);
+        s_spare_held=true;
+        ESP_LOGI("c3_rx_params","spare record1 snapshot captured");
+        return true;
+    }
+    if(!s_spare_held)return false;
+    unsigned changed=0,first=90u;
+    for(unsigned i=0;i<90u;i++)if(s_spare_before[i]!=*(volatile uint8_t *)(s_spare_address+i)) {
+        changed++;if(first==90u)first=i;
+    }
+    ESP_LOGI("c3_rx_params","spare record1 changed_bytes=%u first_offset=%u record8_payloads=%" PRIu32,
+        changed,first,c3_dtm_probe_record8_payloads()-s_record8_before);
+    if(changed)return false;
+    s_spare_held=false;return true;
+}
+#endif
+
 #if C3_CIS_RE_RX_GROUP_PAIR
 static DRAM_ATTR bool s_pair_backing_ready;
 static DRAM_ATTR uint32_t s_pair_forced_misses;
@@ -1102,7 +1134,7 @@ bool IRAM_ATTR c3_rx_param_probe_dual_specs(c3_radio_job_spec_t specs[7])
         const bis_opportunity_t *op=&s_bis_opportunities[i];
         specs[i]=(c3_radio_job_spec_t){.coarse=op->coarse,.fine=op->fine,.channel=op->channel,
             .bis_counter=s_bis_active_counter,.payload_count=s_bis_active_payload_count,.payload_count_valid=true,
-            .activity=(uint8_t)(i+1u),.subevent=(uint8_t)i,.bis_index=i<6u?(uint8_t)(i/3u+1u):0u,
+            .activity=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i),.subevent=(uint8_t)i,.bis_index=i<6u?(uint8_t)(i/3u+1u):0u,
             .copy_index=i<6u?(uint8_t)(i%3u):0u};
     }
     return true;

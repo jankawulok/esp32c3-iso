@@ -233,6 +233,10 @@ bool c3_bis_rx_open(unsigned channel,unsigned phy,c3_bis_rx_open_t *receipt)
         ESP_LOGE("c3_bis_rx_loop","activity allocation guard refused");
         *receipt=opened;return false;
     }
+    if(!c3_rx_param_probe_spare_record(true)) {
+        ESP_LOGE("c3_bis_rx_loop","spare record witness refused");
+        *receipt=opened;return false;
+    }
 #if C3_CIS_RE_RX_SCAN_ADMISSION
     if(channel!=19u || phy!=2u || !c3_rx_admission_arm()) {
         ESP_LOGE("c3_bis_rx_loop","scoped RX admission arm refused");
@@ -281,6 +285,7 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     *receipt=finish;return false;
 #endif
     if (!c3_bis_rx_end(&finish.end)) { *receipt=finish;return false; }
+    if(!c3_rx_param_probe_spare_record(false)) { *receipt=finish;return false; }
     if(!c3_activity_guard_release(true)) { *receipt=finish;return false; }
     c3_activity_guard_log();
     c3_dtm_probe_drain();

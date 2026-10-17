@@ -297,3 +297,10 @@ bool c3_radio_jobs_prepare_triple(c3_radio_jobs_t *pool,
         for (unsigned j=0;j<C3_RADIO_PROGRAM_BYTES;++j) images[i][j]=staged_images[i][j];
     return true;
 }
+
+uint8_t JOB_IRAM c3_radio_jobs_dual_activity(unsigned base,unsigned job)
+{
+    if(job>=7u || (base!=1u && base!=2u))return 0;
+    if(base==1u)return (uint8_t)(job+1u);
+    return (uint8_t)(job==2u?8u:job>2u?job+1u:job+2u);
+}

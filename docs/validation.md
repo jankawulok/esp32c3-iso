@@ -673,3 +673,48 @@ stable startup underrun. No panic/assert. Serial closed; this experimental
 continuous image remains playing. Local build cache has all four research flags
 ON; their repository defaults remain OFF. Full receiver gate PASS, including
 new allocation/reacquisition policy suites; final guard sanitizer PASS.
+
+### Nine-activity inventory and shifted-map tests, 2026-10-17
+
+SDK max-activity count set9, normal controller initialization. Initial attempted
+inventory capture still identified count8 (stale prior build artifact); excluded
+from qualification. After completed build and reflash, image
+cc7079cb9789a9a2cbf167e63e24342637b327dc20e1d4464c585507d577cec5
+reported count9 and slot8 address3fcbd2c8/ID0008/state0. Existing1..7 receive
+map:501valid/BIS, lost0/0, decoder errors0, clean1. No panic/assert.
+
+A CMake script-mode target-definition placement error was caught before any
+shifted-map flash and corrected. IDF removed its cache after failed configure;
+restored the actual prior profile and compared compiler definitions: only new
+record base, first ID1->2 and session count1->2 differed. No timing/PCM/profile
+change was accepted from cache loss.
+
+Shifted two5s-session image
+6d63939307fb017de8a80e5095d5a6ba9cd223b15707ca9de904a86d4713c5d1:
+records2,3,8,4,5,6,7, both sessions501valid/BIS, lost0/0, decoder errors0,
+clean1, no reset during rearm. Recovery0/4 then1/4. Each record1 comparison
+changed_bytes0 across all90bytes. No panic/assert.
+
+Record8 copy-counter follow-up image
+4eeb802328dc368dd7b5fb2ca9c94664994162379cb67e794a58f159d04784be:
+499 copied record8 payloads at the pre-final-drain receipt, record1 unchanged,
+501valid/BIS lost0/0, decoder errors0, clean1. Counter runs in normal drain
+task; callback adds only an activity byte to its existing compact ring record.
+Both final-ELF admission/allocation entry checks PASS. Host map tests exercise
+actual permuted IDs through program generation, claims and release.
+
+Final host gate PASS under shifted-profile compile definitions. The actual
+seven-job permuted mapping/program/claim/retirement test also passes ASan/UBSan.
+Default base1/first ID1 target build PASS after the new ring metadata/witness
+code (not flashed). Shifted base2/ID2 then rebuilt for unlimited playback.
+No compiler warnings observed in these target builds. Logs/artifacts remain
+outside Git; SDK count9 is local config, required setting documented above.
+
+Final shifted continuous image
+f41bc8ec09854c477bc738ffdcd0683be4ac08722deb74c1a63a74fcffba50a0:
+C3 build and both table/caller checks PASS, flash PASS.18s capture reached
+1398valid/BIS lost0/0, recovery5/4, decoder errors0; I2S drops/errors0 and one
+unchanged startup underrun. No panic/assert. PCM peak0 in this capture: receive/
+decode succeeded but this capture alone does not establish audible source
+content. Serial closed; continuous receiver left running. Local SDK count9,
+base2/ID2, unlimited run and research guards ON; repository base defaults remain1.

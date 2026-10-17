@@ -47,6 +47,10 @@ if(C3_CIS_RE_BIG_CONTROL_RX_PROBE)
     endif()
 endif()
 option(C3_CIS_RE_DUAL_BIS_RECOVERY "Receive all three copies of both BISes plus control" OFF)
+set(C3_CIS_RE_DUAL_RECORD_BASE "1" CACHE STRING "Experimental dual receive record base:1(default) or2")
+if(NOT C3_CIS_RE_DUAL_RECORD_BASE MATCHES "^[12]$")
+    message(FATAL_ERROR "Dual record base must be1 or2")
+endif()
 option(C3_CIS_RE_DUAL_BIS_BACKEND "Two public receive channels and paired stereo delivery" OFF)
 option(C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY "Bounded BIS1/BIS2 first-copy reception plus BIG control" OFF)
 option(C3_CIS_RE_RX_DUAL_BIS_DECODE_RIGHT "Decode diagnostic second BIS in task context" ON)
@@ -122,6 +126,7 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_FOUR_JO
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_BIG_CONTROL_RX_PROBE=$<BOOL:${C3_CIS_RE_BIG_CONTROL_RX_PROBE}>)
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_dual.c" "c3_bis_packet_router.c" "c3_bis_encoded.c")
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_DUAL_RECORD_BASE=${C3_CIS_RE_DUAL_RECORD_BASE})
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_DUAL_BIS_RECOVERY=$<BOOL:${C3_CIS_RE_DUAL_BIS_RECOVERY}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_DUAL_BIS_BACKEND=$<BOOL:${C3_CIS_RE_DUAL_BIS_BACKEND}>)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY=$<BOOL:${C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY}>)
@@ -545,8 +550,8 @@ if(C3_CIS_RE_RX_GROUP_PAIR)
     if(NOT C3_CIS_RE_RX_REPLACE_CLEANUP OR NOT C3_CIS_RE_RX_REPLACE_START OR
        NOT C3_CIS_RE_RX_DEADLINE_FROM_ANCHOR OR C3_CIS_RE_BIS_FIRST_THIRD OR
        NOT C3_CIS_RE_BIS_SUBEVENT STREQUAL "1" OR
-       NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL "1")
-        message(FATAL_ERROR "Group pair requires replacement lifecycle, first/activity1 and anchor deadline; reactive retry OFF")
+       NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL C3_CIS_RE_DUAL_RECORD_BASE)
+        message(FATAL_ERROR "Group pair requires replacement lifecycle, first/matching activity ID and anchor deadline; reactive retry OFF")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_GROUP_PAIR=1)
 endif()
@@ -832,3 +837,11 @@ if(C3_CIS_RE_ACTIVITY_ALLOC_GUARD)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_llm_activity_free_get" "-Wl,--undefined=__wrap_r_llm_activity_free_get")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACTIVITY_ALLOC_GUARD=$<BOOL:${C3_CIS_RE_ACTIVITY_ALLOC_GUARD}>)
+
+if(C3_CIS_RE_DUAL_RECORD_BASE STREQUAL "2")
+    if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR
+       NOT CONFIG_BT_CTRL_BLE_MAX_ACT_EFF GREATER_EQUAL 9 OR
+       NOT C3_CIS_RE_RX_ACTIVITY_ID_VALUE STREQUAL "2")
+        message(FATAL_ERROR "Shifted records require dual recovery, allocation guard, nine activities and first ID2")
+    endif()
+endif()
