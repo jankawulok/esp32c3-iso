@@ -30,3 +30,7 @@ Assistant control throughout playback; it is not implemented or qualified here.
 Next order: finish autonomous public BAP sink lifecycle compatibility, then add
 profile/GATT discovery and Assistant command handling with a verified coexistence
 path. Do not falsely advertise unsupported LE Audio services in the meantime.
+
+See the [ACL/BIS coexistence audit](reverse_engineering/acl_bis_coexistence.md)
+for current shared-state/reset blockers, timing-model results and safe experiment
+sequence. No simultaneous connection/playback result is claimed.

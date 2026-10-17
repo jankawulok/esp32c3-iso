@@ -405,3 +405,22 @@ hardware because this change was not executed there. Next experiment: public
 sink lifecycle/provider integration with the same retained-ownership boundaries.
 Speaker discovery documentation records current behavior and future work; no
 BASS/GATT service or advertising claim was added to firmware.
+
+
+### ACL/BIS read-only audit and timing model, 2026-10-17
+
+CONFIRMED from existing code: idle ACL admission, possible stock startup/reset,
+shared mode/control writes during RX construction and zero-control writes during
+completion. No coexistence ABI or register meaning inferred. Existing C3 player
+short capture: 1199 valid frames per BIS, zero lost/decode errors, copies recovered
+11/5, PCM peak 23876, I2S drops zero and startup underrun count one. Debian SSH,
+hci0 and short LE scan worked; no C3 advertisement seen and no ACL connection
+attempted. Scan stopped, serial closed; firmware unchanged. NOT a live ACL/BIS test.
+
+New ideal phase model: 30 ms ACL interval / 500 us hypothetical occupancy yields
+501 feasible starting phases with 9 ms/10 ms reservation, zero guards; 48.75 ms
+yields none when every ACL event must fit. Three Python test cases PASS, including
+exhaustive small-period comparison against direct event enumeration and invalid
+inputs. This is scheduling arithmetic only; jitter, drift, actual event occupancy,
+LL procedures and negotiated anchor control remain unqualified. See the separate
+coexistence audit for evidence and next safe experiment sequence.

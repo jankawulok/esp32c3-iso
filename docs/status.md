@@ -410,3 +410,16 @@ ops lifetime and no concurrent mutation are required. No opaque sink layouts,
 H4 archive linkage, RF changes or new ISO coverage. Added the speaker-discovery
 boundary/remaining BASS and ACL coexistence work in `speaker_discovery.md`.
 Official sink creation/sync/stop/delete remain next. Hardware firmware is unchanged.
+
+
+## ACL/BIS coexistence check, 2026-10-17
+
+Read-only audit found confirmed exclusive startup/reset and shared-control
+completion assumptions, beyond the existing ACL-idle guard. Current hardware
+BIS baseline remained valid (1199 frames per BIS, zero lost, recovery 11/5);
+Debian available but C3 not advertising during playback. No simultaneous ACL
+run was attempted, no guards bypassed and no firmware flashed. Serial closed.
+Added a tested ideal phase-budget tool and concrete staged coexistence plan in
+`reverse_engineering/acl_bis_coexistence.md`. Coexistence remains UNKNOWN, not a
+hardware impossibility. Next: normal ACL versus RX shared-state start/end audit,
+then a separately gated no-reset, gap-scheduled activity path.
