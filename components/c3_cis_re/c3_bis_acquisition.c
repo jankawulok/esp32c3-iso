@@ -153,12 +153,18 @@ c3_bis_acquisition_wait_result_t c3_bis_acquisition_wait_selected(
 bool c3_bis_acquisition_rearm_advertising_owned(c3_bis_acquisition_t *state,
     uint8_t instance,bool acl_idle,bool (*restart)(void *),void *context)
 {
-    if(instance!=0u || !c3_bis_acquisition_bindings_valid(state) || xPortInIsrContext() || !xTaskGetCurrentTaskHandle())
+    if(!acl_idle || instance!=0u || !c3_bis_acquisition_bindings_valid(state) || xPortInIsrContext() || !xTaskGetCurrentTaskHandle())
         return false;
 #if CONFIG_BT_NIMBLE_EXT_ADV
     if(ble_gap_ext_adv_active(instance)) {
         if(ble_gap_ext_adv_stop(instance) || ble_gap_ext_adv_active(instance))return false;
     }
+#if C3_CIS_RE_HANDOFF_NO_RESET
+    /* Stopping advertising retains its native configuration (state1). Remove
+     * this explicitly owned instance through NimBLE, not a logical-state poke. */
+    int remove_rc=ble_gap_ext_adv_remove(instance);
+    if(remove_rc && remove_rc!=BLE_HS_EALREADY)return false;
+#endif
 #else
     if(instance!=0u)return false;
     if(ble_gap_adv_active()) {

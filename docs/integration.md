@@ -184,3 +184,21 @@ Run `tools/check_rx_admission_link.py` with IDF Python on every linked experimen
 ELF to verify the actual table slot and caller fingerprint. The host receiver
 gate includes token/caller/context/expiry checks. Bounded C3 hardware reception
 and clean retirement passed; longer coexistence qualification is still pending.
+
+### Conservative allocation exclusion experiment
+
+`C3_CIS_RE_ACTIVITY_ALLOC_GUARD=ON` requires scoped scan admission and dual
+recovery. Default OFF. It temporarily denies NEW allocations through native
+IP+1196 while BIS backing is owned, returning native capacity-exhausted status.
+It does not set native activity state or support new connections during playback.
+Acquire verifies the actual runtime IP-table entry and refuses in-flight native
+allocation or ambiguous quiescence; failed
+radio cleanup retains the guard. Only the acquiring task can release it after
+confirmed radio retirement. Verify installation with
+`tools/check_activity_guard_link.py` using IDF Python. Alternate allocation
+paths and concurrent ACL operation remain unqualified.
+
+The NO_RESET profile now also covers receiver rearm: its stopped advertising
+instance0 is removed via NimBLE before reusing retained scan configuration. Other
+non-idle states fail closed. Two consecutive receive/cleanup sessions passed
+without controller reset; reset-enabled defaults retain their existing policy.

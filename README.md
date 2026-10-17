@@ -142,3 +142,9 @@ controller using an opt-in, caller-checked, one-use admission exception. A bound
 C3 two-BIS receive/clean-retirement test passed. It is OFF by default and does
 **not** enable concurrent ACL/BIS. See [integration](docs/integration.md) and
 [validation](docs/validation.md) for required flags, binary checks and limits.
+
+The experimental no-reset profile now also passes two consecutive receive/
+cleanup/reacquisition cycles. It removes its stopped advertising configuration
+through NimBLE. An additional default-OFF allocation guard can deny new native
+activity allocations while BIS backing is owned; this is conservative exclusion,
+not simultaneous ACL/BIS support or a general record allocator.

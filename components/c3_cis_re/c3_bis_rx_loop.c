@@ -1,6 +1,7 @@
 #include "sdkconfig.h"
 #include "c3_bis_rx_loop.h"
 #include "c3_rx_admission.h"
+#include "c3_activity_guard.h"
 #include <stdatomic.h>
 
 bool c3_bis_rx_profile_select(const c3_biginfo_t *info,
@@ -228,7 +229,11 @@ bool c3_bis_rx_open(unsigned channel,unsigned phy,c3_bis_rx_open_t *receipt)
         *receipt=opened;return false;
     }
 #endif
-    #if C3_CIS_RE_RX_SCAN_ADMISSION
+    if(!c3_activity_guard_acquire()) {
+        ESP_LOGE("c3_bis_rx_loop","activity allocation guard refused");
+        *receipt=opened;return false;
+    }
+#if C3_CIS_RE_RX_SCAN_ADMISSION
     if(channel!=19u || phy!=2u || !c3_rx_admission_arm()) {
         ESP_LOGE("c3_bis_rx_loop","scoped RX admission arm refused");
         *receipt=opened;return false;
@@ -276,6 +281,8 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     *receipt=finish;return false;
 #endif
     if (!c3_bis_rx_end(&finish.end)) { *receipt=finish;return false; }
+    if(!c3_activity_guard_release(true)) { *receipt=finish;return false; }
+    c3_activity_guard_log();
     c3_dtm_probe_drain();
     finish.worker_rc=c3_bis_rx_sdu_stop(stats,consume,&finish.worker_restart_ready);
     if (finish.worker_rc!=ESP_OK || !finish.worker_restart_ready || stats->pending) {

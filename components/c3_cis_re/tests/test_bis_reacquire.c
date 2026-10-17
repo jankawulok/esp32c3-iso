@@ -10,7 +10,10 @@ static c3_bis_acquisition_state_t state={&enabled,&pause_request,&pause_receipt,
 static bool pause_ok,released,scanning,idle,race_establish,clear_pending,reset_ok;
 static int scan_result,create_result,terminate_result;
 static unsigned delays,cancels,creates,terminates,resets,starts;
-static bool host_release;
+static bool host_release,retained,changed;
+static unsigned retained_checks;
+bool c3_sync_probe_retained_scan_idle(void){return retained && !(changed && ++retained_checks==2u);}
+void c3_bis_receiver_stopping(void) {}
 void test_reacquire_log(const char *format,...) { (void)format; }
 int xPortInIsrContext(void) { return 0; }
 void *xTaskGetCurrentTaskHandle(void) { return &state; }
@@ -52,7 +55,7 @@ static void setup(void)
     pause_ok=released=scanning=idle=clear_pending=reset_ok=true;race_establish=false;
     scan_result=create_result=terminate_result=0;
     delays=cancels=creates=terminates=resets=starts=0;
-    host_release=false;
+    host_release=retained=changed=false;retained_checks=0;
 }
 int main(void)
 {
@@ -77,8 +80,21 @@ int main(void)
     assert(!c3_bis_reacquire(true,&reset_request,&reset_receipt,start,&state));
     assert(starts==0 && delays==100);
     setup();scanning=false;idle=false;
+#if C3_CIS_RE_HANDOFF_NO_RESET
+    assert(!c3_bis_reacquire(true,&reset_request,&reset_receipt,start,&state));
+    assert(!resets && !starts && !atomic_load(&reset_request));
+#if C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG
+    setup();scanning=false;idle=false;retained=true;
+    assert(c3_bis_reacquire(true,&reset_request,&reset_receipt,start,&state));
+    assert(!resets && starts==1 && delays==2);
+    setup();scanning=false;idle=false;retained=changed=true;
+    assert(!c3_bis_reacquire(true,&reset_request,&reset_receipt,start,&state));
+    assert(!resets && !starts && !atomic_load(&reset_request));
+#endif
+#else
     assert(c3_bis_reacquire(true,&reset_request,&reset_receipt,start,&state));
     assert(resets==1 && starts==1 && atomic_load(&reset_receipt)==1);
+#endif
     setup();atomic_store(&established,true);
     assert(!c3_bis_acquisition_release_for_rx(&enabled,&established,&handle));
     assert(terminates==1 && delays==100 && atomic_load(&established));

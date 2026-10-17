@@ -390,3 +390,40 @@ offsets. Existing14-halfword copy set is unchanged. No native logical state is
 modified; ACL/link-idle guards remain. Next work is serialization/publication
 and qualification of additional initialized records, not simply selecting2..8
 while ACL is active. Host success cannot establish allocator exclusion.
+
+## Allocation freeze and complete no-reset rearm, 2026-10-17
+
+CONFIRMED ABI corroboration: linked allocator symbol40001348 jumps to ROM
+4002c5a8. Archive implementation and ROM both receive writable output-byte
+pointer a0 and return0(success)/7(exhaustion); exhaustion output equals count
+from platform accessor+56/result byte13. IP table relocation+0x4ac targets it.
+Selection initializes LLM+40..63, halfwords48/58=1650, clears MMIO
+6003132c+4*ID, invokes module+472/+512, but does not publish logical busy state.
+Calling this as a harmless reservation would corrupt existing backing.
+
+Added default-OFF ACTIVITY_ALLOC_GUARD. During owned BIS it returns the native
+exhaustion result through this allocation entry, with no native record/MMIO
+initialization. Outside ownership it delegates exactly once. Acquire publishes
+the freeze then checks an in-flight counter and repeats stopped-scan quiescence.
+Sequentially consistent entry/recheck prevents an allocator slipping between
+observation and freeze; an already entered allocator causes refusal. Owner-
+matched release occurs only after confirmed queue retirement/HCI end/static
+owner cleanup. Wrapper and atomic helper callees are in IRAM. No invented
+logical busy value, free_set call, dynamic allocation or callback logging.
+
+This is conservative exclusion of NEW allocations via IP+1196, not a per-record
+reservation or proof every alternate allocation path is intercepted. No existing
+activity is stopped by the guard. It still requires ACL idle; concurrent ACL
+and arbitrary new host activities remain unsupported. Hardware tests observed
+zero blocked allocation attempts; denial behavior is host-tested, not yet
+exercised by a competing live HCI allocation.
+
+Repeat test exposed a separate reset in c3_bis_reacquire: stopped player
+advertising retained logical state1 alongside scan6. No-reset rearm now removes
+its owned advertising instance using NimBLE ble_gap_ext_adv_remove (exact SDK
+source declaration; returns EALREADY for unconfigured, rejects active). It then
+uses the stopped-scan predicate twice10ms apart. Unknown/nonquiescent states
+refuse under NO_RESET instead of resetting. Default reset policy is unchanged.
+Two5s sessions subsequently started, retired, removed advertising configuration
+and reacquired without any startup/reset log. Each ended501valid/BIS, lost0/0,
+decoder errors0, clean1; second session recovery1/0. This is not ACL coexistence.

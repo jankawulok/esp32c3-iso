@@ -60,7 +60,20 @@ bool c3_bis_reacquire(bool acl_idle,atomic_bool *request,atomic_uint *receipt,
         return false;
     }
     c3_sync_probe_log_manager_states();
-    if (!c3_sync_probe_controller_idle()) {
+    bool idle=c3_sync_probe_controller_idle();
+#if C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG
+    if(!idle && c3_sync_probe_retained_scan_idle()) {
+        vTaskDelay(pdMS_TO_TICKS(10u));
+        if(ble_gap_disc_active() || !c3_sync_probe_retained_scan_idle())return false;
+        idle=true;
+        ESP_LOGI("c3_bis_reacquire","retained scan configuration quiescent; rearm without reset");
+    }
+#endif
+    if (!idle) {
+#if C3_CIS_RE_HANDOFF_NO_RESET
+        ESP_LOGW("c3_bis_reacquire","manager not idle; no-reset reacquisition refused");
+        return false;
+#else
         /* Qualified stock startup reset after all RX retirement receipts.
          * The next session reacquires fresh BIGInfo; no old anchor is reused. */
         c3_bis_plan_t unused_plan={0};
@@ -70,6 +83,7 @@ bool c3_bis_reacquire(bool acl_idle,atomic_bool *request,atomic_uint *receipt,
             return false;
         }
         c3_sync_probe_log_manager_states();
+#endif
     }
     atomic_store_explicit(receipt,0u,memory_order_relaxed);
     atomic_store_explicit(request,true,memory_order_release);

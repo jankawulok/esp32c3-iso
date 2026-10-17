@@ -634,3 +634,42 @@ PASS; full receiver host gate PASS with new27th suite. Target default profile
 build PASS; helper appears in .iram0.text at4038845e in inspected linked image.
 These are software validation checks, not qualification of native record8 or
 controller ownership. No flash; installed continuous no-reset image unchanged.
+
+### Allocation guard and no-reset repeated sessions, 2026-10-17
+
+Host guard checks PASS: native delegation, capacity-exhausted output, owner/ISR/
+unclean release refusal, already-entered allocator refusal, changed second idle
+observation, configured count bounds and reacquisition. Guard ASan/UBSan PASS.
+Actual reacquire policy tested in reset/no-reset/retained modes, including changed
+second observation refusing without reset or request publication.
+
+Initial two5s-session image80d8eef3acc24603591bb24251adb95826e19cd02bafb0c2e48984835ee0290e
+passed both receive/retirement cycles, but exposed an intervening stock reset
+at7108ms. State snapshot was06/01/zeroes (stopped scan and advertising config);
+this run is NOT evidence of fully reset-free cycling.
+
+After public advertising removal and strict rearm policy fix, image
+3bc9974cb7d55a8bd5bb9735d491882095b07249f22ae088897eb5dd47ead7e9
+passed two5s sessions in one boot without a controller reset. Each session
+ended501valid frames/BIS, lost0/0, decoder errors0, clean frontend/native/session
+receipts. Recovery0/0 then1/0; I2S drops/errors0 and one startup underrun each.
+Guard reported active_count0 after each clean release, allocations_blocked0
+(no competing allocation injected). No panic/assert. Link checks: IP+0x4ac
+wrapper40381e86 versus stock40001348; scoped admission caller/table also PASS.
+Artifacts/captures outside Git. Not a simultaneous ACL/BIS test.
+
+First continuous guard image
+72c5e53c5d543858dbd53c68d48e39eb0a374efa9000e453c6342a87f4447ec4
+reached1599valid/BIS, lost0/0, recovery8/1, decoder errors0; I2S drops/errors0
+and one stable startup underrun. Default-OFF target build also PASS afterward
+(not flashed). Runtime-table identity check added to guard acquisition: read
+IP+1196 must equal the installed wrapper, otherwise refuse before arming.
+
+Final continuous image with runtime-table identity validation:
+9bbae338a2fb3a0acb0a4961a2c8d480dfd30dc26b8cd25f5dd694c7439b7051.
+Build and both final-ELF checks PASS; flash PASS.15s capture reached1198valid
+frames/BIS, lost0/0, recovery0/4, decoder errors0, I2S drops/errors0 and one
+stable startup underrun. No panic/assert. Serial closed; this experimental
+continuous image remains playing. Local build cache has all four research flags
+ON; their repository defaults remain OFF. Full receiver gate PASS, including
+new allocation/reacquisition policy suites; final guard sanitizer PASS.

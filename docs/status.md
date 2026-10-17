@@ -579,3 +579,28 @@ Host mapping/adversarial tests and sanitizer PASS; full receiver gate PASS and
 target build PASS. Helper placement verified in IRAM. Playback not interrupted
 or flashed. Next: qualify candidate native records and serialized reservation/
 publication; empty-state snapshots alone do not prevent native allocator reuse.
+
+### Allocation freeze and repeated no-reset sessions, 2026-10-17
+
+Added opt-in native allocation freeze around BIS ownership: rejects new IP+1196
+allocations without touching native records, checks in-flight calls, releases
+only after clean radio/HCI cleanup. Full host/sanitizer checks and C3 builds
+pass. Actual allocator table relocation checked in final ELF. Denial is host-
+tested; live test made no competing allocation request.
+
+Found/fixed another reset between sessions: remove the player's stopped
+advertising configuration through NimBLE, then rearm on verified stopped-scan
+state. Strict no-reset now refuses any other non-idle state instead of resetting.
+Two consecutive5s sessions passed with no controller reset;501valid/BIS per
+session, lost0/0, no decoder errors, clean retirement/reacquisition.
+
+Next coexistence work: qualify/remap records2..8 with enough native backing and
+keep the ACL record/template untouched; recover event-scoped baseband ownership
+before allowing an existing ACL through admission. No simultaneous ACL/BIS
+claim. All research flags remain default OFF.
+
+Continuous final image additionally verifies the runtime allocator table before
+arming:1198valid/BIS, lost0/0, decoder errors0, recovery0/4 in15s. Audio left
+running, serial closed. New guard/rearm code and previous mapped backing now
+share live coverage for the existing1..7 record map. Additional record8 and
+competing allocation rejection on hardware remain untested.
