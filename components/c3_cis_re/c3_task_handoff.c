@@ -11,6 +11,10 @@
 #include "c3_allocator_observer.h"
 #endif
 
+#if CONFIG_C3_CIS_RE_TASK_HANDOFF_PROBE && CONFIG_ESP_COEX_ENABLED
+#error "C3 task handoff signal 1 conflicts with controller coexistence ownership"
+#endif
+
 #if CONFIG_C3_CIS_RE_TASK_HANDOFF_PROBE
 
 /* These declarations match the ESP-IDF v6.1 C3 controller source in bt.c. */
@@ -20,12 +24,19 @@ extern int btdm_vnd_offload_task_register(uint32_t signal,
 extern int r_btdm_vnd_offload_post(uint32_t signal, void *param);
 
 enum {
-    /* Signal zero is owned by the controller's sleep/wakeup callback. */
+    /* Signal0 is wakeup; signal1 can be coex_schm_process. This legacy
+     * diagnostic is excluded with coex and must also verify slot1 unclaimed. */
     C3_PROBE_SIGNAL = 1,
 };
 #define C3_PROBE_TOKEN UINT32_C(0xc315a701)
 #define C3_CANCEL_TOKEN UINT32_C(0xc315a702)
 
+/* task.o register/process index this raw callback table by signal*4.
+ * First two pointer words are instruction/relocation-backed; remaining bytes
+ * are deliberately not declared or interpreted as a controller structure. */
+extern uintptr_t btdm_ol_task_env[];
+static portMUX_TYPE s_register_mux=portMUX_INITIALIZER_UNLOCKED;
+static bool s_registered;
 static const char *TAG = "c3_task_handoff";
 static atomic_uint s_callback_count;
 static atomic_uint s_callback_token;
@@ -108,11 +119,22 @@ void c3_task_handoff_probe_start(void)
     int register_status;
     int post_status = -1;
 
-    (void)xTaskCreateStatic(logger_task, "c3_handoff_log", 768, NULL,
-                            tskIDLE_PRIORITY + 1, s_logger_stack, &s_logger_tcb);
-    register_status = btdm_vnd_offload_task_register(
-        C3_PROBE_SIGNAL, controller_task_callback);
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return;
+    /* The recovered register body is one bounded pointer store, no OS wait.
+     * Single-core critical section prevents a concurrent register between our
+     * read and that store. Never replace an existing callback, including ours. */
+    portENTER_CRITICAL(&s_register_mux);
+    if(s_registered || ((volatile uintptr_t *)btdm_ol_task_env)[C3_PROBE_SIGNAL]) {
+        portEXIT_CRITICAL(&s_register_mux);
+        ESP_LOGW(TAG,"signal1 already owned; diagnostic registration refused");
+        return;
+    }
+    register_status = btdm_vnd_offload_task_register(C3_PROBE_SIGNAL,controller_task_callback);
+    s_registered=register_status==0;
+    portEXIT_CRITICAL(&s_register_mux);
     if (register_status == 0) {
+        (void)xTaskCreateStatic(logger_task, "c3_handoff_log", 768, NULL,
+                                tskIDLE_PRIORITY + 1, s_logger_stack, &s_logger_tcb);
         post_status = r_btdm_vnd_offload_post(
             C3_PROBE_SIGNAL, (void *)(uintptr_t)C3_PROBE_TOKEN);
     }

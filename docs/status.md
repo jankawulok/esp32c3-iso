@@ -459,3 +459,16 @@ queue/claim retirement and group release; sanitizer check passes. This prepares
 the component metadata boundary only, not controller allocation or coexistence.
 Next: serialized native activity publication/release, then event-scoped shared
 control before bounded live scheduling. No flash; current playback unchanged.
+
+
+## Legacy controller-task signal conflict fixed, 2026-10-17
+
+Recovered controller startup registering coex_schm_process on offload signal1.
+The older optional task-handoff probe incorrectly treated that signal as unused.
+Current player has the probe disabled; no live interference observed. Added
+Kconfig exclusion and compile-time rejection for coex-enabled diagnostic builds,
+plus occupied-slot/repeated/ISR refusal before registration in admitted builds.
+No existing callback is overwritten by probe startup. No new allocator ABI/state
+or controller message extension introduced. Existing allocator notes were reused
+and corroborated, not new live allocation evidence. Next: a serialized command
+boundary preserving native coexistence callbacks. Firmware remains unchanged.

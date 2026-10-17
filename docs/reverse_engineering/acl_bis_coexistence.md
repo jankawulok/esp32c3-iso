@@ -177,3 +177,53 @@ release. This is an offline model of a possible layout, not proof those records
 are free or mapped on the current eight-activity device. AddressSanitizer and
 UndefinedBehaviorSanitizer pass. The live backing writers still hardcode1..7;
 remapping them is deferred until native ownership is understood.
+
+## Controller task dispatch and legacy signal conflict
+
+The earlier allocator investigation already exists in `c3_activity_ownership.md`;
+its allocator/helper conclusions are corroborated here, not new allocator ABI
+coverage. Further publication evidence: archive extended-create-connection
+handler calls IP+1196 with a stack-byte pointer at+0x1a4, then on its successful
+path publishes request pointer at selected logical+0 and state5 at+64
+(+0x23c/+0x24a). PA create-sync instead publishes state14. Neither is a generic
+custom-radio ownership state. State values are procedure-specific.
+
+A new task-dispatch audit found a conflict in an older diagnostic:
+
+- SDK C3 `bt.c` declares vendor offload registration/post and uses signal0 for
+  sleep/wakeup. Its local enum only lists signal0 and NUM=1.
+- Archive `task.o` registration/process admit signals0 and1. Register directly
+  stores the callback into the indexed pointer word; it does not reject a previous
+  owner. Process tailcalls the selected pointer, with the parameter in a0.
+- `btdm_controller_task` +0x160..0x16e dispatches event13 to platform slot+276;
+  relocation+0x114 identifies `r_btdm_vnd_offload_process`.
+- Crucially, controller task +0x1a4..0x1ae registers `coex_schm_process` as signal1
+  on its coexistence-initialization branch. Signal1 is **not** unconditionally
+  unused. This changes the safety assessment of our historical task-handoff probe.
+- `task.o` exports `btdm_ol_task_env` as a12byte object. Register/process accesses
+  establish the first two pointer words only. Remaining bytes are not interpreted.
+
+The current player has TASK_HANDOFF_PROBE disabled, so this finding is not an
+observed playback regression. No signal/table patch was executed on hardware.
+The legacy diagnostic now depends on `!ESP_COEX_ENABLED`, with an explicit C
+compile error for manually forced conflicting profiles. In admitted diagnostic
+builds it additionally refuses ISR/no-task/repeated startup and any existing
+signal1 callback before registration. Read/store is serialized on the single-core
+C3 using a short critical section around the evidenced nonblocking registration
+body. It preserves all occupied table entries and starts its logger only after
+successful registration. This does not authorize using it alongside another
+future owner, or establish safe native activity-allocation serialization.
+
+Tests compile the real C3 source in three profiles (disabled/coex, enabled/coex
+expected rejection, enabled/no-coex). Host substitutes exercise empty-slot
+registration/post, occupied-slot preservation, repeated-start refusal and ISR
+refusal, preserving adjacent raw table words. No controller code runs in tests.
+
+The controller dispatch route still merits investigation: `btdm_rw_run` calls
+`rw_schedule`; `rw_schedule` invokes module slot+644, relocation-confirmed
+`r_rwip_schedule`; that body conditionally tail-dispatches module+260,
+relocation-confirmed `r_ke_event_schedule`. This identifies a normal controller
+execution path, not a new extension hook. Calling allocator functions from the
+application owner task or commandeering an offload slot is not justified by it.
+Next recover a bounded command/serialization boundary that preserves native
+coexistence dispatch, then qualify activity publication/release in that context.

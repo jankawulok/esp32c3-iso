@@ -473,3 +473,33 @@ continuous BAP player build PASS, no compiler warnings observed. Hardware not
 flashed/executed for this change. No claim of mapped hardware record allocation,
 ACL/BIS coexistence or improved playback loss. Next experiment is serialized
 native activity publication/release before activating this metadata path.
+
+
+### Legacy task-offload coexistence conflict, 2026-10-17
+
+CONFIRMED archive controller-task branch registers coex_schm_process on signal1;
+SDK wakeup uses signal0. The archive registration implementation overwrites the
+selected table pointer without checking a prior owner. Current player probe is
+disabled; no runtime conflict has been observed. The first two raw pointer words
+are instruction-backed; the rest of the12byte native table remains uninterpreted.
+
+Fixed the optional diagnostic: exclude coex-enabled builds via Kconfig plus
+explicit preprocessor error for manually forced conflicting flags. In admitted
+profiles, refuse ISR/no-task/repeated/occupied-slot startup before registration,
+serialize the read/register store in a short C3 critical section and start the
+logger only after successful registration. No native callback replaced in this
+investigation and no new controller-extension ABI introduced.
+
+`check_task_handoff_guard.py` PASS: real C3 source compile in disabled/coex and
+enabled/no-coex profiles; enabled/coex fails with the intended diagnostic.
+Host runtime substitutes PASS for empty, occupied and ISR cases, including
+repeated-start refusal, adjacent-word preservation and no registration/post/logger
+on rejection. The fixture does not execute controller code or emulate interrupts.
+Integrated these checks into the full receiver host gate, which PASSed alongside
+existing suites/API/policy checks. Player firmware build PASS; no C compiler
+warnings/errors. SDK configure emitted include-validation/gdbinit warnings;
+they did not prevent configure/build. No flash or hardware execution for the fix.
+
+Next: serialized custom command/activity publication boundary, preserving both
+coexistence and wakeup owners; do not use signal1 as a generic mailbox. ACL/BIS
+coexistence and controller allocation for mapped records remain untested.

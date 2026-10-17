@@ -89,6 +89,8 @@ manifest = args.build / "compile_commands.json"
 if not manifest.is_file():
     p.error("configured native build compile_commands.json is required")
 commands = json.loads(manifest.read_text())
+subprocess.run([sys.executable, str(component.parents[1] / "tools/check_task_handoff_guard.py"),
+                "--build", str(args.build.resolve())], check=True)
 native = next((c for c in commands if Path(c["file"]).name == "c3_native_receiver_owner.c"), None)
 if native is None:
     p.error("configure a native receiver build for the native-owner suite")

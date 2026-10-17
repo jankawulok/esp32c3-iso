@@ -419,13 +419,16 @@ config C3_CIS_RE_REJECT_UNSUPPORTED
         unverified. Keep disabled outside the dedicated controller experiment.
 
 config C3_CIS_RE_TASK_HANDOFF_PROBE
-    bool "Test unused C3 vendor-offload signal 1 with a no-op callback"
+    bool "Test unclaimed C3 vendor-offload signal 1 with a no-op callback"
+    depends on !ESP_COEX_ENABLED
     default n
     help
         Registers and posts signal 1 using the controller's internal vendor
         offload path. The callback only publishes a fixed token/count; a normal
         task logs it. This probes task handoff only and must not be enabled with
         another owner of signal 1 or used to send controller packets.
+        Signal 1 can belong to coex_schm_process. Coexistence-enabled builds
+        exclude this legacy diagnostic; it is not a generic controller mailbox.
 
 config C3_CIS_RE_LC3_SMOKE_TEST
     bool "Run one LC3 decoder open/PLC smoke test at boot"
