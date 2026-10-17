@@ -6,7 +6,7 @@ void poll_test_log(const char *fmt,...){(void)fmt;}
 static TaskHandle_t current=(TaskHandle_t)1;
 static bool isr,bad_second,extra_activity;
 static unsigned captures,native_calls;
-uint8_t *lld_test_env;
+uint8_t *lld_test_env, *lld_scan_env;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return current;}
 int xPortInIsrContext(void){return isr;}
 bool c3_sync_probe_retained_scan_idle(void){return false;}
@@ -38,6 +38,7 @@ int main(void)
     assert(__wrap_r_llm_activity_free_get(&id)==0 && id==3 && native_calls==1);
     extra_activity=true;assert(!c3_activity_guard_acquire_acl_probe(2));extra_activity=false;
     lld_test_env=(uint8_t *)1;assert(!c3_activity_guard_acquire_acl_probe(2));lld_test_env=NULL;
+    lld_scan_env=(uint8_t *)1;assert(!c3_activity_guard_acquire_acl_probe(2));lld_scan_env=NULL;
     bad_second=true;captures=0;assert(!c3_activity_guard_acquire_acl_probe(2));bad_second=false;
     assert(!atomic_load(&active_count) && !owner && !acl_probe);
     atomic_store(&in_flight,1);assert(!c3_activity_guard_acquire_acl_probe(2));atomic_store(&in_flight,0);

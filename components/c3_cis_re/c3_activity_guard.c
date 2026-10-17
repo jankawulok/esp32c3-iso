@@ -22,10 +22,10 @@ static DRAM_ATTR atomic_uint active_count,blocked,in_flight;
 static DRAM_ATTR _Atomic(TaskHandle_t) owner;
 static DRAM_ATTR atomic_bool acl_probe;
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
-extern uint8_t *lld_test_env;
+extern uint8_t *lld_test_env, *lld_scan_env;
 bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
 {
-    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || lld_test_env ||
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || lld_test_env || lld_scan_env ||
        atomic_load_explicit(&active_count,memory_order_acquire))return false;
 #ifdef ESP_PLATFORM
     uintptr_t ip=(uintptr_t)r_ip_funcs_p;
@@ -38,7 +38,7 @@ bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
     unsigned expected=0u;
     if(!atomic_compare_exchange_strong_explicit(&active_count,&expected,before.count,
         memory_order_seq_cst,memory_order_seq_cst))return false;
-    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) || lld_test_env ||
+    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) || lld_test_env || lld_scan_env ||
        !c3_coex_identity_capture(handle,&after) ||
        !c3_coex_freeze_candidate(&after,handle) || before.count!=after.count ||
        before.manager!=after.manager || before.link_env!=after.link_env ||

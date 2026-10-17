@@ -57,7 +57,8 @@ Default-OFF ACL_ALLOC_FREEZE_PROBE waits about1s after connection, then freezes
 new allocations through the already wrapped IP+1196 for30 sampler periods
 (about3s). It does not arm HCI RX admission, claim BIS backing or insert events.
 It accepts only the observed stopped-scan0/raw6, one ACL/raw9, other states0
-shape, with seven proposed free records and no lld_test_env. Two fresh identity
+shape, with seven proposed free records and no lld_test_env or lld_scan_env.
+Raw manager6 alone is not proof of stopped scanning. Two fresh identity
 snapshots bracket the existing sequentially consistent in-flight/CAS protocol;
 identity or state changes roll the freeze back. Unknown allocator bypasses
 remain outside this qualification.

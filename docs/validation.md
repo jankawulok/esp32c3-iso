@@ -844,3 +844,8 @@ decode_errors0, PCM peak2360. I2S drops0/errors0, startup underrun1 unchanged.
 Later progress reached2200decoded before the capture ended mid-summary. No
 observed controller panic/assert/watchdog. Serial closed; unlimited playback
 image installed. The firmware still requires ACL idle for actual BIS startup.
+
+Final refusal-only tightening: allocator-only acquisition checks lld_scan_env
+NULL both before and after freeze; raw state6 alone is insufficient. Host
+active-scan refusal test and actual RISC-V guard translation-unit build passed.
+This additional check was not flashed (both probes are OFF in playback).
