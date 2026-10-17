@@ -167,3 +167,20 @@ Host and target build checks passed; hardware qualification is pending.
 The poll observer now requests eight distinct lifecycle tags once per boot.
 Capture happens after a subsequent native scheduler dispatch; request-to-capture
 ticks are logged. Tags are observations, not serialized ownership receipts.
+
+### Scoped stopped-scan RX admission (experimental)
+
+`C3_CIS_RE_RX_SCAN_ADMISSION=ON` requires retained-scan/no-reset handoff and
+static RX ownership. Default OFF. It wraps the pinned IP+1292 admission entry,
+calls stock first, and may replace only a false result on the exact enhanced
+RX-test call site, on btController, with an owner-armed single-use token no older
+than100ms and a fresh retained-scan quiescence check. Arming verifies final
+handler instruction bytes; the caller must serialize startup and must not issue
+other receive-test commands during this window. This is an internal experimental
+bootstrap, not general HCI admission or ACL coexistence support. No logical
+activity state is overwritten.
+
+Run `tools/check_rx_admission_link.py` with IDF Python on every linked experimental
+ELF to verify the actual table slot and caller fingerprint. The host receiver
+gate includes token/caller/context/expiry checks. Bounded C3 hardware reception
+and clean retirement passed; longer coexistence qualification is still pending.

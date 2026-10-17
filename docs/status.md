@@ -548,3 +548,18 @@ software admission blocker, not a demonstrated hardware limitation.
 Next implementation: a narrowly scoped admission mechanism for this owned
 startup, preserving native behavior for every unrelated HCI/ACL call; no global
 no_activity override and no logical state6 overwrite. Keep default reset path.
+
+### No-reset startup blocker fixed experimentally, 2026-10-17
+
+Implemented default-OFF scoped admission exception; stock check always runs,
+only verified enhanced-RX caller/controller-task/single-use100ms owner token
+and fresh quiescence may admit retained scan6. No state overwrite/global true
+stub. Host/full receiver gate and target experimental build PASS; linked table
+slot and handler fingerprint verified. Bounded live10s receive and clean session
+retirement PASS without controller reset.998valid/BIS with lost0/0 before stop;
+final drain1002/1001valid and1/2missing at stop, decode_errors0.
+
+Continuous experimental image subsequently flashed to keep audio playing. This
+removes one software startup blocker; it does not yet implement simultaneous
+ACL/BIS. Next: serialize native activity ownership and map records away from ACL
+slots before attempting concurrent scheduling.

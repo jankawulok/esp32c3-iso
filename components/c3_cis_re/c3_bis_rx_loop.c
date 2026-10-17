@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 #include "c3_bis_rx_loop.h"
+#include "c3_rx_admission.h"
 #include <stdatomic.h>
 
 bool c3_bis_rx_profile_select(const c3_biginfo_t *info,
@@ -227,7 +228,14 @@ bool c3_bis_rx_open(unsigned channel,unsigned phy,c3_bis_rx_open_t *receipt)
         *receipt=opened;return false;
     }
 #endif
+    #if C3_CIS_RE_RX_SCAN_ADMISSION
+    if(channel!=19u || phy!=2u || !c3_rx_admission_arm()) {
+        ESP_LOGE("c3_bis_rx_loop","scoped RX admission arm refused");
+        *receipt=opened;return false;
+    }
+#endif
     bool ready=c3_bis_rx_start(channel,phy,&opened.start);
+    c3_rx_admission_disarm();
     if (!ready) {
         ESP_LOGE("c3_bis_rx_loop","RX open HCI start refused submit=%d confirmed=%u result=0x%08lx",
             opened.start.submit_rc,(unsigned)opened.start.confirmed,(unsigned long)opened.start.result);

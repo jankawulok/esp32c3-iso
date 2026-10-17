@@ -346,3 +346,29 @@ replacement constructor. Final linked handler additionally verifies the call at
 f_hci_le_enh_rx_test_cmd_handler+0x1a and return+0x1c, IP-slot load+0x10;
 link relaxation shifts later calls, so any caller filter must validate final
 instruction bytes rather than assume archive-relative offsets are universal.
+
+## Scoped native admission exception implemented, 2026-10-17
+
+Pinned ABI evidence supports a no-argument integer-boolean wrapper: ROM body
+4002b944 consumes no incoming arguments, returns0/1 in a0; the enhanced RX-test
+handler branches on zero. Link wrapping installs the exception in the
+relocation-backed r_ip_funcs_ro+0x50c entry; a final-ELF checker verifies actual
+bytes, not symbol presence. Runtime arming validates handler+0x10 bytes
+83a7c75006ceae842a848297b145 and limits caller return to handler+0x1c. Changed
+binaries fail closed. Native function is always called exactly once first.
+
+A fixed one-use atomic token is armed by the serialized owner immediately before
+HCI RX-start19/2M, and disarmed on return. Only the observed btController task
+may consume it, within100ms, with the same fresh stopped-scan/no-link/test/PA/
+scheduler-idle predicate. Cache-off/ISR and unrelated callers retain stock
+behavior. No allocation/logging in this callback, allocator call or state6
+write. No other HCI receive-test submission is permitted during this internal
+bootstrap window; this does not provide arbitrary concurrent host commands.
+
+CONFIRMED bounded C3 result: no controller reset, successful audio reception
+through998valid frames/BIS with zero lost/decode errors before stop, clean
+BAP/frontend/native session retirement after10s. Final drain totals1002/1001
+valid and1/2 missing include the stop boundary; no sustained zero-loss claim.
+I2S underruns2 during playback,3 at stop, drops/errors0. This validates removing
+the reset for this stopped-scan profile only. Static record mapping and shared
+baseband ownership still prevent claiming ACL/BIS coexistence.

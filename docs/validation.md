@@ -597,3 +597,29 @@ capability conclusion follows. Raw capture outside Git.
 Restored reset handoff and unlimited playback after diagnostic: build/flash
 PASS;798valid/BIS, lost0/0, recovery1/1, decode errors0, I2S drops/errors0
 and one stable startup underrun. Serial closed; continuous audio left running.
+
+### Scoped scan admission live test, 2026-10-17
+
+Pinned IDF/controller/C3rev0.4 as above. Added focused host checks for single-use
+consumption, wrong caller/task, changed quiescence, expiry, native success,
+disarm, cache-off/ISR native delegation and failed arming. Full receiver gate
+PASS. Target ON build PASS without compiler warnings; link checker verifies
+r_ip_funcs_ro+0x50c=wrapper40381e4a, stock ROM trampoline400013c0 and exact
+handler bytes. Diagnostic image SHA256
+97d67539c79d5ce9bc5e1fa05dd87c62f184e458f3048c8f40fcaab0c5139a43.
+
+Ten-second live run: retained scan quiescent log, no startup/reset log;
+998valid/BIS lost0/0 before stop; native radio retirement/frontend completion/
+session end clean1, rc0 stage10, SDUs2006. Final1002/1001valid,1/2missing
+at drain; no decoder errors. I2S drops/errors0, underruns2 stable during
+playback then3 at stop. No panic/assert observed. Not an ACL coexistence test.
+
+Continuous image SHA256
+1b14121491b0f44f544e32af7ae34ef3517bd1b8a05c134bb66bf8c02c20f41b
+flashed after another successful link check; its artifacts remain outside Git.
+
+Continuous capture24s reached1999valid/BIS, lost0/0, recovery7/3, decoder
+errors0; I2S drops/errors0 and one unchanged startup underrun. No panic/assert.
+Serial closed, continuous no-reset experimental image left playing. A subsequent
+default-OFF build also PASS (not flashed); local build cache now has all three
+no-reset/admission flags OFF, while installed firmware retains experimental ON.

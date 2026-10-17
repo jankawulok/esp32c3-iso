@@ -19,6 +19,7 @@ subprocess.run([sys.executable, str(component.parents[1] / "tools/check_handoff_
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_controller_poll.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_iso_api.py"),
                 "--idf", str(root)], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/check_rx_admission.py")], check=True)
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("--build", type=Path, default=component.parents[1] / "examples/bis_player/build")
 p.add_argument("--sdk", help="macOS SDK path; otherwise SDKROOT or xcrun default")

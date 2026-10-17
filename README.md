@@ -134,3 +134,11 @@ The opt-in BAP subset also exposes the official
 It is used by the component frontend; official sink lifecycle APIs remain pending.
 See [speaker discovery](docs/speaker_discovery.md) for the distinction between
 finding a broadcast and making the speaker discoverable to a phone/Assistant.
+
+### Experimental no-reset startup
+
+The internal stopped-scan handoff can now start BIS without resetting the stock
+controller using an opt-in, caller-checked, one-use admission exception. A bounded
+C3 two-BIS receive/clean-retirement test passed. It is OFF by default and does
+**not** enable concurrent ACL/BIS. See [integration](docs/integration.md) and
+[validation](docs/validation.md) for required flags, binary checks and limits.

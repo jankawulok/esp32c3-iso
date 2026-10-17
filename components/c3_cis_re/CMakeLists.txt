@@ -812,3 +812,13 @@ if(C3_CIS_RE_NATIVE_PAYLOAD_ONLY AND (NOT C3_CIS_RE_NATIVE_BACKEND OR C3_CIS_RE_
     message(FATAL_ERROR "Payload-only mode requires native backend and I2S disabled")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_NATIVE_PAYLOAD_ONLY=$<BOOL:${C3_CIS_RE_NATIVE_PAYLOAD_ONLY}>)
+
+option(C3_CIS_RE_RX_SCAN_ADMISSION "One-use stopped-scan HCI RX admission experiment" OFF)
+if(C3_CIS_RE_RX_SCAN_ADMISSION)
+    if(NOT C3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG OR NOT C3_CIS_RE_RX_STATIC_OWNER)
+        message(FATAL_ERROR "Scoped RX admission requires retained scan handoff and static owner")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_admission.c")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_llm_no_activity" "-Wl,--undefined=__wrap_r_llm_no_activity")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SCAN_ADMISSION=$<BOOL:${C3_CIS_RE_RX_SCAN_ADMISSION}>)
