@@ -76,3 +76,42 @@ remain outside Git. Serial is closed.
 
 Do not turn off idle checks in the existing handoff, reset a controller holding
 ACL, or resume advertising during exclusive RX merely to force a connection.
+
+
+## Shared control follow-up and no-reset preparation
+
+CONFIRMED static evidence from the same pinned C3 archive and revision-3 ROM:
+
+| Location | Observation | Boundary |
+| --- | --- | --- |
+| Archive `r_lld_con_evt_start_cbk` +0x20..0x6a | Reads identifier +142, scales by 90, uses platform mapper slot +188 with argument 0x400, and updates per-link record counter at +80. Later constructs a scheduler-program record. | This is per-link programming; it does not establish shared control restoration. |
+| Archive `r_lld_test_frm_isr_hack` +0x36..0x3a | Loads 0x60031000 and stores zero at +208 (0x600310d0), before its stop-state branch. | Our exclusive completion follows an actual stock test-path action, not an invented clearing operation. It remains unqualified alongside ACL. |
+| ROM `r_sch_prog_ble_push` 0x40030d78..0x40030d88 | ORs queue index with bit31, then writes to 0x60031100 after filling a mapper-selected queue record. | A common BLE programmer exists. This write is not proof of test-control save/restore. |
+| Archive `r_sch_prog_hw_reset_try` +0x16..0x3a | Reads 0x60031060, masks 0x20001; on nonzero branch sets bit31 of 0x60031000 and polls until clear. | Shared scheduler hardware recovery exists. Do not disable it or assign full status-bit semantics from this sequence. |
+
+No direct 0x60031-base load was found in the inspected archive ACL start/frame
+functions; indirect mapper/table calls remain, so this is not evidence that ACL
+has no shared-register dependencies. No new private ABI or MMIO declaration was
+added. ROM ELF SHA256:
+`19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`.
+Controller archive SHA256:
+`2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`.
+Disassembly stays outside Git.
+
+Added default-OFF `C3_CIS_RE_HANDOFF_NO_RESET`. It disables **the fallback reset
+inside handoff prepare**: after the existing bounded manager-idle wait, a non-idle
+controller is refused with the plan and output clock untouched. It does not
+remove the separately callable diagnostic reset helper, the ACL-idle requirement,
+or the current constructor/control assumptions. It is not a coexistence switch.
+The idle-ACL callback is now checked on entry as well, even when the raw manager
+snapshot appears idle; it was previously checked only on the reset branch here
+(and later before RX open).
+
+`python3 tools/check_handoff_policy.py` compiles the actual task handoff source in
+both reset-policy configurations against explicit OS/clock/host substitutes.
+It checks busy ACL refusal before wait/reset/plan operations, already-idle success,
+non-idle refusal without reset/plan/clock mutation under the new option, and the
+existing default reset branch. This does not emulate controller hardware.
+Default playback behavior is preserved when the option is OFF. A no-reset
+non-idle failure is expected until activity release/ownership can be handled
+without the reset; it is evidence to inspect, not permission to force reuse.

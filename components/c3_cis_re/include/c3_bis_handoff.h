@@ -17,6 +17,8 @@ bool c3_bis_handoff_refresh_selected(c3_biginfo_t *info,c3_bis_plan_t *plan,
 /* Owner excludes concurrent ACL/acquisition. Waits for manager idle, invokes
  * qualified stock reset only with ACL-idle callback and scanning inactive,
  * then advances plan in the resulting clock domain. No RX event is inserted.
+ * C3_CIS_RE_HANDOFF_NO_RESET rejects non-idle handoff instead of resetting;
+ * it does not admit ACL or make the current RX constructor shareable.
  * Failure after a reset may leave plan rebased; retain state for analysis. */
 bool c3_bis_handoff_prepare(const c3_biginfo_t *info, c3_bis_plan_t *plan,
                             bool (*acl_idle)(void *), void *context,

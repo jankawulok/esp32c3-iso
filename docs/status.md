@@ -423,3 +423,21 @@ Added a tested ideal phase-budget tool and concrete staged coexistence plan in
 `reverse_engineering/acl_bis_coexistence.md`. Coexistence remains UNKNOWN, not a
 hardware impossibility. Next: normal ACL versus RX shared-state start/end audit,
 then a separately gated no-reset, gap-scheduled activity path.
+
+
+## No-reset handoff preparation, 2026-10-17
+
+Continued static ACL/test/common-programmer comparison against the pinned C3
+archive and revision-3 ROM ELF. Stock test-frame ISR also clears shared control;
+ACL start uses per-link records and the shared programmer queues mapped hardware
+records. These findings do not yet establish safe shared-state interleaving.
+
+Added default-OFF `C3_CIS_RE_HANDOFF_NO_RESET`: non-idle handoff prepare refuses
+instead of invoking its controller-reset fallback. It retains ACL-idle admission
+and all activity/queue guards; it is not concurrent ACL support. Prepare now also
+checks ACL idle on entry, even with a raw idle manager snapshot. The separate
+diagnostic reset helper remains. Focused host tests run actual prepare code in
+both policies and verify busy refusal, idle success, reset/refusal behavior and
+unchanged outputs on rejection. No firmware was flashed; playback undisturbed.
+Next unresolved boundary: event-scoped shared mode/control and independent
+activity ownership before a bounded receive-in-ACL-gap hardware experiment.

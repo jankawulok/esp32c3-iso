@@ -132,3 +132,13 @@ LC3/I2S hooks remain application-owned. The BAP frontend uses fixed component
 storage, a 10-second startup/supervision timeout and confirmed retirement before
 completion. This timeout is not playback buffering. Official BAP sink API entry
 points are still unimplemented. See the player README for configuration.
+
+
+### No-reset handoff research policy
+
+`C3_CIS_RE_HANDOFF_NO_RESET=ON` disables handoff preparation's non-idle fallback
+controller reset. It refuses instead after the existing bounded idle wait. This
+option remains OFF by default and does not enable concurrent ACL/BIS. The ACL-idle
+check, activity-release and native retirement guards remain required. The separate
+diagnostic reset helper still exists. See the ACL/BIS coexistence audit before
+using this profile; a non-idle refusal is expected with unreleased activity state.

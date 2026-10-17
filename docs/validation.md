@@ -424,3 +424,28 @@ exhaustive small-period comparison against direct event enumeration and invalid
 inputs. This is scheduling arithmetic only; jitter, drift, actual event occupancy,
 LL procedures and negotiated anchor control remain unqualified. See the separate
 coexistence audit for evidence and next safe experiment sequence.
+
+
+### No-reset handoff policy and shared-state comparison, 2026-10-17
+
+CONFIRMED static evidence: archive test-frame ISR hack +0x36/+0x3a clears
+0x600310d0; ROM common BLE programmer 0x40030d78..0x40030d88 fills/launches the
+mapped queue through 0x60031100. ACL start uses mapper-selected per-link records.
+No full transitive shared-register dependency or live coexistence claim. Hashes
+and narrower evidence are in the ACL/BIS coexistence audit.
+
+Added normal-task prepare entry ACL check and default-OFF no-reset policy. Actual
+handoff source host fixture PASS for both policy values: busy ACL refused before
+wait/reset/plan work, idle manager success, bounded non-idle wait followed by
+no-reset refusal with unchanged plan/clock outputs, default reset branch retained.
+Host stubs are isolated under tests and never compiled into device firmware.
+The first fixture compile selected an older task stub without typedefs; correcting
+include precedence to the existing host task header resolved it. No target ABI
+was inferred from the fixture.
+
+Full receiver host gate PASS, including the two new policy configurations and
+existing 25 suites/six API-checker tests. C3 player builds PASS with option ON
+and OFF, no compiler warnings observed. Final local build cache has option OFF.
+No flash or hardware execution for this change, no hardware crashes/asserts
+encountered. Next experiment remains shared-state/activity ownership recovery;
+this switch alone cannot run simultaneous ACL/BIS.

@@ -90,7 +90,7 @@ bool c3_bis_handoff_prepare(const c3_biginfo_t *info,c3_bis_plan_t *plan,
 {
     if (!info || !plan || !acl_idle || !coarse || !fine ||
         xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
-        !c3_sync_probe_activity_released()) return false;
+        !c3_sync_probe_activity_released() || !acl_idle(context)) return false;
     c3_sync_probe_log_manager_states();
     bool idle=c3_sync_probe_controller_idle();
     for (unsigned i=0;i<20u && !idle;++i) {
@@ -98,8 +98,15 @@ bool c3_bis_handoff_prepare(const c3_biginfo_t *info,c3_bis_plan_t *plan,
     }
     if (!idle) {
         c3_sync_probe_log_manager_states();
+#if C3_CIS_RE_HANDOFF_NO_RESET
+        /* Research profile: preserve the controller and refuse the handoff.
+         * This does not admit concurrent ACL or allocate a shared RX activity. */
+        ESP_LOGW("c3_bis_handoff", "controller not idle; no-reset handoff refused");
+        return false;
+#else
         if (!acl_idle(context) || ble_gap_disc_active() ||
             !c3_bis_handoff_controller_reset(plan)) return false;
+#endif
         c3_sync_probe_log_manager_states();
         if (!c3_sync_probe_controller_idle()) return false;
     }
