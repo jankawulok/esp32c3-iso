@@ -39,7 +39,10 @@ bool c3_bap_receiver_prepare(uint8_t channels,uint32_t mask,uint16_t timeout)
     task=xTaskGetCurrentTaskHandle();selected_count=channels;
     requested_mask=mask;sync_timeout=timeout;
     memset(announcements,0,sizeof announcements);cursor=0;pa_ready=false;pa_generation=0;error=ESP_OK;
-    for(unsigned i=0;i<selected_count;i++)streams[i]=(esp_ble_audio_bap_stream_t){.ops=&ops};
+    for(unsigned i=0;i<selected_count;i++) {
+        streams[i]=(esp_ble_audio_bap_stream_t){0};
+        if(esp_ble_audio_bap_stream_cb_register(&streams[i],&ops)!=ESP_OK)return false;
+    }
     return true;
 }
 esp_ble_iso_chan_t *c3_bap_receiver_channel(unsigned i)

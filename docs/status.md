@@ -399,3 +399,14 @@ and nonzero PCM peak 30376. I2S consumed PCM without drops; two startup underrun
 remained unchanged during the captured interval. Serial was closed afterward.
 Official BAP sink entry points remain separate work; official ISO coverage is
 still 8/21 functional.
+
+
+## Public BAP stream registration, 2026-10-17
+
+Implemented the pinned official `esp_ble_audio_bap_stream_cb_register()` in the
+optional BAP component subset and routed reusable frontend registration through
+it. Only normal-task registration of unattached streams is admitted; borrowed
+ops lifetime and no concurrent mutation are required. No opaque sink layouts,
+H4 archive linkage, RF changes or new ISO coverage. Added the speaker-discovery
+boundary/remaining BASS and ACL coexistence work in `speaker_discovery.md`.
+Official sink creation/sync/stop/delete remain next. Hardware firmware is unchanged.

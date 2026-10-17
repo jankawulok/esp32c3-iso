@@ -100,8 +100,10 @@ static void run(const char *scenario)
     memset(connects,0,sizeof connects);memset(starts,0,sizeof starts);
     memset(receives,0,sizeof receives);memset(disconnects,0,sizeof disconnects);memset(stops,0,sizeof stops);
     esp_ble_audio_codec_cfg_t saved_codec={0};esp_ble_audio_bap_qos_cfg_t saved_qos={0};
-    for(unsigned i=0;i<2;i++)streams[i]=(esp_ble_audio_bap_stream_t){.ops=&ops,
-        .codec_cfg=&saved_codec,.qos=&saved_qos};
+    for(unsigned i=0;i<2;i++) {
+        streams[i]=(esp_ble_audio_bap_stream_t){.codec_cfg=&saved_codec,.qos=&saved_qos};
+        assert(esp_ble_audio_bap_stream_cb_register(&streams[i],&ops)==ESP_OK);
+    }
     c3_broadcast_source_t source={.sid=1};uint32_t generation;
     assert(c3_bap_sink_open(&sink,&source,0x123456,1,&generation)==ESP_OK);
     c3_bis_rx_candidate_t m=candidate();
@@ -339,6 +341,25 @@ static void frontend(const char *scenario)
 }
 int main(int argc,char **argv)
 {
+    esp_ble_audio_bap_stream_t registration={.user_data=&owner_task};
+    esp_ble_audio_bap_stream_ops_t replacement={0};
+    assert(esp_ble_audio_bap_stream_cb_register(NULL,&ops)==ESP_ERR_INVALID_ARG);
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,NULL)==ESP_ERR_INVALID_ARG);
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&ops)==ESP_OK);
+    assert(registration.ops==&ops && registration.user_data==&owner_task);
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&replacement)==ESP_OK);
+    assert(registration.ops==&replacement);
+    registration.iso=(esp_ble_iso_chan_t *)&owner_task;
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&ops)==ESP_ERR_INVALID_STATE);
+    assert(registration.ops==&replacement);registration.iso=NULL;
+    registration.group=&owner_task;
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&ops)==ESP_ERR_INVALID_STATE);
+    registration.group=NULL;isr=1;
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&ops)==ESP_ERR_INVALID_STATE);
+    isr=0;task=NULL;
+    assert(esp_ble_audio_bap_stream_cb_register(&registration,&ops)==ESP_ERR_INVALID_STATE);
+    task=&owner_task;
+
     assert(argc==2);
     if(!strncmp(argv[1],"frontend",8)) {
         frontend(argv[1]);

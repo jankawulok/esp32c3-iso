@@ -385,3 +385,23 @@ decode errors, PCM peak 30376 and I2S consumption advancing without drops.
 Two startup underruns did not increase during the capture. Serial was closed
 and the continuous image left running. This is a short live check, not a long
 playback or interoperability qualification.
+
+
+### Public BAP stream registration, 2026-10-17
+
+CONFIRMED source/disassembly: pinned SDK wrapper checks null inputs; H4 core
+registration stores the ops pointer in the public stream object. Added a C3
+source implementation with explicit normal-task/unattached lifetime restrictions.
+The real ISO-relay/BAP binding host fixture now registers callbacks through the
+official symbol before exercising connection, receive, loss and teardown paths.
+It checks null rejection, unattached replacement, preservation of user_data,
+attached ISO/group rejection, ISR/no-task rejection and no pointer mutation on
+failure. The reusable frontend also uses the symbol.
+
+Host gate PASS (25 suites and six API-checker tests). Existing configured
+continuous dual-BIS BAP player build PASS; no new compiler warnings observed.
+No device was flashed, no radio test added and no crashes/asserts observed on
+hardware because this change was not executed there. Next experiment: public
+sink lifecycle/provider integration with the same retained-ownership boundaries.
+Speaker discovery documentation records current behavior and future work; no
+BASS/GATT service or advertising claim was added to firmware.

@@ -248,3 +248,25 @@ validation. The player now optionally uses this factory through
 nonzero-PCM check passed with the explicit 50 us early profile. Official opaque
 BAP sink entry points remain pending. This factory does not create BASS/PACS
 services or coexistence.
+
+
+## First public BAP stream API, 2026-10-17
+
+With `C3_CIS_RE_BAP_RX_CONTRACT=ON`, the component now defines
+`esp_ble_audio_bap_stream_cb_register()` using the pinned official header.
+The reusable receiver registers its fixed stream callbacks through this entry
+point. Stream and ops storage are borrowed, must outlive reception and must not
+be modified concurrently. Register on a normal task before attaching the stream.
+Null arguments return INVALID_ARG; ISR/no-task calls and streams with an ISO or
+group attachment return INVALID_STATE without changing the callback pointer.
+An unattached stream can replace its table before use. These lifetime restrictions
+are deliberate C3 subset restrictions, not claims about the stock host lock.
+
+Evidence: the pinned SDK wrapper validates stream/ops, calls the safe host
+wrapper and returns ESP_OK. H4 `bap_stream.c.o` section
+`.text.bt_bap_stream_cb_register` contains `sw a1,16(a0); ret`. The public
+`struct bt_bap_stream` identifies that field as ops; this implementation uses the
+public field name and does not encode the H4 offset or link the archive.
+No private endpoint/sink/group layout is introduced. Official sink creation,
+sync, stop/delete and callback registration remain separate work. ISO coverage
+remains 8/21; this is one BAP stream function, not a new ISO function.

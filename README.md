@@ -128,3 +128,9 @@ The explicit 50 us early acquisition profile passed two extracted-frontend
 check with nonzero PCM. See [player configuration](examples/bis_player/README.md#component-bap-frontend)
 and [validation](docs/validation.md) for limits. This remains opt-in; long-run
 startup reliability and interoperability are not yet qualified.
+
+The opt-in BAP subset also exposes the official
+`esp_ble_audio_bap_stream_cb_register()` for unattached streams on normal tasks.
+It is used by the component frontend; official sink lifecycle APIs remain pending.
+See [speaker discovery](docs/speaker_discovery.md) for the distinction between
+finding a broadcast and making the speaker discoverable to a phone/Assistant.
