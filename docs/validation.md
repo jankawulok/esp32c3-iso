@@ -559,3 +559,11 @@ Candidate10-second, one-session no-reset image SHA256
 NOT EXECUTED: esptool identified ESP32-C5 on usbmodem1101 and refused flashing.
 No firmware crash or radio result can be inferred. Next: confirmed C3 flash,
 positive receive and clean bounded retirement; keep experiment default OFF.
+
+C3 reconnected later on2026-10-17: esptool confirmed rev0.4, MAC
+3c:84:27:af:3d:e8 and successfully flashed the candidate above. Captured24s:
+normal scan reports, zero broadcast candidates, acquisition timeout after10s,
+stream rc263 at stage1, completion retire259/path0 and fail-closed service stop.
+No panic/assert/reset observed. The handoff predicate and RX never ran, so this
+is neither a no-reset receive pass nor a warm-state failure. Source restart and
+board restart required for the next bounded run. Serial capture closed.
