@@ -255,3 +255,83 @@ normal player regression build PASS without compiler warnings. Pin remains IDF
 fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd; no new ROM ABI,
 MMIO or silicon claims. No firmware flashed. Hardware discovery, native ownership
 receipts, RF timing and task/stack headroom are not simulated-test conclusions.
+
+### 2026-10-17: bounded encoded BAP hardware investigation (in progress)
+
+CONFIRMED: actual C3 QFN32 revision0.4, MAC3c:84:27:af:3d:e8, 4MB embedded XMC
+flash. Saved full4MB original image outside the repository (SHA256
+`d17660889a115e7a608dde307d2479ad66fa6282f8c78fb1dc515eab919b90a0`).
+Initially visible Espressif board was a C5 running esp_sdr; it was not flashed.
+Debian SSH and controller query succeed; nRF broadcaster enumerates over USB.
+
+Two encoded BAP dual-BIS runs found an unencrypted2M/10ms, BN1/NSE3 broadcast
+and completed owned PA release/reset. First image (app SHA256
+`cb15e3cf195f033457e35f1fac8228cdcf1b6ba3ece68f9b362d61ea2e9252ca`)
+returned stream ESP_FAIL, retaining the failed receipt. Added task-side detailed
+stage output rather than bypassing the failure. Second run passed profile/radio
+preparation and RX startup, then completed radio/worker/native/BAP cleanup
+(clean1, retire0, disable1, minimum owner stack1696bytes), returning around2.1s.
+No panic/assert observed in either capture. This does NOT qualify sustained
+reception: the configured30-second RX limit was not reached, and no positive SDU
+statistics were captured. First failure location and second early stop reason
+remain UNKNOWN.
+
+LIKELY hypothesis to test: the one-second accepted BIG supervision budget can
+expire while verbose acquisition/preparation finishes. Prepared a10-second
+budget candidate plus explicit stop-reason/packet/delivery diagnostics; this is
+not yet a validated fix. Its flash attempt failed before writing because the
+C3 USB port disappeared. User reports reconnection but the USB device still does
+not enumerate; requested physical BOOT/RESET recovery. Backup restoration and
+further radio comparisons await the port. No failed ownership guard was relaxed.
+
+#### Recovery and positive30-second run
+
+BOOT/RESET recovered the C3 port. The10second supervision candidate was flashed
+(app SHA256 `606a471f601d01f76f6a58beece2ea1ad63191961a0a1a6639ce953e5156eb0b`).
+CONFIRMED:30second RX time limit reached;17987 admitted audio-packet observations
+(including copies),6000 SDU deliveries total, clean1, stream/path/retire0,
+disable1, stop reasonCONTINUE (time budget ended), minimum owner stack1696bytes.
+Last periodic snapshot at30.7s showed2798valid and1lost per BIS, matching ISO
+timestamps, sequence rejections0 and API errors0. The loss counter stayed1 in
+subsequent snapshots; these are advisory samples, not final per-channel totals.
+No assert/panic observed. This demonstrates bounded two-BIS operation through
+BAP streams and full native/BAP retirement, not long-run/interoperability tests.
+LIKELY: initial early termination was the1second accepted BIG timeout including
+startup; the longer budget admits reception without changing delivery delay.
+The first retained ESP_FAIL remains unexplained and must not be erased from the
+record by this successful run.
+
+A full-original-image restore had already written flash when the user asked to
+skip restoration. It was allowed to finish verification (PASS); serial closed.
+Further restoration is no longer requested. Continue on test firmware for the
+next extracted-component experiment. Firmware/logs/backups remain outside git.
+
+#### Extracted component qualification
+
+The frontend now resides in `c3_bap_receiver.c` with public internal header
+`c3_bap_receiver.h`; runtime BIS count/mask/timeout and persistent owner checks
+replace example compile-time state. Prepare also refuses a retained native
+attachment before clearing discovery cache. All25 host suites and six API checks
+PASS, including single BIS2 selection, invalid count/mask/timeout, foreign owner,
+retained attachment, source/handle mismatch, PA loss and reuse. Single/two-BIS
+target builds PASS without compiler warnings. No controller ABI/RF changes.
+
+First live extracted-image run (app SHA256
+`4969aa4bef395af46f94cd39bafcc9ffc9bf71680ff66b0396d534c9a493e782`)
+passed startup/profile/RX and full cleanup but received0packets/0SDUs, stopping on
+pending BIG supervision at about11.4seconds (stopAPPLICATION reflects the native
+retirement request). Minimum owner stack1680bytes; no assert/panic observed.
+This is NOT a successful reception test. Compared with the earlier positive run,
+AA/CRC/profile/map match; final snapshot progressed54events rather than24 and
+handoff/reset completed later. Timing/phase versus extraction regression remains
+UNKNOWN. One unchanged-image fresh-boot comparison is in progress. No further
+restoration will be done, per user direction; encoded test firmware remains.
+
+The unchanged extracted image was rebooted once through esptool run (no reflash).
+It again reached RX and clean teardown, with0packets/0deliveries and pending sync
+timeout at11.37seconds, minimum owner stack1680bytes. Thus a fresh boot alone did
+not recover reception. Source/AA/profile remain consistent with the earlier
+positive run. This narrows the current blocker to repeatable packet acquisition
+or an extraction/layout/timing regression; it does not justify a hardware-support
+no-go conclusion. Test image remains installed and serial is closed. No further
+restoration, as requested. RF/scheduler guards remain intact.

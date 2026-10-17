@@ -324,3 +324,52 @@ are simulated; RF and callback stack/load qualification remain UNKNOWN. No flash
 The speaker audio path and official BAP sink entry points are unchanged. Next:
 bounded hardware qualification of the encoded frontend, then adopt the same
 frontend in the player and implement the official source-compatible sink facade.
+
+## Bounded BAP hardware test in progress, 2026-10-17
+
+C3rev0.4 identified and original full flash backed up outside the repo. Two
+encoded frontend tests acquired two-BIS BASE/BIGInfo and completed PA handoff.
+One retained startup ESP_FAIL; a diagnostic run reached RX and completed clean
+teardown early (about2.1s), without positive SDU statistics in the capture. No
+assert/panic observed; sustained reception remains unproven. Explicit stage,
+stop-reason and packet counters now support the next experiment. A longer BIG
+supervision budget is a hypothesis, not a confirmed fix.
+
+The C3 USB port disappeared before that candidate could be flashed; physical
+BOOT/RESET recovery requested. It currently has the silent encoded test image;
+restoring the saved speaker image is pending USB recovery. No controller guard
+was bypassed. See validation for original image hash and exact receipts.
+
+### Positive bounded result and reusable frontend
+
+Recovered USB via BOOT/RESET; the10second BIG supervision candidate completed
+30seconds of two-BIS RX and clean radio/worker/native/BAP teardown:6000 combined
+SDU deliveries,17987 packet/copy observations, zero API/sequence errors in the
+last snapshot, minimum owner stack1696bytes. Last periodic counts were2798valid/
+1lost per BIS with matching timestamps; loss remained1 after startup. This is
+bounded evidence, not a long-run loss-rate claim. First startup ESP_FAIL remains
+UNKNOWN; a short accepted sync budget is the LIKELY cause of the second early
+clean stop. Original firmware restoration had already written flash when the
+user said to skip it; verification completed and no further restore is planned.
+
+Frontend implementation has now moved from the example to `c3_bap_receiver.h`
+inside the component: fixed state, runtime BIS1/BIS2/both selection, explicit sync
+budget, normal-owner checks and refusal to reuse retained native attachment.
+The example delegates to it. Official BAP sink entry points and speaker adoption
+remain next; extracted-component hardware qualification is in progress.
+
+### Current blocker after extraction
+
+Host/build checks pass, but the first extracted frontend hardware run delivered
+zero packets and timed out with clean retirement. Thus the earlier6000-delivery
+result proves one pre-extraction bounded run, not repeatable acquisition of the
+current component. AA/CRC/profile/map match across traces; a later refreshed
+anchor/startup timing is a hypothesis, not a proven cause. An unchanged-image
+fresh-boot comparison is in progress. No assert/reset observed during the run.
+Current firmware is the silent bounded encoded test; no further restore planned.
+
+Fresh boot of the same extracted image also delivered zero packets and timed out
+cleanly. Repeatable acquisition is therefore still blocked; the extraction is
+not live-qualified for reception despite passing host/build/lifecycle checks.
+The next focused comparison is original versus extracted frontend with matched
+startup/anchor/program traces, before player migration or API facade work.

@@ -115,3 +115,10 @@ See the [example instructions](examples/iso_receiver/README.md#experimental-bap-
 and [adapter contract](docs/bap_source_adapter.md). This path is host/build tested;
 it does not yet provide official BAP sink entry points or replace the audio
 speaker frontend. Official ISO coverage remains 8/21 functional.
+
+The same frontend is now available directly as `c3_bap_receiver.h` inside the
+component; the encoded example is a thin wrapper. It uses fixed storage and one
+persistent owner, admits explicit BIS1/BIS2/both masks, and retains failed native
+ownership. A bounded30-second two-BIS test of the earlier frontend passed with
+6000 combined SDU deliveries and clean teardown. See validation for the tested
+image, startup-timeout caveat and separate extracted-component qualification.

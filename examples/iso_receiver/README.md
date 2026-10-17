@@ -65,3 +65,23 @@ receipts; target builds are not evidence of radio interoperability. Hardware
 qualification is pending and enabling this option does not flash the speaker.
 To restore the ISO-only build, set `C3_ISO_RECEIVER_BAP_STREAMS=OFF`; the optional
 contract objects can also be removed with `C3_CIS_RE_BAP_RX_CONTRACT=OFF`.
+
+## Bounded hardware test
+
+Set `-DC3_ISO_RECEIVER_TEST_SECONDS=30` (range1..600) for one session with a
+10-second discovery selection budget and a 30-second RX-loop budget. The normal
+handoff, drain, disconnect/detach and disable receipts still run; this is not an
+absolute wall-clock deadline or a forced radio reset. Success leaves the owner
+suspended and the logger alive rather than automatically reacquiring. The final
+owner record reports overall/startup/stream/path/retirement/disable results and
+minimum free owner stack in bytes. A failed cleanup retains ownership as usual.
+Set the option to0 for normal continuous service. This is an encoded-only image;
+flashing it replaces audio playback until the player is restored.
+
+Discovery/cache/sink/stream implementation lives in component
+`c3_bap_receiver.h`; `main/bap_frontend.c` only selects channel count/mask and a
+10-second BIG supervision budget and delegates. The timeout includes cold startup
+and controls source-loss detection; it does not add PCM/SDU buffering. The
+component checks owner task and refuses prepare while native attachment remains
+retained. Current factory streams consume SDUs internally; use the generic
+stream `frames` callback for an application's encoded payload consumer.

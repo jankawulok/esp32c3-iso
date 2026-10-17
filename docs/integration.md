@@ -109,3 +109,9 @@ stream config's optional owner-side `acquire` hook. The default NULL hook uses
 the unchanged ISO-only acquisition. See the [example](../examples/iso_receiver/README.md)
 for single/two-BIS build options and retained failure behavior. This is not yet
 an implementation of the official opaque BAP sink API or the speaker's audio path.
+
+`c3_bap_receiver.h` now provides that frontend in the component itself. Prepare
+one/two internal BAP streams, forward registered owner GAP events, set the stream
+acquisition hook, and complete only after native detach. See the [reusable frontend
+contract](bap_source_adapter.md#reusable-receiver-frontend). Its singleton follows
+the existing native owner; this is not a new official BAP API coverage claim.

@@ -215,3 +215,33 @@ does not stop the pending logical sink again.
 This changes the encoded test application's opt-in path only. The audio speaker
 is unchanged; this example has no decoder/I2S. Official BAP sink API functions,
 full BASS/PACS integration and live RF/stack qualification remain pending.
+
+### Reusable receiver frontend
+
+`c3_bap_receiver.h` now owns the fixed discovery cache, logical sink, stream
+binding and public BAP stream storage inside the component. The encoded example
+is a thin delegate, so another project can use the same startup path:
+
+- Forward the owner's registered ISO GAP events to `c3_bap_receiver_gap()`.
+- Before attaching/discovery, call `c3_bap_receiver_prepare(count, bap_mask, timeout)`.
+- Use `c3_bap_receiver_acquire` as `stream_config.acquire`.
+- After native disconnect/detach, pass the clean receipt to
+  `c3_bap_receiver_complete()`.
+- Query per-channel ISO statistics through `c3_bap_receiver_channel(index)` on
+  that same owner; receive encoded frames through the existing stream `frames`
+  callback. The frontend's internal BAP streams do not expose application ops.
+
+One fixed singleton follows the existing one-controller native backend. All
+entry points check the persistent normal owner task, and prepare refuses a still
+attached native session, even if source discovery failed before binding streams.
+A failed receipt never clears that attachment or recycles stream storage. BIS
+masks2/4/6 select BIS1/BIS2/both; count must agree. Timeout uses official10ms units
+and controls startup/supervision, not SDU presentation or retransmission deadlines.
+The encoded test uses1000 (10seconds) after a1second startup window ended early
+in the bounded investigation; shorter supervision needs a separately
+qualified cold-start budget. It is not an added ten-second audio buffer.
+
+The earlier live result qualifies the pre-extraction frontend for one bounded
+run; the extracted frontend's own hardware receipts are recorded separately in
+validation. Official opaque BAP sink entry points and audio-player adoption
+remain pending. This factory does not create BASS/PACS services or coexistence.

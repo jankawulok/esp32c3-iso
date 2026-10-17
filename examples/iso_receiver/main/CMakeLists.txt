@@ -1,5 +1,6 @@
 idf_component_register(SRCS "main.c" INCLUDE_DIRS "." REQUIRES bt c3_cis_re nvs_flash)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_ISO_RECEIVER_BAP_STREAMS=$<BOOL:${C3_ISO_RECEIVER_BAP_STREAMS}>)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_ISO_RECEIVER_TEST_SECONDS=${C3_ISO_RECEIVER_TEST_SECONDS})
 if(C3_ISO_RECEIVER_TWO_BIS)
     if(NOT C3_CIS_RE_DUAL_BIS_BACKEND OR NOT C3_CIS_RE_DUAL_BIS_RECOVERY)
         message(FATAL_ERROR "Paired example requires encoded dual backend/recovery")

@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 #include "c3_bap_stream_binding.h"
 #include "c3_native_iso_relay.h"
+#include "c3_bap_receiver.h"
 #include "../../../examples/iso_receiver/main/bap_frontend.h"
 static int owner_task,other_task,isr;
 static TaskHandle_t task=&owner_task;
@@ -250,6 +251,7 @@ static void single_bis2(const char *scenario)
     assert(!streams[0].iso && !streams[0].codec_cfg && !streams[0].qos);
     c3_bis_receiver_finish(true);
 }
+bool c3_native_receiver_owned(void){return c3_native_iso_relay_owner_ready();}
 bool c3_native_gap_nimble_drain_pa(void){return true;}
 bool c3_native_receiver_discovery_release_notify(void)
 {
@@ -268,7 +270,15 @@ c3_bis_acquisition_wait_result_t c3_native_receiver_discovery_wait(
 static void frontend(const char *scenario)
 {
     frontend_loss=!strcmp(scenario,"frontend_loss");
-    assert(example_bap_prepare());
+    assert(!c3_bap_receiver_prepare(0,2,1000));
+    assert(!c3_bap_receiver_prepare(2,2,1000));
+    assert(!c3_bap_receiver_prepare(1,2,0));
+    bool bis2=!strcmp(scenario,"frontend_bis2");
+    assert(bis2?c3_bap_receiver_prepare(1,4,1000):example_bap_prepare());
+    task=&other_task;
+    assert(!example_bap_prepare() && !example_bap_complete(true));
+    assert(!example_bap_channel(0) && example_bap_error()==ESP_ERR_INVALID_STATE);
+    task=&owner_task;
     assert(!example_bap_channel(0) && !example_bap_error());
     esp_ble_iso_gap_app_event_t event={.type=ESP_BLE_ISO_GAP_EVENT_EXT_SCAN_RECV};
     uint8_t ad[]={6,0x16,0x52,0x18,0x56,0x34,0x12};
@@ -293,6 +303,7 @@ static void frontend(const char *scenario)
     if(!strcmp(scenario,"frontend_wrong_source") || !strcmp(scenario,"frontend_missing_ad") ||
         !strcmp(scenario,"frontend_wrong_handle")) {
         assert(rc==ESP_ERR_INVALID_STATE && !big && !example_bap_channel(0));
+        assert(!example_bap_prepare()); /* Native attachment is still retained. */
         c3_native_iso_relay_unbind();assert(example_bap_complete(true));
     } else if(frontend_loss) {
         assert(rc==ESP_FAIL && big && example_bap_channel(0));
@@ -310,7 +321,10 @@ static void frontend(const char *scenario)
         c3_bis_receiver_receiving();uint8_t payload[100]={1};
         const c3_bis_receiver_frame_t frame={.valid=true,.payload=payload,.length=100,
             .event_counter=7,.anchor_hus=100000};
-        c3_native_iso_relay_frame_bis(1,&frame);
+        c3_native_iso_relay_frame_bis(bis2?2:1,&frame);
+        esp_ble_iso_info_t channel_info;
+        assert(esp_ble_iso_chan_get_info(channel,&channel_info)==ESP_OK);
+        assert(channel_info.sync_receiver.bis_number==(bis2?2:1));
         if(C3_ISO_RECEIVER_CHANNELS==2) {
             c3_native_iso_relay_frame_bis(2,&frame);
             assert(example_bap_channel(1)->state==BT_ISO_STATE_CONNECTED);

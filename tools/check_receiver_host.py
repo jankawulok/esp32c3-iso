@@ -35,7 +35,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
-    "bap_stream_binding": ["tests/test_bap_stream_binding.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
+    "bap_stream_binding": ["tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
         "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         if name=="bap_stream_binding":
             for scenario in ["clean", "pending", "path_error", "bad_frame", "foreign",
                              "failed_sync", "mutation", "reuse", "single2",
-                             "handoff_release_fail", "handoff_refresh_fail", "frontend", "frontend_reuse",
+                             "handoff_release_fail", "handoff_refresh_fail", "frontend_bis2", "frontend", "frontend_reuse",
                              "frontend_wrong_source", "frontend_missing_ad", "frontend_wrong_handle", "frontend_loss"]:
                 subprocess.run([binary, scenario], check=True)
             dual_binary = binary + "_frontend_dual"

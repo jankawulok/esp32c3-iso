@@ -156,8 +156,11 @@ static bool entry(void *context)
         .startup={.info=&init_info,.acquisition=&acquisition,.own_addr_type=BLE_OWN_ADDR_PUBLIC,
             .duplicates=true,.host_wait_ms=3000},
         .recover_lost_sync=true,.mode=C3_BIS_OWNER_CONTROLLED,
+        .max_sessions=C3_ISO_RECEIVER_TEST_SECONDS?1u:0u,
         .initialize=initialize,.prepare=prepare,.complete=complete,.acl_idle=acl_idle,
         .stream=&stream,.stream_config={.big=&big,.lead_hus=40000,.drain_period_ms=1,.poll=poll_stats,
+            .selection_timeout_ms=C3_ISO_RECEIVER_TEST_SECONDS?10000u:0u,
+            .run_seconds=C3_ISO_RECEIVER_TEST_SECONDS,
 #if C3_ISO_RECEIVER_BAP_STREAMS
             .acquire=example_bap_acquire,
 #endif
@@ -168,6 +171,17 @@ static bool entry(void *context)
     c3_bis_receiver_start_stage_t stage;
     bool clean=c3_native_receiver_owner_start(&owner,&config,&stage);
     if(!clean && atomic_load(&terminal_rc)==ESP_OK)atomic_store(&terminal_rc,ESP_ERR_INVALID_STATE);
+    ESP_LOGI("iso_receiver","owner returned clean=%u stage=%u startup=%d discovery=%d stream=%d path=%d retire=%d disable=%u stack_free=%u",
+        (unsigned)clean,(unsigned)stage,owner.startup_rc,owner.discovery_status,owner.stream_rc,
+        owner.path_rc,owner.retire_rc,(unsigned)owner.disable_ok,
+        (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    ESP_LOGI("iso_receiver","receipts stream_stage=%u acquire=%u handoff=%u profile=%u radio=%u rx=%u probe=%d worker=%d",
+        (unsigned)stream.stage,(unsigned)stream.acquisition.selection,
+        (unsigned)stream.acquisition.handoff.stage,(unsigned)stream.preparation.stage,
+        (unsigned)stream.preparation.radio_stage,(unsigned)stream.opened.stage,
+        stream.opened.probe_rc,stream.opened.worker_rc);
+    ESP_LOGI("iso_receiver","RX result stop=%u packets=%" PRIu32 " delivered=%" PRIu32 " service=%d",
+        (unsigned)stream.stop_reason,stream.audio_packets,stream.delivered_sdus,stream.run.service_rc);
     return clean;
 }
 static void synchronized(void)
