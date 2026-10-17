@@ -16,6 +16,7 @@ component = Path(__file__).resolve().parents[1] / "components/c3_cis_re"
 root = Path(os.environ["IDF_PATH"])
 subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_iso_api.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_handoff_policy.py")], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/check_controller_poll.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_iso_api.py"),
                 "--idf", str(root)], check=True)
 p = argparse.ArgumentParser(description=__doc__)

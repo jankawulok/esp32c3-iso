@@ -25,3 +25,7 @@ bool c3_sync_probe_reset_candidate(void);
 /* Owner-task observation only. After PA release, true means the sole consumer
  * has published/retired all captured snapshots. Does not consume the ring. */
 bool c3_sync_probe_snapshots_drained(void);
+
+/* Raw read-only manager snapshot for bounded task-context diagnostics. Returns
+ * count0 on invalid input/range. Not an atomic ownership/reservation receipt. */
+unsigned c3_sync_probe_manager_snapshot(uint8_t states[20],uint32_t *address);

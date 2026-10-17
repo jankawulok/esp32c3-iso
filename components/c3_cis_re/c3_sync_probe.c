@@ -319,6 +319,12 @@ static unsigned manager_states_read(uint8_t states[20], uint32_t *address)
     *address = table;
     return count;
 }
+unsigned c3_sync_probe_manager_snapshot(uint8_t states[20],uint32_t *address)
+{
+    if(!states || !address)return 0;
+    *address=0;
+    return manager_states_read(states,address);
+}
 bool c3_sync_probe_controller_idle(void)
 {
     uint8_t states[20];
@@ -1017,8 +1023,14 @@ static void drain_snapshots_task(void)
     atomic_store_explicit(&snapshot_tail, tail, memory_order_release);
 }
 
+#if C3_CIS_RE_CONTROLLER_POLL_PROBE
+#include "c3_controller_poll_probe.h"
+#endif
 void c3_sync_probe_drain(void)
 {
+#if C3_CIS_RE_CONTROLLER_POLL_PROBE
+    c3_controller_poll_probe_drain();
+#endif
     drain_snapshots_task();
 #if C3_CIS_RE_PERIODIC_EVENT_TRACE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
     if (bb_error_snapshot[0] == BB_ERROR_SNAPSHOT_MAGIC) {
@@ -1209,6 +1221,8 @@ void c3_sync_probe_set_established(bool established) { (void)established; }
 bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan)
 { (void)info; (void)plan; return false; }
 bool c3_sync_probe_activity_released(void) { return false; }
+unsigned c3_sync_probe_manager_snapshot(uint8_t states[20],uint32_t *address)
+{ (void)states;if(address)*address=0;return 0; }
 bool c3_sync_probe_controller_idle(void) { return false; }
 void c3_sync_probe_log_manager_states(void) {}
 #endif

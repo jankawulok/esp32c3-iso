@@ -142,3 +142,14 @@ option remains OFF by default and does not enable concurrent ACL/BIS. The ACL-id
 check, activity-release and native retirement guards remain required. The separate
 diagnostic reset helper still exists. See the ACL/BIS coexistence audit before
 using this profile; a non-idle refusal is expected with unreleased activity state.
+
+
+### Bounded controller-poll observer
+
+`C3_CIS_RE_CONTROLLER_POLL_PROBE=ON` (default OFF) adds eight read-only snapshots
+at the native controller scheduler entry, requiring periodic trace/drain support.
+It preserves native dispatch, never uses vendor-offload signals and publishes no
+activity ownership. Check the linked table target with
+`tools/check_controller_poll_link.py` using IDF Python; a wrapper symbol alone
+is insufficient. The host observer check is part of the receiver gate. See the
+ACL/BIS audit for bounded hardware evidence, quota/context/cache guards and limits.

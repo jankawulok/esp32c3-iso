@@ -103,10 +103,11 @@ set(c3_codec_dependencies "")
 if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     list(APPEND c3_codec_dependencies esp_audio_codec)
 endif()
+option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll context observer" OFF)
 idf_component_register(
     SRCS "c3_sync_probe.c" "c3_dtm_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES bt
+    PRIV_REQUIRES bt spi_flash
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
 
@@ -729,6 +730,14 @@ if(C3_CIS_RE_NATIVE_BACKEND)
         target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
     endif()
 endif()
+if(C3_CIS_RE_CONTROLLER_POLL_PROBE)
+    if(NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
+        message(FATAL_ERROR "Controller poll observer requires the periodic trace snapshot reader/drain")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_controller_poll_probe.c")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_rwip_schedule" "-Wl,--undefined=__wrap_r_rwip_schedule")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_CONTROLLER_POLL_PROBE=$<BOOL:${C3_CIS_RE_CONTROLLER_POLL_PROBE}>)
 option(C3_CIS_RE_HANDOFF_NO_RESET "Refuse non-idle handoff without stock controller reset; not ACL coexistence" OFF)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_HANDOFF_NO_RESET=$<BOOL:${C3_CIS_RE_HANDOFF_NO_RESET}>)
 option(C3_CIS_RE_BAP_RX_CONTRACT "Experimental source-level BAP mask/path helpers; not a BAP sink" OFF)

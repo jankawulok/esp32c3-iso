@@ -227,3 +227,65 @@ execution path, not a new extension hook. Calling allocator functions from the
 application owner task or commandeering an offload slot is not justified by it.
 Next recover a bounded command/serialization boundary that preserves native
 coexistence dispatch, then qualify activity publication/release in that context.
+
+## Bounded normal controller-poll observation — hardware check
+
+Added default-OFF `C3_CIS_RE_CONTROLLER_POLL_PROBE`. With the existing periodic
+trace reader/drain enabled, it wraps the relocation-backed `r_rwip_schedule`
+entry, delegates the stock no-input/ignored-return call exactly once, then can
+publish one requested raw manager snapshot. No allocator call, custom command,
+LLM state write, MMIO write or offload callback replacement is added. The existing
+manager reader still validates pointers/ranges and returns at most20state bytes.
+A snapshot is an observation, not a coherent reservation or ownership receipt.
+
+The first installation attempt wrapped `rw_schedule`, but final disassembly showed
+`btdm_rw_run` still called its same-object definition directly. Merely retaining
+a wrapper symbol in the ELF was insufficient. Corrected the installation to the
+module-table entry: `modules_funcs.o` relocation+0x284 references
+`r_rwip_schedule`, whose inspected body consumes no input argument; its caller
+ignores the return register. The observer uses that evidenced call convention.
+Final ELF check reads the **actual linked bytes** in `r_modules_funcs_ro+0x284`
+and requires the wrapper target, distinct from the stock ROM function. On the
+flashed image: wrapper0x40381cf0, stock0x400014a4. No runtime table overwrite.
+
+The trace has eight write-once preallocated records, no per-call allocation or
+logging. A normal task drains records and rearms capture; an atomic four-state
+request prevents rearming a producer still writing. ISR/cache-disabled/null-task
+contexts skip observation while preserving the native call. Later captured tasks
+must match the first handle. After eight publications the probe remains inert
+apart from delegation/context gates. Task naming/logging occurs in the drain.
+The initial version failed the target FreeRTOS include-order check; fixed include
+order. Cache gating uses the SDK's `spi_flash_cache_enabled()` with an explicit
+private spi_flash dependency. Both are build fixes, not radio behavior changes.
+
+Reproduce configured opt-in build and link check:
+
+```sh
+idf.py -C examples/bis_player -DC3_CIS_RE_CONTROLLER_POLL_PROBE=ON build
+# Use the active ESP-IDF Python environment (pyelftools):
+python tools/check_controller_poll_link.py examples/bis_player/build/c3_bis_player.elf
+python tools/check_controller_poll.py
+```
+
+CONFIRMED bounded hardware on C3rev0.4, USB MAC3c:84:27:af:3d:e8:
+image SHA256 `16944ce85caac1d53e20785f14b4c73819d2bcf45c110332e7e2411fa6ec4cfc`.
+All eight samples logged task3fcbc6f0, name`btController`, table3fcb7178,count8.
+First raw state vector was allzero; the following seven were `07 00 00 00 00 00
+00 00`. These samples occurred during startup/discovery, before BIS ownership;
+no state7 semantic or concurrent ACL allocation is inferred from them.
+
+In the same approximately22second capture, continuous playback subsequently
+reached1800valid frames per BIS, lost0/0, recovered15/12, decode_errors0.
+I2S pushed1803/consumed1801, drops0/errors0, startup underrun count remained1.
+Nonzero PCM observed. Exactly eight sample records were logged, no assert/panic
+seen. This qualifies the observation route and a short installed-probe playback
+baseline, **not** activity publication safety or live ACL/BIS coexistence.
+Capture/image copies remain outside Git; serial closed, probe image left running.
+
+Host tests use real observer code with explicit OS/cache/manager substitutes:
+stock delegation once per invocation, cache/ISR/null/foreign-task exclusion,
+request gating, consumer rearm during an in-progress write, exact eight-record
+quota and no further snapshots/log records. Warnings-as-errors, ASan/UBSan PASS.
+The host check is included in the full receiver gate. Next sample across PA
+release/BIS ownership, then qualify a bounded serialized command boundary and
+its interrupt interactions before any logical activity publication experiment.

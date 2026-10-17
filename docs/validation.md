@@ -503,3 +503,39 @@ they did not prevent configure/build. No flash or hardware execution for the fix
 Next: serialized custom command/activity publication boundary, preserving both
 coexistence and wakeup owners; do not use signal1 as a generic mailbox. ACL/BIS
 coexistence and controller allocation for mapped records remain untested.
+
+
+### Controller scheduler context observer, 2026-10-17
+
+Added optional default-OFF `C3_CIS_RE_CONTROLLER_POLL_PROBE`: bounded eight-record
+write-once trace after native r_rwip_schedule dispatch. Stock is called once;
+no commands/allocator/LLM-state/MMIO writes, offload registration or reset added.
+Real task snapshot helper wraps the existing raw manager reader; it is not an
+atomic allocation/ownership receipt. ISR/cache-disabled/null/foreign-task cases
+skip observation. Atomic request states prevent consumer rearm during writing.
+
+Initial target compilation exposed FreeRTOS header include ordering, corrected.
+Added explicit private spi_flash dependency for the SDK cache-enabled guard.
+Initial rw_schedule symbol wrapper retained in ELF but same-object caller still
+called the original; final disassembly caught this before any flash. Corrected
+to the relocation-backed module+0x284/r_rwip_schedule entry. Link checker verifies
+actual r_modules_funcs_ro bytes equal wrapper0x40381cf0, distinct from stock ROM
+0x400014a4. This tests installation, not runtime context by itself.
+
+CONFIRMED hardware: verified C3rev0.4/40MHz/MAC3c:84:27:af:3d:e8, flashed image
+SHA256 `16944ce85caac1d53e20785f14b4c73819d2bcf45c110332e7e2411fa6ec4cfc`.
+All8 startup samples came from task3fcbc6f0 named btController, count8 and table
+3fcb7178. Vector first allzero, then07/zeroes; no state7 semantic inferred. Samples
+finished before BIS takeover, so no live activity-publication/coexistence claim.
+Subsequent short installed-image playback reached1800valid per BIS, lost0/0,
+recovery15/12, decode_errors0, I2S drops0/errors0, one unchanged startup underrun.
+Nonzero PCM; no assert/panic observed. Serial closed, continuous probe image left
+running with sampling quota exhausted. Captures/ELF/bin copies remain outside Git.
+
+Host observer checks plus ASan/UBSan PASS: exact native delegation, contexts,
+request gate/rearm during write, record contents and eight-sample quota. C3 builds
+PASS with observer ON and OFF; final local build cache OFF, no compiler warnings.
+Final full receiver gate PASS including observer, previous policy/registration
+checks and API tests. Next: lifecycle-spaced sampling/serialized command receipt
+and interrupt interaction, then controller activity publication; not direct use
+of a guessed state or signal1 mailbox.

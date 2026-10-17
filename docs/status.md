@@ -472,3 +472,20 @@ No existing callback is overwritten by probe startup. No new allocator ABI/state
 or controller message extension introduced. Existing allocator notes were reused
 and corroborated, not new live allocation evidence. Next: a serialized command
 boundary preserving native coexistence callbacks. Firmware remains unchanged.
+
+
+## Controller execution observation verified, 2026-10-17
+
+Implemented a default-OFF, eight-snapshot observer at the relocation-backed native
+r_rwip_schedule entry, preserving its full dispatch once. No offload slot reuse,
+allocator or activity-state writes. Corrected a same-archive-object linker-wrap
+installation failure by checking final module-table bytes, not symbol presence.
+Read-only startup hardware snapshots all came from btController task3fcbc6f0;
+quota stopped at8. Raw manager vector0..7 observed, no new state semantics inferred.
+
+Installed probe image subsequently played1800valid frames per BIS with zero lost
+or decode errors, recovery15/12, I2S drops0 and one stable startup underrun in a
+short capture. This is NOT simultaneous ACL/BIS or allocator qualification.
+Serial closed; continuous probe image left running. Next: capture ownership
+transitions over PA/BIS and recover bounded command/interrupt serialization
+before publishing custom activity state.
