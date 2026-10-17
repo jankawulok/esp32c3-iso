@@ -1,3 +1,4 @@
+#include "c3_rx_record_re.h"
 #include "sdkconfig.h"
 #if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
 #include <stdint.h>
@@ -1108,22 +1109,29 @@ bool IRAM_ATTR c3_rx_param_probe_dual_specs(c3_radio_job_spec_t specs[7])
 }
 bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7])
 {
-    if(!specs || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF<8u || !c3_sync_probe_activity_released())return false;
+    if(!specs || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF<8u || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF>10u ||
+       !c3_sync_probe_activity_released())return false;
     for(unsigned i=0;i<10u;i++)if(lld_con_env[i])return false;
     uintptr_t llm=(uintptr_t)p_llm_env;
     if(llm<0x3fc80000u || llm>0x3fce0000u-12u)return false;
     uintptr_t slots=*(volatile uintptr_t *)(llm+8u);
-    if(slots<0x3fc80000u || slots>0x3fce0000u-544u ||
-       s_address<0x3fc80000u || s_address>0x3fce0000u-90u)return false;
+    if(slots<0x3fc80000u || slots>0x3fce0000u-CONFIG_BT_CTRL_BLE_MAX_ACT_EFF*68u ||
+       s_address<0x3fc80000u || s_address>0x3fce0000u-90u || (s_address&1u))return false;
     volatile uint16_t *source=(volatile uint16_t *)s_address;
     if(source[2]!=0x1004u || source[14])return false;
     uintptr_t address[7];
+    c3_rx_record_target_t targets[7];
     for(unsigned i=0;i<7u;i++) {
-        if(*(volatile uint8_t *)(slots+(i+1u)*68u+64u)!=0u || specs[i].channel>36u)return false;
-        address[i]=map_offset(r_plf_funcs_p[47],0x400u+(i+1u)*90u);
-        if(address[i]<0x3fc80000u || address[i]>0x3fce0000u-90u || (address[i]&1u) ||
-           (*(volatile uint16_t *)(address[i]+2u)&31u)!=i+1u)return false;
+        unsigned id=specs[i].activity;
+        if(!id || id>=CONFIG_BT_CTRL_BLE_MAX_ACT_EFF || specs[i].channel>36u)return false;
+        address[i]=map_offset(r_plf_funcs_p[47],0x400u+id*90u);
+        if(address[i]<0x3fc80000u || address[i]>0x3fce0000u-90u || (address[i]&1u))return false;
+        targets[i]=(c3_rx_record_target_t){.address=address[i],.activity=(uint8_t)id,
+            .native_identity=*(volatile uint16_t *)(address[i]+2u),
+            .state=*(volatile uint8_t *)(slots+id*68u+64u)};
     }
+    uint16_t selected;
+    if(!c3_rx_record_targets_validate(s_address,CONFIG_BT_CTRL_BLE_MAX_ACT_EFF,targets,7u,&selected))return false;
     /* Same fourteen offsets already qualified on records2/3/4; preserve IDs
      * and opaque words. Eight-activity native init supplied records5..7. */
     const unsigned offset[14]={0,4,12,14,16,18,22,24,26,40,42,74,76,78};

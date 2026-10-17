@@ -77,3 +77,29 @@ bool c3_rx_record_re_start_plan(uint16_t prior_control,
     *out = plan;
     return true;
 }
+
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define TARGET_IRAM IRAM_ATTR
+#else
+#define TARGET_IRAM
+#endif
+bool TARGET_IRAM c3_rx_record_targets_validate(uintptr_t source,unsigned configured,
+    const c3_rx_record_target_t *targets,unsigned count,uint16_t *mask)
+{
+    if(!targets || !mask || !count || count>7u || configured<2u || configured>10u ||
+       source<0x3fc80000u || source>0x3fce0000u-C3_RX_RECORD_BYTES || (source&1u))return false;
+    uint16_t selected=0;
+    for(unsigned i=0;i<count;i++) {
+        const c3_rx_record_target_t *t=&targets[i];
+        if(!t->activity || t->activity>=configured || t->state ||
+           (t->native_identity&31u)!=t->activity ||
+           t->address<0x3fc80000u || t->address>0x3fce0000u-C3_RX_RECORD_BYTES ||
+           (t->address&1u) || (selected&(1u<<t->activity)) ||
+           (t->address<source+C3_RX_RECORD_BYTES && source<t->address+C3_RX_RECORD_BYTES))return false;
+        for(unsigned j=0;j<i;j++)if(t->address<targets[j].address+C3_RX_RECORD_BYTES &&
+            targets[j].address<t->address+C3_RX_RECORD_BYTES)return false;
+        selected|=(uint16_t)(1u<<t->activity);
+    }
+    *mask=selected;return true;
+}

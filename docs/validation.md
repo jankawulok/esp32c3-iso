@@ -623,3 +623,14 @@ errors0; I2S drops/errors0 and one unchanged startup underrun. No panic/assert.
 Serial closed, continuous no-reset experimental image left playing. A subsequent
 default-OFF build also PASS (not flashed); local build cache now has all three
 no-reset/admission flags OFF, while installed firmware retains experimental ON.
+
+### Explicit receive backing targets, 2026-10-17
+
+Host target validator exercises seven destinations2..8 under configured count9,
+permuted/noncontiguous identity order, each busy/wrong-ID/unaligned/template-
+overlap target, duplicate IDs/overlapping destinations, insufficient configured
+count and invalid arguments. Rejection preserves the committed mask. ASan/UBSan
+PASS; full receiver host gate PASS with new27th suite. Target default profile
+build PASS; helper appears in .iram0.text at4038845e in inspected linked image.
+These are software validation checks, not qualification of native record8 or
+controller ownership. No flash; installed continuous no-reset image unchanged.

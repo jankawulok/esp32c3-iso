@@ -59,7 +59,8 @@ typedef struct {
  * memory, prevent native allocator reuse or authorize hardware coexistence.
  * Same subevent convention as prepare_set (count2:0/2, otherwise0..N-1).
  * Existing pool/token/claim/retirement checks and transactional failure remain.
- * No current live producer calls this experimental entry point. */
+ * Dual recovery uses this validation boundary with its existing1..7 map.
+ * Alternate IDs still require independently serialized native ownership. */
 bool c3_radio_jobs_prepare_mapped(c3_radio_jobs_t *pool,
     const c3_radio_job_spec_t *specs,unsigned count,uint16_t available_activity_mask);
 bool c3_radio_jobs_prepare_set(c3_radio_jobs_t *pool,

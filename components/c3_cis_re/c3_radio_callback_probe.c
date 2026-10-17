@@ -312,7 +312,11 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         !c3_rx_param_probe_pair_backing(specs[0].channel, specs[1].channel)) return false;
 #endif
 #endif
-    #if C3_CIS_RE_RX_GROUP_TRIPLE
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+    uint16_t mapped_mask=0;
+    for(unsigned i=0;i<NATIVE_JOB_COUNT;i++)mapped_mask|=(uint16_t)(1u<<specs[i].activity);
+    if(!c3_radio_jobs_prepare_mapped(&s_pool,specs,NATIVE_JOB_COUNT,mapped_mask)) { ++s_rejected;return false; }
+#elif C3_CIS_RE_RX_GROUP_TRIPLE
     if (!c3_radio_jobs_prepare_set(&s_pool,specs,NATIVE_JOB_COUNT)) { ++s_rejected; return false; }
 #elif C3_CIS_RE_RX_ADJACENT_PAIR
     if (!c3_radio_jobs_prepare_adjacent(&s_pool, specs)) { ++s_rejected; return false; }
@@ -363,7 +367,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         c3_radio_packet_metadata_t *tail=&s_metadata[job];
         *tail=*metadata;
         tail->event=metadata->event+job;
-        tail->activity=(uint8_t)(job+1u);
+        tail->activity=specs[job].activity;
         tail->subevent=specs[job].subevent; tail->channel=specs[job].channel;
         tail->bis_index=specs[job].bis_index;tail->copy_index=specs[job].copy_index;
         uint32_t *program=s_tail_program[job-1u];
@@ -374,7 +378,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         program[3]=2u*c3_rx_param_probe_window_us();
         program[4]=s_pool.jobs[job].token;
         raw_tail[20]=bytes[20]; raw_tail[23]=15u;
-        raw_tail[24]=(uint8_t)(job+1u); raw_tail[26]=1u;
+        raw_tail[24]=specs[job].activity; raw_tail[26]=1u;
     }
     words[3] = 2u * c3_rx_param_probe_window_us();
 #endif

@@ -372,3 +372,21 @@ valid and1/2 missing include the stop boundary; no sustained zero-loss claim.
 I2S underruns2 during playback,3 at stop, drops/errors0. This validates removing
 the reset for this stopped-scan profile only. Static record mapping and shared
 baseband ownership still prevent claiming ACL/BIS coexistence.
+
+## Explicit backing identity propagation (2026-10-17)
+
+Code audit found three remaining positional assumptions: dual backing lookup
+used record i+1, tail packet metadata used job+1, and native tail-program byte24
+used job+1. They now follow each spec.activity, including native logical-state
+lookup, mapper offset0x400+90*ID and identity validation. Dual job preparation
+now uses prepare_mapped; its available mask only reflects checked candidates,
+not an allocator reservation. Default first job/factory still selects1..7.
+
+A pure fixed snapshot validator checks all seven addresses and IDs before the
+backing copy begins, including physical range overlap with the template and
+other targets. Snapshot fields are component-owned, not a new native layout.
+Native stride68/state64 and record stride90 remain the previously recovered
+offsets. Existing14-halfword copy set is unchanged. No native logical state is
+modified; ACL/link-idle guards remain. Next work is serialization/publication
+and qualification of additional initialized records, not simply selecting2..8
+while ACL is active. Host success cannot establish allocator exclusion.

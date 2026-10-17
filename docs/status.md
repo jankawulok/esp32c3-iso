@@ -563,3 +563,19 @@ Continuous experimental image subsequently flashed to keep audio playing. This
 removes one software startup blocker; it does not yet implement simultaneous
 ACL/BIS. Next: serialize native activity ownership and map records away from ACL
 slots before attempting concurrent scheduling.
+
+### Receive backing follows explicit IDs, 2026-10-17
+
+Removed positional IDs from the dual backing mapper and tail metadata/program
+writers; actual spec.activity now selects the record. The dual producer uses
+the existing mapped job validator. Default spec factory still emits1..7; first
+job/profile gates and ACL-idle restrictions remain. No alternate live mapping
+or concurrent native allocation enabled.
+
+Added a fixed component-owned target snapshot validator: range/alignment,
+configured count/ID, native identity, idle logical state, unique IDs, disjoint
+destinations and template separation all pass before any native record store.
+Host mapping/adversarial tests and sanitizer PASS; full receiver gate PASS and
+target build PASS. Helper placement verified in IRAM. Playback not interrupted
+or flashed. Next: qualify candidate native records and serialized reservation/
+publication; empty-state snapshots alone do not prevent native allocator reuse.

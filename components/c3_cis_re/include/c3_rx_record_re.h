@@ -25,3 +25,14 @@ bool c3_rx_record_re_start_plan(uint16_t prior_control,
                                uint32_t callback_word, uint8_t coexist_bit7,
                                uint8_t coexist_bit6,
                                c3_rx_start_re_plan_t *out);
+
+/* Component-owned snapshots, NOT controller structure layouts. A successful
+ * check validates candidate addresses/IDs only; it does not reserve logical
+ * records or exclude allocator/interrupt races. Caller must serialize use. */
+typedef struct {
+    uintptr_t address;
+    uint16_t native_identity;
+    uint8_t activity,state;
+} c3_rx_record_target_t;
+bool c3_rx_record_targets_validate(uintptr_t source,unsigned configured,
+    const c3_rx_record_target_t *targets,unsigned count,uint16_t *mask);
