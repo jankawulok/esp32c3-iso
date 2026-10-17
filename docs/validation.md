@@ -567,3 +567,16 @@ stream rc263 at stage1, completion retire259/path0 and fail-closed service stop.
 No panic/assert/reset observed. The handoff predicate and RX never ran, so this
 is neither a no-reset receive pass nor a warm-state failure. Source restart and
 board restart required for the next bounded run. Serial capture closed.
+
+Source-present retry2026-10-17: received two-BIS BIGInfo and admitted the
+retained-scan predicate (state6, empty scheduler queue15/15). No controller reset
+ran. Stream then refused at stage6 before radio RX, rc=-1, SDUs0, unclean
+completion; no panic/assert. This is a startup refusal, not evidence of a silicon
+limitation or failed over-air receive. Keep the experiment default OFF; identify
+the exact downstream open guard before another no-reset run.
+
+Restored established reset handoff, unlimited run/sessions (0/0); C3 build and
+flash PASS. Live capture reached1400 valid frames per BIS, lost0/0, recovery2/1,
+decode_errors0, nonzero PCM peak13749, I2S drops/errors0 and one unchanged
+startup underrun. User confirmed audible playback. Serial closed; continuous
+playback left running, 12dB amplifier gain and unity PCM unchanged.

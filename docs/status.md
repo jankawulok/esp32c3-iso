@@ -513,3 +513,13 @@ or native allocator call. Host gate and target build PASS. UNKNOWN: actual BIS
 startup and retirement without reset. Flash was refused because the selected
 USB port identified an ESP32-C5; no image was written. C3 hardware test pending.
 This does not enable ACL/BIS coexistence.
+
+### Source-present retry and playback restored, 2026-10-17
+
+No-reset retained-scan handoff passed its initial predicate but downstream stream
+startup refused before radio RX (stage6, rc=-1, zero SDUs). Exact guard remains
+to be isolated; no panic/assert and no hardware impossibility conclusion.
+Restored established reset handoff with unlimited playback.1400valid/BIS,
+lost0/0, recovery2/1, decoder errors0, I2S drops/errors0; user confirms sound.
+Serial closed. Next: locate downstream no-reset refusal without weakening
+ownership guards. Concurrent ACL/BIS remains unproven.
