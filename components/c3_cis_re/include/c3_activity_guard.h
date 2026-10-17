@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #if C3_CIS_RE_ACTIVITY_ALLOC_GUARD
 /* Conservative internal experiment: deny NEW allocations through native IP+1196
  * while BIS backing is owned. No native busy-state value is invented. Does not
@@ -9,6 +10,11 @@ bool c3_activity_guard_acquire(void);
  * cleanup are confirmed. A true argument alone is not a native receipt. */
 bool c3_activity_guard_release(bool radio_retired);
 void c3_activity_guard_log(void);
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+/* No radio ownership. Only the probe task can release this separate scope. */
+bool c3_activity_guard_acquire_acl_probe(uint16_t handle);
+bool c3_activity_guard_release_acl_probe(void);
+#endif
 #else
 static inline bool c3_activity_guard_acquire(void){return true;}
 static inline bool c3_activity_guard_release(bool retired){return retired;}

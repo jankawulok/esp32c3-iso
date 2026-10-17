@@ -679,3 +679,32 @@ Final continuous image reached2200valid/BIS, lost0/0, recovery11/0,
 decode_errors0, nonzero PCM peak3657. I2S drops/errors0 and startup underrun1
 unchanged across26s capture. Receiver remains running; serial closed. Debian
 SSH/Bluetooth inventory available for the next read-only ACL identity test.
+
+## Live ACL identity and allocation freeze (2026-10-18)
+
+CONFIRMED: post-BIS C3 ACL uses2, not the formerly presumed spare1. Native
+con_start stores self-ID at environment142 and backing ID0800|ID, recovered
+from archive/ROM. Initial states6/1/9 left advertising configuration occupying1.
+Public removal of the stopped advertising set returned0; states became6/0/9.
+ACL2 remained stable. The validated pure backing proposal is1,3,4,5,6,7,8
+(mask1fa), excluding ACL2 and template0. It composes with the actual seven-job
+model in sanitizer/host tests; no radio mapping was changed.
+
+Implemented optional read-only identity/scheduler snapshots and a separate
+allocator-only3s freeze, with two fresh snapshots, in-flight checks and
+owner-specific release. Two live freeze runs kept the ACL connected/counter
+advancing and released active_count9->0. No competing native allocation was
+injected (blocked0); host tests verify denial/refusal and safe release. Corrected
+release metadata ordering for distinct fixed tasks. Default radio admission
+still requires ACL idle; no concurrent BIS event was inserted.
+
+Explicit GATT read under freeze remains unqualified (serial reset/early BlueZ
+discovery attempts). No observed native assert/panic/watchdog. Final playback
+build disables both diagnostics. Next: wire the explicit validated backing map,
+then ACL-aware radio admission and retirement, before real scheduler overlap.
+See reverse_engineering/coexistence_identity.md for evidence and limits.
+
+Final playback regression with diagnostics OFF:2000valid/BIS in the last
+complete stereo snapshot, lost0/0, recovery7/0, decode_errors0, nonzero PCM2360,
+I2S drops/errors0 and startup underrun1 unchanged. Unlimited playback image
+installed; serial closed. Full host/sanitizer/target/link gates passed.

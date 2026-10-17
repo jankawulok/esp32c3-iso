@@ -164,3 +164,11 @@ from the reconstructed RX lifecycle. This remains an **ACL-idle research
 profile**, not enabled ACL/BIS coexistence. See [configuration and limits](docs/integration.md#experimental-global-control-preservation-and-retired-stop),
 [recovered stop evidence](docs/reverse_engineering/receive_constructor_reconstruction.md#retired-only-stop-reconstruction-and-completion-control-2026-10-18)
 and [validation](docs/validation.md).
+
+### Live ACL identity research
+
+A post-playback ACL was observed at native slot2, overlapping the fixed BIS
+map. Public removal of stopped advertising frees a seven-record proposal
+excluding that ACL. A separate three-second allocator freeze kept the ACL alive;
+**simultaneous ACL/BIS remains disabled**. Both diagnostic flags default OFF.
+See [recovered identity and next gates](docs/reverse_engineering/coexistence_identity.md).

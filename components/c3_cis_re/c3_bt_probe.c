@@ -7,6 +7,9 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if C3_CIS_RE_ACL_IDENTITY_PROBE
+#include "c3_coex_identity.h"
+#endif
 #if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
 #include "c3_kernel_dispatch_probe.h"
@@ -17,7 +20,13 @@
 
 #define PROBE_RING_CAPACITY 16u
 #define PROBE_SAMPLE_PERIOD_MS 100u
-#if CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE || \
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+#include "c3_activity_guard.h"
+#endif
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+/* Two fresh identity snapshots add bounded task-only stack usage. */
+#define PROBE_SAMPLE_TASK_STACK_BYTES 2048u
+#elif CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
 /* The combined LLCP table readback and kernel snapshot needs more than the
@@ -67,6 +76,12 @@ typedef struct {
     uint32_t kernel_dispatch_selected;
     uint32_t kernel_dispatch_delegated;
     uint32_t kernel_dispatch_last_dest_source;
+#endif
+#if C3_CIS_RE_ACL_IDENTITY_PROBE
+    c3_coex_identity_t identity;
+#endif
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+    uint8_t freeze_state;
 #endif
     uint16_t hci_handle;
     uint16_t lld_link_id;
@@ -254,6 +269,35 @@ connected_handle_get(void)
     return handle;
 }
 
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+static uint16_t s_freeze_handle=NO_CONNECTION_HANDLE;
+static unsigned s_freeze_wait, s_freeze_remaining;
+static uint8_t s_freeze_state;
+static bool s_freeze_held;
+static void freeze_probe_step(uint16_t handle)
+{
+    if(s_freeze_state==4u)return;
+    if(handle!=s_freeze_handle) {
+        if(s_freeze_held && !c3_activity_guard_release_acl_probe()) {
+            s_freeze_state=4u;return; /* Retain ambiguous guard ownership. */
+        }
+        s_freeze_held=false;s_freeze_handle=handle;s_freeze_wait=0u;s_freeze_state=0u;
+    }
+    if(handle==NO_CONNECTION_HANDLE)return;
+    if(s_freeze_held) {
+        if(--s_freeze_remaining==0u) {
+            if(c3_activity_guard_release_acl_probe()) {
+                s_freeze_held=false;s_freeze_state=2u;
+            } else s_freeze_state=4u;
+        }
+    } else if(!s_freeze_state && ++s_freeze_wait>=10u) {
+        if(c3_activity_guard_acquire_acl_probe(handle)) {
+            s_freeze_held=true;s_freeze_remaining=30u;s_freeze_state=1u;
+        } else s_freeze_state=3u;
+    }
+}
+#endif
+
 static void
 sample_task(void *arg)
 {
@@ -265,10 +309,13 @@ sample_task(void *arg)
 
     for (;;) {
         uint16_t handle = connected_handle_get();
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+        freeze_probe_step(handle);
+#endif
 
         /* A NimBLE/HCI handle is an identifier, not a zero-based slot count. */
         if (handle != NO_CONNECTION_HANDLE) {
-            probe_record_t record;
+            probe_record_t record = {0};
 
 #if CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE
             if (!s_llcp_table_dumped) {
@@ -278,6 +325,9 @@ sample_task(void *arg)
 #endif
 
             record.hci_handle = handle;
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+            record.freeze_state = s_freeze_state;
+#endif
             /* Static peripheral setup evidence maps this handle to LLD slot. */
             record.lld_link_id = handle;
             controller_time_read(&record.controller_coarse_half_slots,
@@ -285,7 +335,16 @@ sample_task(void *arg)
             record.controller_time_us =
                 (((uint64_t)record.controller_coarse_half_slots * 625u) +
                  record.controller_fine_hus) / 2u;
+#if C3_CIS_RE_ACL_IDENTITY_PROBE
+            if (!c3_coex_identity_capture(handle, &record.identity)) {
+                record.identity.flags = 0u;
+                record.event_counter = UINT32_MAX;
+            } else {
+                record.event_counter = record.identity.event_counter;
+            }
+#else
             record.event_counter = connection_event_counter_read(handle);
+#endif
 #if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
             c3_kernel_dispatch_probe_snapshot(
@@ -352,6 +411,31 @@ log_task(void *arg)
                      (unsigned long long)record.controller_time_us,
                      (long long)record.esp_time_us,
                      (unsigned)dropped);
+#if C3_CIS_RE_ACL_IDENTITY_PROBE
+            if (logged_records % 10u == 0u) {
+                const c3_coex_identity_t *s = &record.identity;
+                ESP_LOGI(TAG, "coex identity flags=%u count=%u links=%03x candidate=%u env=%08" PRIx32
+                    " record=%08" PRIx32 " raw_id=%04x self_id=%u cycles=%" PRIu32,
+                    s->flags, s->count, s->link_mask, record.hci_handle,
+                    s->link_env, s->record, s->record_id, s->link_id, s->capture_cycles);
+                ESP_LOGI(TAG, "coex raw control=%04x phy=%04x window=%04x states=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u",
+                    s->control, s->phy, s->window, s->states[0],s->states[1],s->states[2],s->states[3],s->states[4],
+                    s->states[5],s->states[6],s->states[7],s->states[8],s->states[9]);
+                ESP_LOGI(TAG, "coex scheduler pending/active/secondary=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                    " queue=%u/%u/%u valid=%u callback=%08" PRIx32 " context=%08" PRIx32,
+                    s->arbiter_pending,s->arbiter_active,s->arbiter_secondary,s->consumer,s->producer,s->outstanding,
+                    s->head_valid,s->queue_callback,s->queue_context);
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+                ESP_LOGI(TAG,"coex allocation probe state=%u (1=frozen,2=released,3=refused,4=retained failure)",record.freeze_state);
+                c3_activity_guard_log();
+#endif
+                c3_coex_backing_plan_t plan = {0};
+                c3_coex_plan_result_t rc = c3_coex_backing_plan(s,record.hci_handle,7u,&plan);
+                ESP_LOGI(TAG,"coex proposed backing result=%u mask=%03x IDs=%u/%u/%u/%u/%u/%u/%u (not admission)",
+                    (unsigned)rc,plan.mask,plan.activity[0],plan.activity[1],plan.activity[2],
+                    plan.activity[3],plan.activity[4],plan.activity[5],plan.activity[6]);
+            }
+#endif
             uint32_t free_stack_bytes =
                 (uint32_t)uxTaskGetStackHighWaterMark(NULL);
             if (free_stack_bytes < minimum_free_stack_bytes) {

@@ -1,0 +1,40 @@
+#include "c3_coex_identity.h"
+#include <stddef.h>
+
+c3_coex_plan_result_t c3_coex_backing_plan(const c3_coex_identity_t *s,
+    uint16_t handle, unsigned jobs, c3_coex_backing_plan_t *out)
+{
+    if (!s || !out || !jobs || jobs > 7u) return C3_COEX_PLAN_ARGUMENT;
+    if (s->count > 10u || handle >= s->count ||
+        s->flags != (C3_COEX_ID_MANAGER | C3_COEX_ID_LINK | C3_COEX_ID_RECORD) ||
+        s->link_mask != (uint16_t)(1u << handle) || s->link_id != handle ||
+        /* con_start+0x2d6..0x314 validates ID<32 and stores0x0800|ID at+2.
+         * Accept that exact ACL binding, not an invented low-byte mask. */
+        s->record_id != (uint16_t)(0x0800u | handle) ||
+        !s->states[handle] || !s->manager || !s->link_env || !s->record)
+        return C3_COEX_PLAN_IDENTITY;
+    /* Current reconstructed constructor writes template0 before scheduling.
+     * Never propose coexistence backing if that template IS the ACL record. */
+    if (!handle) return C3_COEX_PLAN_TEMPLATE;
+    c3_coex_backing_plan_t plan = {0};
+    for (unsigned id = 1u; id < s->count && plan.count < jobs; ++id) {
+        /* Allocator evidence: only raw manager state0 is free. Treat every
+         * other value as busy without assigning undocumented state names. */
+        if (s->states[id] || (s->link_mask & (1u << id))) continue;
+        plan.activity[plan.count++] = (uint8_t)id;
+        plan.mask |= (uint16_t)(1u << id);
+    }
+    if (plan.count != jobs) return C3_COEX_PLAN_CAPACITY;
+    *out = plan;
+    return C3_COEX_PLAN_OK;
+}
+
+bool c3_coex_freeze_candidate(const c3_coex_identity_t *s, uint16_t handle)
+{
+    c3_coex_backing_plan_t plan;
+    if (c3_coex_backing_plan(s,handle,7u,&plan) != C3_COEX_PLAN_OK ||
+        s->states[0] != 6u || s->states[handle] != 9u) return false;
+    for (unsigned i=1u;i<s->count;++i)
+        if (i!=handle && s->states[i]) return false;
+    return true;
+}

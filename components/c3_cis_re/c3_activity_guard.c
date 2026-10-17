@@ -1,5 +1,8 @@
 #include "c3_activity_guard.h"
 #include "c3_sync_probe.h"
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+#include "c3_coex_identity.h"
+#endif
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -16,7 +19,47 @@ unsigned __wrap_r_llm_activity_free_get(uint8_t *id);
 extern uintptr_t *r_ip_funcs_p;
 #endif
 static DRAM_ATTR atomic_uint active_count,blocked,in_flight;
-static DRAM_ATTR TaskHandle_t owner;
+static DRAM_ATTR _Atomic(TaskHandle_t) owner;
+static DRAM_ATTR atomic_bool acl_probe;
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+extern uint8_t *lld_test_env;
+bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || lld_test_env ||
+       atomic_load_explicit(&active_count,memory_order_acquire))return false;
+#ifdef ESP_PLATFORM
+    uintptr_t ip=(uintptr_t)r_ip_funcs_p;
+    if(ip<0x3fc80000u || ip>0x3fce0000u-1200u || (ip&3u) ||
+       r_ip_funcs_p[1196u/4u]!=(uintptr_t)__wrap_r_llm_activity_free_get)return false;
+#endif
+    c3_coex_identity_t before,after;
+    if(!c3_coex_identity_capture(handle,&before) ||
+       !c3_coex_freeze_candidate(&before,handle))return false;
+    unsigned expected=0u;
+    if(!atomic_compare_exchange_strong_explicit(&active_count,&expected,before.count,
+        memory_order_seq_cst,memory_order_seq_cst))return false;
+    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) || lld_test_env ||
+       !c3_coex_identity_capture(handle,&after) ||
+       !c3_coex_freeze_candidate(&after,handle) || before.count!=after.count ||
+       before.manager!=after.manager || before.link_env!=after.link_env ||
+       before.record!=after.record) {
+        atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return false;
+    }
+    owner=xTaskGetCurrentTaskHandle(); acl_probe=true;
+    return true;
+}
+bool c3_activity_guard_release_acl_probe(void)
+{
+    if(!acl_probe || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       owner!=xTaskGetCurrentTaskHandle() ||
+       !atomic_load_explicit(&active_count,memory_order_acquire))return false;
+    /* Publish availability LAST, after owner/mode metadata is retired. */
+    owner=NULL;acl_probe=false;
+    atomic_store_explicit(&active_count,0u,memory_order_seq_cst);
+    return true;
+}
+#endif
+
 bool c3_activity_guard_acquire(void)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
@@ -47,11 +90,14 @@ bool c3_activity_guard_acquire(void)
 }
 bool c3_activity_guard_release(bool retired)
 {
-    if(!retired || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+    if(!retired || acl_probe || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        owner!=xTaskGetCurrentTaskHandle() ||
        !atomic_load_explicit(&active_count,memory_order_acquire))return false;
+    /* A different fixed task may acquire after count becomes0. Clear owner
+     * first so that task's new ownership cannot be overwritten by this release. */
+    owner=NULL;
     atomic_store_explicit(&active_count,0u,memory_order_seq_cst);
-    owner=NULL;return true;
+    return true;
 }
 unsigned IRAM_ATTR __wrap_r_llm_activity_free_get(uint8_t *id)
 {

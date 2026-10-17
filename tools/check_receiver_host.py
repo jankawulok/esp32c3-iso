@@ -40,6 +40,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "coex_identity": ["tests/test_coex_identity.c", "c3_coex_identity.c", "c3_radio_jobs.c", "c3_radio_group.c"],
     "rx_record_targets": ["tests/test_rx_record_targets.c", "c3_rx_record_re.c"],
     "handoff_idle": ["tests/test_handoff_idle.c", "c3_handoff_idle.c"],
     "bap_stream_binding": ["c3_bap_stream_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
@@ -133,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
             # Ownership must not be inferred from optional fallback silence policy.
             extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0",
                       "-DC3_ISO_RECEIVER_CHANNELS=1"]
-        if name == "radio_seven":
+        if name in ("radio_seven", "coex_identity"):
             extra += ["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"]
         subprocess.run([compiler, *(native_flags if use_native else flags), *extra,
                         *(str(component / source) for source in sources),

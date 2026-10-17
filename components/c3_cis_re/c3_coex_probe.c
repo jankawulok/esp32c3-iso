@@ -1,0 +1,93 @@
+#include "c3_coex_identity.h"
+#include "c3_sync_probe.h"
+#include "esp_cpu.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
+#include <stddef.h>
+
+/* ROM getter4001c8f2..920 indexes this ten-pointer table by a0; nonnull
+ * environment returns lhu+124. Selector1 records use offset0x400+90*ID.
+ * Manager and scheduler offsets are documented in scheduler_layout.md. */
+extern uintptr_t lld_con_env[];
+extern uintptr_t *r_plf_funcs_p;
+extern uint8_t sch_arb_env[], sch_prog_env[];
+static portMUX_TYPE s_snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool internal(uintptr_t address, unsigned size)
+{
+    return address >= 0x3fc80000u && address <= 0x3fce0000u - size;
+}
+
+static uintptr_t map_record(uintptr_t fn, uintptr_t offset)
+{
+    register uintptr_t av0 __asm__("a0") = offset;
+    __asm__ volatile("jalr ra, %1, 0" : "+r"(av0) : "r"(fn)
+        : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    return av0;
+}
+
+bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *out)
+{
+    if (!out) return false;
+    *out = (c3_coex_identity_t){0};
+    if (handle >= 10u || xPortInIsrContext()) return false;
+    c3_coex_identity_t s = {0};
+    uint8_t states[20];
+    if (!internal((uintptr_t)r_plf_funcs_p, 192u) ||
+        !internal((uintptr_t)lld_con_env, 40u) ||
+        !internal((uintptr_t)sch_arb_env, 16u) ||
+        !internal((uintptr_t)sch_prog_env, 259u)) return false;
+    /* Reject an out-of-pool handle BEFORE the native mapper, whose invalid
+     * offsets may assert. Re-read manager state inside the coherent snapshot. */
+    uint32_t manager;
+    unsigned count = c3_sync_probe_manager_snapshot(states, &manager);
+    if (!count || count > 10u || handle >= count) return false;
+    uintptr_t mapper = r_plf_funcs_p[188u / 4u];
+    if (!mapper) return false;
+    /* Resolve the immutable backing outside the snapshot critical section.
+     * Same qualified native mapping as the receive backend; no record writes. */
+    uintptr_t record = map_record(mapper, 0x400u + 90u * handle);
+    portENTER_CRITICAL(&s_snapshot_mux);
+    uint32_t begin = esp_cpu_get_cycle_count();
+    count = c3_sync_probe_manager_snapshot(states, &s.manager);
+    if (count && count <= 10u) {
+        s.count = (uint8_t)count;
+        s.flags |= C3_COEX_ID_MANAGER;
+        for (unsigned i = 0; i < count; ++i) s.states[i] = states[i];
+    }
+    for (unsigned i = 0; i < 10u; ++i)
+        if (((volatile const uintptr_t *)lld_con_env)[i]) s.link_mask |= (uint16_t)(1u << i);
+    uintptr_t link = ((volatile const uintptr_t *)lld_con_env)[handle];
+    s.link_env = (uint32_t)link;
+    if (handle < count && internal(link, 143u) && !(link & 1u)) {
+        s.event_counter = *(volatile const uint16_t *)(link + 124u);
+        /* con_start+0x88 stores incoming native ID at environment+142. */
+        s.link_id = *(volatile const uint8_t *)(link + 142u);
+        s.flags |= C3_COEX_ID_LINK;
+    }
+    if (handle < count && internal(record, 90u) && !(record & 1u)) {
+        s.record = (uint32_t)record;
+        s.control = *(volatile const uint16_t *)(record + 0u);
+        s.record_id = *(volatile const uint16_t *)(record + 2u);
+        s.phy = *(volatile const uint16_t *)(record + 4u);
+        s.window = *(volatile const uint16_t *)(record + 26u);
+        s.flags |= C3_COEX_ID_RECORD;
+    }
+    s.arbiter_pending = *(volatile const uint32_t *)(sch_arb_env + 0u);
+    s.arbiter_active = *(volatile const uint32_t *)(sch_arb_env + 8u);
+    s.arbiter_secondary = *(volatile const uint32_t *)(sch_arb_env + 12u);
+    s.consumer = *(volatile const uint8_t *)(sch_prog_env + 256u);
+    s.producer = *(volatile const uint8_t *)(sch_prog_env + 257u);
+    s.outstanding = *(volatile const uint8_t *)(sch_prog_env + 258u);
+    if (s.consumer < 16u && s.outstanding && s.outstanding <= 16u) {
+        const volatile uint8_t *entry = sch_prog_env + 16u * s.consumer;
+        s.head_valid = entry[12];
+        s.queue_callback = *(volatile const uint32_t *)(entry + 4u);
+        s.queue_context = *(volatile const uint32_t *)(entry + 8u);
+    }
+    s.capture_cycles = esp_cpu_get_cycle_count() - begin;
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    *out = s;
+    return s.flags == (C3_COEX_ID_MANAGER | C3_COEX_ID_LINK | C3_COEX_ID_RECORD);
+}

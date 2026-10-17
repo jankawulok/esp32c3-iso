@@ -10,3 +10,10 @@ with tempfile.TemporaryDirectory(prefix='c3-activity-guard-') as d:
         *['-I'+str(r/p) for p in ('tests/controller_poll_stubs','tests/host','include')],
         str(r/'tests/test_activity_guard.c'),'-o',binary],check=True)
     subprocess.run([binary],check=True)
+
+    acl_binary=str(Path(d)/'acl')
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
+        '-DC3_CIS_RE_ACTIVITY_ALLOC_GUARD=1','-DC3_CIS_RE_ACL_ALLOC_FREEZE_PROBE=1',
+        *['-I'+str(r/p) for p in ('tests/controller_poll_stubs','tests/host','include')],
+        str(r/'tests/test_acl_activity_guard.c'),str(r/'c3_coex_identity.c'),'-o',acl_binary],check=True)
+    subprocess.run([acl_binary],check=True)

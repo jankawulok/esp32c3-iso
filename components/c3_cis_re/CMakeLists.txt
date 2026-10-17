@@ -115,6 +115,15 @@ idf_component_register(
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
 
+option(C3_CIS_RE_ACL_IDENTITY_PROBE "Read-only connected ACL identity and scheduler snapshot" OFF)
+if(C3_CIS_RE_ACL_IDENTITY_PROBE)
+    if(NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
+        message(FATAL_ERROR "ACL identity probe requires recovered manager snapshot support")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_probe.c" "c3_coex_identity.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_IDENTITY_PROBE=$<BOOL:${C3_CIS_RE_ACL_IDENTITY_PROBE}>)
+
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC=$<BOOL:${C3_CIS_RE_RX_TIGHT_SPACING_DIAGNOSTIC}>)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_LONG_PDU_PROBE=$<BOOL:${C3_CIS_RE_RX_LONG_PDU_PROBE}>)
 
@@ -860,6 +869,14 @@ if(C3_CIS_RE_ACTIVITY_ALLOC_GUARD)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_llm_activity_free_get" "-Wl,--undefined=__wrap_r_llm_activity_free_get")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACTIVITY_ALLOC_GUARD=$<BOOL:${C3_CIS_RE_ACTIVITY_ALLOC_GUARD}>)
+
+option(C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE "Allocator-only three-second experiment alongside an observed ACL; no BIS admission" OFF)
+if(C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE)
+    if(NOT C3_CIS_RE_ACL_IDENTITY_PROBE OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD)
+        message(FATAL_ERROR "ACL allocation probe requires identity capture and native allocation guard")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE=$<BOOL:${C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE}>)
 
 if(C3_CIS_RE_DUAL_RECORD_BASE STREQUAL "2")
     if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR

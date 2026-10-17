@@ -246,3 +246,19 @@ alongside the existing poll/admission/allocation link checks. Runtime completed
 stop and retirement receipts are required separately. These options do not
 change ACL admission. Native control-message allocation remains outside ISR,
 RX callbacks and packet paths. Diagnostic logging occurs after SDU worker stop.
+
+### ACL identity and allocator-only diagnostic
+
+`-D C3_CIS_RE_ACL_IDENTITY_PROBE=ON` enables fixed-ring, read-only ACL identity/
+scheduler snapshots, using the pinned periodic-sync trace manager helper. For
+the player, use a bounded session first; the probe removes the stopped owned
+advertising set on connection and suppresses automatic PA restart so the ACL
+can be observed alone. `-D C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE=ON` additionally
+requires the allocation guard; it tests a separate3s new-allocation freeze
+without admitting RX alongside the ACL. Both default OFF. These are research
+controls, not public ISO API or a concurrent playback mode.
+
+The pure backing proposal is component data, never a reservation. Current fixed
+map2,3,8,4,5,6,7 collides with the observed ACL2; the proposed1,3,4,5,6,7,8
+map has only been exercised through the host job model. See
+[identity evidence and limitations](reverse_engineering/coexistence_identity.md).

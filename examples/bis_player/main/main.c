@@ -594,14 +594,14 @@ gap_event(struct ble_gap_event *event, void *arg)
             ESP_LOGI(TAG, "GATT test service ready; read value handle=%u",
                      (unsigned)test_value_handle);
             log_connection_parameters(connection_handle, "ACL parameters", true);
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST && CONFIG_BT_NIMBLE_EXT_ADV
+#if (CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST || C3_CIS_RE_ACL_IDENTITY_PROBE) && CONFIG_BT_NIMBLE_EXT_ADV
             /* Advertising has completed as a consequence of this connection.
              * Remove its now-unused set before allocating scan/sync state. */
             int adv_rc = ble_gap_ext_adv_remove(0);
             ESP_LOGI(TAG, "remove completed advertising set after ACL connect rc=%d",
                      adv_rc);
 #endif
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && !C3_CIS_RE_ACL_IDENTITY_PROBE
             start_periodic_sync_probe();
 #endif
 #if CONFIG_C3_CIS_RE_PASSIVE_SCAN_TEST

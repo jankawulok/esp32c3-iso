@@ -801,3 +801,46 @@ Four linked checks passed on this exact ELF. Receiver left running, serial
 closed. Debian SSH and bluetoothctl list succeeded read-only; no ACL connection
 was attempted during BIS. Global-control observations from stopped sessions
 remain exclusive/control0 qualification only. No RF-coexistence claim.
+
+## ACL identity / allocator-only experiments (2026-10-18)
+
+Pinned IDF/controller/ROM, C3rev0.4, SDK count9, same Mac/nRF source.
+Each diagnostic image first completed a bounded BIS session cleanly; Debian
+connected only after confirmed clean retirement and resumed advertising.
+
+- Initial snapshot image478b1c37ea8473f6aaa6ae7956e067f3cd0cfb03e69987d5a8d9b743f9ac75da:
+  one ACL2, LLD mask004, raw backing0802, states6/1/9;186 samples,
+  counter6->384 advancing. Initial strict raw-ID check refused the proposal.
+- Corrected native-ID/self-ID and public stopped-advertising removal image
+  6eba458fe01d6bbee8d9f7c09ace9562725ef49e9852a3777cc434792cf97657:
+  remove rc0, self-ID2, states6/0/9, proposal1/3/4/5/6/7/8 mask1fa;
+  173 samples, counter9->362 advancing. Logger/sampler minimum1216/420bytes.
+- Allocator-only freeze image
+  6242c754c84b073f1e8ac1b19ef83b7bab4e748c9d912d8aad1a8f145ef20766:
+  two runs, count9 while frozen then0/released; counters9->300 and4->145
+  advancing; peer disconnects requested explicitly. No controller assert,
+  panic, watchdog or HCI completion corruption observed. Ring dropped0.
+  Logger/sampler minimum1184/1316bytes; sampler fixed budget2048.
+  Blocked allocations0, so live competing-allocation denial is not qualified.
+
+GATT read NOT qualified: one serial-session transition caused USB_UART_CHIP_RESET
+before the scan could find advertising; a synchronized retry connected, but
+the CLI read was attempted before BlueZ attribute discovery and returned No
+attribute selected. No successful explicit read is claimed. BLE-only freeze
+results are separate from these failures. No BIS events ran during ACL tests.
+
+Full receiver host gate includes the new backing planner/job composition and
+ACL-only allocation-guard tests; PASS. ASan/UBSan planner/job checks PASS.
+All four linked checks passed on diagnostic and final playback builds. A final
+pre-mapper pool-bound check was target-compiled as its actual RISC-V translation
+unit; it rejects invalid IDs before the asserting native mapper. Valid-ID
+capture observations above precede that additional refusal-only check.
+Logs, ELF, images and Debian captures remain outside Git under /tmp.
+
+Final continuous image595de4baf244a20af74a860d46c48b8f0b8fd4825cbc73c528522f853abec612
+has both diagnostic flags OFF, restoring the normal sampler/ring footprint.
+Last complete stereo snapshot2000valid/BIS, lost0/0, recovery7/0,
+decode_errors0, PCM peak2360. I2S drops0/errors0, startup underrun1 unchanged.
+Later progress reached2200decoded before the capture ended mid-summary. No
+observed controller panic/assert/watchdog. Serial closed; unlimited playback
+image installed. The firmware still requires ACL idle for actual BIS startup.
