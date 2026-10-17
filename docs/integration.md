@@ -226,3 +226,23 @@ allocation guard. Default is OFF. It removes transient constructor writes to
 mode bit14/control bit27, retaining the existing RF indirect call and stop path.
 Two consecutive bounded stereo sessions passed; see validation for final
 shutdown missing-frame counts. This option does not enable concurrent ACL.
+
+### Experimental global-control preservation and retired stop
+
+After qualifying normal-mode startup, opt in to
+`-D C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL=ON` and
+`-D C3_CIS_RE_RX_REPLACE_RETIRED_STOP=ON`. The first requires owned job
+callbacks and the normal constructor; the second additionally requires owned
+stop and replacement cleanup. Both default OFF. Completion checks arbiter
+ownership before control access, observes without clearing, and retains ownership
+on mismatch. The stop replacement handles only independently retired RX and
+retains native HCI completion transport. It never implements active stop by
+clearing another activity's global bits. First normal-mode event setup requires
+bit27 clear and leaves mode/control unchanged. Packet end additionally requires
+the exact native queue-head token, callback, event and dispatched object.
+
+Run `tools/check_retired_stop_link.py` with IDF Python against the linked ELF
+alongside the existing poll/admission/allocation link checks. Runtime completed
+stop and retirement receipts are required separately. These options do not
+change ACL admission. Native control-message allocation remains outside ISR,
+RX callbacks and packet paths. Diagnostic logging occurs after SDU worker stop.

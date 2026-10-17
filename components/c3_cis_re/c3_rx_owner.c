@@ -22,6 +22,15 @@ static DRAM_ATTR uintptr_t s_constructor;
 #if C3_CIS_RE_RX_REPLACE_CLEANUP
 static DRAM_ATTR uintptr_t s_cleanup;
 #endif
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+extern uintptr_t *r_osi_funcs_p;
+extern uint8_t r_lld_test_stop[], r_lld_test_stop_hack[];
+extern uint8_t r_ke_msg_alloc[], r_ke_msg_send[], r_rf_force_agc_enable[];
+static DRAM_ATTR uintptr_t s_stop;
+static DRAM_ATTR uint32_t s_stopped, s_stop_bad;
+static DRAM_ATTR uint32_t s_stop_mode_before, s_stop_mode_after;
+static DRAM_ATTR uint32_t s_stop_control_before, s_stop_control_after;
+#endif
 static DRAM_ATTR bool s_in_use;
 static DRAM_ATTR uint32_t s_acquired, s_released, s_rejected;
 static DRAM_ATTR uint32_t s_constructed, s_constructor_bad, s_constructor_step;
@@ -55,6 +64,91 @@ static uintptr_t IRAM_ATTR replacement_cleanup(uintptr_t reset)
     lld_test_env = NULL;
     ++s_cleaned;
     return 0u;
+}
+#endif
+
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+static uintptr_t IRAM_ATTR raw_call0(uintptr_t fn)
+{
+    register uintptr_t av0 __asm__("a0");
+    __asm__ volatile("jalr ra, %1, 0" : "=r"(av0) : "r"(fn)
+        : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    return av0;
+}
+
+static uintptr_t IRAM_ATTR raw_call2(uintptr_t fn, uintptr_t a, uintptr_t b)
+{
+    register uintptr_t av0 __asm__("a0") = a;
+    register uintptr_t av1 __asm__("a1") = b;
+    __asm__ volatile("jalr ra, %2, 0" : "+r"(av0), "+r"(av1) : "r"(fn)
+        : "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    return av0;
+}
+
+static uintptr_t IRAM_ATTR raw_call4(uintptr_t fn, uintptr_t a, uintptr_t b,
+                                    uintptr_t c, uintptr_t d)
+{
+    register uintptr_t av0 __asm__("a0") = a;
+    register uintptr_t av1 __asm__("a1") = b;
+    register uintptr_t av2 __asm__("a2") = c;
+    register uintptr_t av3 __asm__("a3") = d;
+    __asm__ volatile("jalr ra, %4, 0" : "+r"(av0), "+r"(av1), "+r"(av2), "+r"(av3)
+        : "r"(fn) : "ra", "a4", "a5", "a6", "a7",
+          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    return av0;
+}
+
+/* Control-command task only. Reconstruct the inactive RX branch of the pinned
+ * archive stop_hack +0x56..0xcc, never the active stop/state2 branch.
+ * See receive_constructor_reconstruction.md for each raw argument/store. */
+static uintptr_t replacement_retired_stop(void)
+{
+    if (lld_test_env != (uint8_t *)s_storage) return raw_call0(s_stop);
+    if (xPortInIsrContext() || !r_osi_funcs_p || !r_ip_funcs_p ||
+        !r_modules_funcs_p || !r_plf_funcs_p) { ++s_stop_bad; return 12u; }
+    uintptr_t enter = r_osi_funcs_p[20u / 4u];
+    uintptr_t leave = r_osi_funcs_p[24u / 4u];
+    uintptr_t remove = r_ip_funcs_p[1720u / 4u];
+    uintptr_t cleanup = r_ip_funcs_p[500u / 4u];
+    uintptr_t mapper = r_plf_funcs_p[188u / 4u];
+    uintptr_t alloc = r_modules_funcs_p[200u / 4u];
+    uintptr_t send = r_modules_funcs_p[224u / 4u];
+    uintptr_t rf = *(const uintptr_t *)(rwip_rf + 4u);
+    if (!enter || !leave || !remove || !mapper ||
+        cleanup != (uintptr_t)replacement_cleanup ||
+        alloc != (uintptr_t)r_ke_msg_alloc || send != (uintptr_t)r_ke_msg_send ||
+        rf != (uintptr_t)r_rf_force_agc_enable) { ++s_stop_bad; return 12u; }
+    (void)raw_call0(enter);
+    uintptr_t result = 12u;
+    if (!s_in_use || lld_test_env != (uint8_t *)s_storage ||
+        *((volatile uint8_t *)s_storage + 38u) != 0u ||
+        *((volatile uint8_t *)s_storage + 42u) != 0u ||
+        !c3_radio_callback_probe_stop_retired()) goto out;
+    uintptr_t record = raw_call1(mapper, 0x400u);
+    if (record < 0x3fc80000u || record > 0x3fce0000u - 90u || (record & 1u)) goto out;
+    s_stop_mode_before = *(volatile uint32_t *)0x60031000u;
+    s_stop_control_before = *(volatile uint32_t *)0x600310d0u;
+    (void)raw_call1(rf, 1u); /* Pinned ROM target is ret; preserve native call. */
+    (void)raw_call2(remove, (uintptr_t)s_storage, 0u);
+    /* Native control-message allocation, outside ISR/RX callbacks. Keep native
+     * transport ownership; no packet-path or per-SDU allocation is introduced. */
+    uintptr_t message = raw_call4(alloc, 522u, 0u, 255u, 4u);
+    if (message < 0x3fc80000u || message > 0x3fce0000u - 4u || (message & 1u)) goto out;
+    *(volatile uint8_t *)message = 0u;
+    *(volatile uint16_t *)(message + 2u) = *(volatile uint16_t *)(record + 74u);
+    (void)raw_call1(send, message);
+    (void)raw_call1(cleanup, 0u);
+    if (s_in_use || lld_test_env != NULL) goto out;
+    s_stop_mode_after = *(volatile uint32_t *)0x60031000u;
+    s_stop_control_after = *(volatile uint32_t *)0x600310d0u;
+    ++s_stopped;
+    result = 0u;
+out:
+    if (result) ++s_stop_bad;
+    (void)raw_call0(leave);
+    return result;
 }
 #endif
 
@@ -232,6 +326,14 @@ bool c3_rx_owner_install(void)
             portEXIT_CRITICAL(&s_install_mux);
             return false;
         }
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+        uintptr_t stop = r_ip_funcs_p[540u / 4u];
+        if (stop != (uintptr_t)r_lld_test_stop && stop != (uintptr_t)r_lld_test_stop_hack &&
+            stop != (uintptr_t)replacement_retired_stop) {
+            portEXIT_CRITICAL(&s_install_mux);
+            return false;
+        }
+#endif
 #if C3_CIS_RE_RX_REPLACE_CLEANUP
         if (r_ip_funcs_p[500u / 4u] != (uintptr_t)r_lld_test_cleanup &&
             r_ip_funcs_p[500u / 4u] != (uintptr_t)replacement_cleanup) {
@@ -261,6 +363,12 @@ bool c3_rx_owner_install(void)
             s_cleanup = r_ip_funcs_p[500u / 4u];
             r_ip_funcs_p[500u / 4u] = (uintptr_t)replacement_cleanup;
         }
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+        if (installed && r_ip_funcs_p[540u / 4u] != (uintptr_t)replacement_retired_stop) {
+            s_stop = r_ip_funcs_p[540u / 4u];
+            r_ip_funcs_p[540u / 4u] = (uintptr_t)replacement_retired_stop;
+        }
+#endif
 #endif
 #endif
     }
@@ -270,6 +378,12 @@ bool c3_rx_owner_install(void)
 
 void c3_rx_owner_log(void)
 {
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+    ESP_LOGI("c3_rx_owner", "retired stop completed=%" PRIu32 " bad=%" PRIu32
+        " mode=%08" PRIx32 "->%08" PRIx32 " control=%08" PRIx32 "->%08" PRIx32,
+        s_stopped, s_stop_bad, s_stop_mode_before, s_stop_mode_after,
+        s_stop_control_before, s_stop_control_after);
+#endif
     ESP_LOGI("c3_rx_owner","constructor step=%" PRIu32,s_constructor_step);
     ESP_LOGI("c3_rx_owner", "static object=%08" PRIxPTR " acquired=%" PRIu32
              " released=%" PRIu32 " rejected=%" PRIu32 " in_use=%u global=%08" PRIxPTR,

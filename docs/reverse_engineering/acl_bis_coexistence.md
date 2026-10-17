@@ -477,3 +477,36 @@ session, so this is not a claim of zero total missing frames. PCM peak1675
 confirms nonzero decoded content. No observed panic/assert/watchdog. Native
 stop/EOF still modify global mode/control; shared-radio ownership of those
 operations remains the next blocker before live ACL/BIS coexistence.
+
+## Global lifecycle changes and remaining admission boundary (2026-10-18)
+
+CONFIRMED: normal-mode completion can omit its whole600310d0 clear in the
+exclusive profile (two bounded sessions501/502valid per BIS, lost0/0, clean1).
+The next image additionally reconstructs retired-only HCI stop without mode14
+or control-register writes. Its first two5s sessions delivered501valid/BIS
+and clean1 each. Completed stop count2, bad0; mode0010070f unchanged and
+control0 unchanged across each stop. Completion omission count1002, every
+observed value0. This does not qualify the behavior of nonzero control values
+or a live ACL. See validation for shutdown-count artifacts and follow-up.
+
+The native initial IP+540 ROM pointer is overridden by ble_dtm_funcs_reset
+with archive stop_hack. Archive and ROM differ in control-clear placement;
+reconstruction follows the archive's inactive branch with exact call-site
+arguments. Original active branch is not used for component static ownership.
+Unrelated native test environments still use the saved stock handler.
+
+First-event normal mode now omits its redundant mode write and refuses an
+unexpected test-control bit27 instead of clearing it. Packet-triggered bit26
+stop additionally verifies its exact queue-head token and the dispatched owner;
+timer stop retains its existing queue-head/event ownership gate. Bit26 remains
+a required owned hardware end request, not an unscoped task-side stop.
+
+UNKNOWN / next experiment prerequisites: existing ACL identity must actually
+match the backing excluded from the BIS map. Keeping idle record1 unchanged
+does not prove a newly connected ACL will use1; allocator/advertising order can
+change identity. Existing all-link-idle admission and allocation predicates
+remain. The90-byte idle witness cannot be reused unchanged for live ACL state,
+whose native counters/queue fields legitimately advance. Recover and validate
+a coexistence admission/ownership snapshot before relaxing those guards; do not
+turn the idle witness off and assume memory separation. Reservation remains9ms
+per10ms, so collision/timing qualification is still separate work.

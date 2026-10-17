@@ -1659,6 +1659,9 @@ IRAM_ATTR uintptr_t c3_rx_param_start(uintptr_t env)
                         s_mmio_before = *mode;
                         if ((s_control_before & 0x3fu) == 0x1du &&
 #if C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
+#if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
+                            !(*(volatile uint32_t *)0x600310d0u & 0x08000000u) &&
+#endif
                             !(s_mmio_before & 0x4000u)) {
 #else
                             (s_mmio_before & 0x4000u)) {
@@ -1667,7 +1670,9 @@ IRAM_ATTR uintptr_t c3_rx_param_start(uintptr_t env)
                              * assigned to undocumented format/test bits. */
                             record[0] = (uint16_t)((s_control_before & ~0x3fu) |
                                                   C3_CIS_RE_RX_FORMAT_CONTROL);
+#if !C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
                             *mode = s_mmio_before & ~0x4000u;
+#endif
                             s_control_after = record[0];
                             s_mmio_after = *mode;
 #if C3_CIS_RE_RX_CLEAR_DTM_CONTROL
@@ -1678,8 +1683,10 @@ IRAM_ATTR uintptr_t c3_rx_param_start(uintptr_t env)
                             volatile uint32_t *dtm_control =
                                 (volatile uint32_t *)0x600310d0u;
                             s_dtm_control_before = *dtm_control;
+#if !C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
                             if (s_dtm_control_before & 0x08000000u)
                                 *dtm_control = s_dtm_control_before & ~0x08000000u;
+#endif
                             s_dtm_control_after = *dtm_control;
 #endif
                             stage = 4u;

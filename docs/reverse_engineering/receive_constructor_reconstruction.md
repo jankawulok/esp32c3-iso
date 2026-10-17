@@ -148,3 +148,44 @@ profile instead of requiring set; activity format, AA/CRC, PHY and window
 programming follow the existing path. Native stop/EOF behavior is unchanged.
 This tests whether the temporary global test-mode transition can be removed;
 it neither enables ACL admission nor claims simultaneous ACL/BIS operation.
+
+## Retired-only stop reconstruction and completion control (2026-10-18)
+
+CONFIRMED static evidence, pinned archive stop_hack versus ROM:
+
+| Evidence | Arguments / effect |
+| --- | --- |
+| ble_dtm_funcs_reset +0x08..0x10 | Writes archive stop_hack to IP+540, overriding initial ROM pointer |
+| f_hci_le_test_end_cmd_handler +0x10..0x16 | Calls IP+540 without preparing arguments; a0=0 means stop accepted; nonzero follows HCI error response |
+| stop_hack +0x10..0x1a / +0xce..0xd4 | OSI+20 entry / OSI+24 exit calls, no prepared arguments |
+| +0x32..0x3a | RF+4 with a0=1; pinned target previously resolved to ret |
+| +0x3c..0x44 | Clears mode bit14, before testing state42 |
+| +0x46..0x4e | State0 inactive branch; state1 separate active stop branch |
+| +0x5e..0x6e | IP+1720 remove(object,0); native ignores returned value |
+| +0x74 | Whole-register zero at600310d0 in inactive branch; ROM does it before state branch |
+| +0x78..0x88 | Module+200 r_ke_msg_alloc with a0..a3=(522,0,255,4) |
+| +0x8a / +0xb2 | Parameter byte0=0 and halfword2=packet count; no native structure typedef inferred |
+| +0x98..0xaa | RX count is mapper(0x400)+74, read as16bits |
+| +0xb6..0xc0 | Module+224 r_ke_msg_send(parameter pointer), transfers native message ownership |
+| +0xc2..0xcc | IP+500 cleanup(0) |
+| +0xea..0xf6 | Active branch sets mode bit26 and state42=2; NOT reconstructed by retired stop |
+
+Default-OFF RX_PRESERVE_GLOBAL_CONTROL observes600310d0 at owned completion
+but omits its whole-register clear. Before either default clear or optional
+observation, require dispatched arbiter+8 to match our nonnull environment.
+Mismatch retains the reservation and reports failure. No saved register value
+is blindly restored. The diagnostic logger runs only from normal tasks.
+
+Default-OFF RX_REPLACE_RETIRED_STOP installs at IP+540 only for known ROM,
+known archive, or its own target. It requires normal-mode constructor, owned
+retirement, control preservation and replacement cleanup. Unrelated environments
+delegate the saved native handler. Our environment must be RX, state42=0,
+allocated and independently stop-retired; otherwise return the native-observed
+status12 and retain ownership. Never perform an active stop on an unretired job.
+It retains native OSI exclusion, RF helper call (requiring exact pinned target),
+remove, message transport and cleanup ordering. It omits mode/control writes.
+The native four-byte control message allocation remains in the HCI command task,
+not ISR, event callback or packet path; no per-frame allocation is added.
+Native HCI TestEnd count remains its original16-bit template-record counter,
+not a new claim about total BIS SDUs. Link checker verifies caller fingerprint,
+helper slots and reconstructed function presence; runtime receipts are separate.

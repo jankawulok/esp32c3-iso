@@ -287,7 +287,6 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     if (!c3_bis_rx_end(&finish.end)) { *receipt=finish;return false; }
     if(!c3_rx_param_probe_spare_record(false)) { *receipt=finish;return false; }
     if(!c3_activity_guard_release(true)) { *receipt=finish;return false; }
-    c3_activity_guard_log();
     c3_dtm_probe_drain();
     finish.worker_rc=c3_bis_rx_sdu_stop(stats,consume,&finish.worker_restart_ready);
     if (finish.worker_rc!=ESP_OK || !finish.worker_restart_ready || stats->pending) {
@@ -295,6 +294,14 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     }
     c3_dtm_probe_set_sink(NULL,NULL);
     finish.listener_rc=c3_bis_rx_host_listen_stop();
+    /* Keep UART diagnostics after SDU deadlines/workers are stopped. */
+    c3_activity_guard_log();
+#if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
+    c3_radio_callback_probe_control_log();
+#endif
+#if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
+    c3_rx_owner_log();
+#endif
     *receipt=finish;
     return finish.listener_rc==0;
 }

@@ -155,3 +155,12 @@ receive/reacquisition cycles passed, and499 payloads were copied through record8
 in a separate bounded run. See [integration](docs/integration.md) for
 `C3_CIS_RE_DUAL_RECORD_BASE=2` and required SDK configuration. This separates
 receive backing; active ACL admission/shared baseband control remain unfinished.
+
+### Experimental receive lifecycle without global test-mode changes
+
+Opt-in normal constructor, global-control preservation and retired-stop
+replacement remove test-mode transitions and whole-register completion clears
+from the reconstructed RX lifecycle. This remains an **ACL-idle research
+profile**, not enabled ACL/BIS coexistence. See [configuration and limits](docs/integration.md#experimental-global-control-preservation-and-retired-stop),
+[recovered stop evidence](docs/reverse_engineering/receive_constructor_reconstruction.md#retired-only-stop-reconstruction-and-completion-control-2026-10-18)
+and [validation](docs/validation.md).

@@ -750,3 +750,54 @@ Last captured running snapshot1198valid/BIS, lost0/0, decoder_errors0,
 I2S drops0/errors0, startup underrun1 unchanged. PCM peak0 in this follow-up
 (source silent); earlier bounded runs had nonzero content. Serial closed and
 receiver left running. No concurrent ACL test performed.
+
+## Scoped normal RX lifecycle qualification (2026-10-18)
+
+Environment: pinned IDF/controller from README, ESP32-C3rev0.4 over USB,
+Mac/nRF two-BIS48kHz/100byte/2M/10ms source, SDK activity count9,
+map2,3,8,4,5,6,7, normal constructor, no-reset/admission/allocation guards.
+No active ACL; no controller/PHY/RF-library replacement or calibration change.
+
+1. Completion control preservation only: image SHA256
+   6888bdb8cb8f600fef693a45ee72b9bed861d6b0c668412612f8890a631f1eef.
+   Two5s sessions501/502valid per BIS, lost0/0, decode_errors0, clean1,
+   record1 unchanged, actual record8 payloads501/502. Compact control counters
+   were not emitted by this frontend yet; qualify receive behavior, not counters.
+2. Reconstructed retired stop: image SHA256
+   f25edaea37aea6022e35c931ec604794f2b1dcda8187bbb82728475be3a4e520.
+   Two5s sessions501valid/BIS each, clean1, stop completed2/bad0.
+   Mode0010070f unchanged, control0 unchanged at each stop.1002 omitted
+   completion clears; every observed control value0. Record1 unchanged,
+   actual record8 payloads501each. Running snapshots lost0/0. Final lost5/5
+   then4/4 while new diagnostic logging preceded SDU worker shutdown.
+3. First-start writes omitted, exact packet-end queue-token/arbiter guard,
+   diagnostics moved after SDU worker stop: SHA256
+   9deeaf55b9bd96ec955b959a87d89f1befcde11a945cdf5d147d8a59dc73c6c4.
+   Two5s sessions501valid/BIS each, clean1, completed2/bad0, unchanged mode/
+   control,1002 omitted clears, record1 unchanged, record8 payloads501/500.
+   Final lost0/0 then3/3; running snapshots lost0/0; decode_errors0.
+   Startup I2S underrun1 did not grow in running snapshots. Stopped counters
+   were5and6 with drops0/errors0: diagnostics still precede the player's final
+   I2S close. These are not zero-underrun or zero-total-loss tests. Remaining
+   shutdown accounting is distinct from continuous running qualification.
+
+No observed panic/assert/watchdog or HCI completion corruption. Host receiver
+gate passed; it does not exercise native radio/assembly. All four linked checks
+passed: poll, RX admission, activity allocation and new retired-stop evidence.
+The last checks validate actual caller bytes and helper addresses, not runtime
+IP-table installation. Completed stop counters establish the exercised target.
+Raw logs, ELF and images remain /tmp artifacts, excluded from Git.
+
+CONFIRMED only for this exclusive profile with observed control0. Active ACL,
+nonzero shared control values, allocator bypasses and9ms-reservation collisions
+remain unqualified. Do not weaken idle admission based on these results alone.
+
+Continuous combined follow-up: SHA256
+cc309e914e981d0d677c7b1456950b100fefa07c7bb920fad2737316a38e5750.
+26s capture, last snapshot2200valid/BIS, lost0/0, recovered11/0,
+decode_errors0, PCM peak3657 (nonzero source content). I2S drops0/errors0,
+startup underrun1 unchanged; queue maximum3. No observed panic/assert/watchdog.
+Four linked checks passed on this exact ELF. Receiver left running, serial
+closed. Debian SSH and bluetoothctl list succeeded read-only; no ACL connection
+was attempted during BIS. Global-control observations from stopped sessions
+remain exclusive/control0 qualification only. No RF-coexistence claim.

@@ -649,3 +649,33 @@ operations remains the next blocker before live ACL/BIS coexistence.
 I2S counters: running snapshots had one startup underrun per session; each
 final stopped counter was two, with drops0/errors0. These are not zero-underrun
 tests. Raw captures and firmware remain outside Git under /tmp.
+
+## Shared test-mode lifecycle narrowed (2026-10-18)
+
+Implemented default-OFF RX_PRESERVE_GLOBAL_CONTROL and RX_REPLACE_RETIRED_STOP.
+Completion now verifies the dispatched arbiter BEFORE any control access; the
+opt-in branch observes without clearing. Retired-only stop preserves native
+HCI transport and OSI exclusion, omits mode/control writes and refuses active/
+unretired component ownership. Other native tests delegate their saved handler.
+Normal-mode first start leaves mode/control unchanged; packet end requires
+exact queue-head token, event, callback and active arbiter. Bit26 hardware stop
+remains scoped to owned radio events. No callback allocation/logging added.
+
+Three sequential bounded experiments passed repeated receive/retire/reacquire.
+The final two sessions each delivered501valid/BIS, decode_errors0, clean1,
+completed stop2/bad0, record1 unchanged.1002 completion clears omitted; observed
+control values0. Final lost0/0 then3/3; running snapshots lost0/0. See validation
+for all images, shutdown diagnostics effects and I2S startup/stop underruns.
+Full host gate and four linked checks passed. No observed panic/assert/watchdog.
+
+Next: read-only coexistence admission snapshot must verify actual live ACL ID,
+its backing exclusion, allowed manager states and native queue/arbiter ownership.
+Idle record1 preservation is not a live ACL witness. Keep existing ACL-idle
+checks and native-allocation freeze until those conditions are recovered and
+qualified. Nine-ms reservation and real collision handling are later gates;
+simultaneous ACL/BIS has not yet been enabled or demonstrated.
+
+Final continuous image reached2200valid/BIS, lost0/0, recovery11/0,
+decode_errors0, nonzero PCM peak3657. I2S drops/errors0 and startup underrun1
+unchanged across26s capture. Receiver remains running; serial closed. Debian
+SSH/Bluetooth inventory available for the next read-only ACL identity test.

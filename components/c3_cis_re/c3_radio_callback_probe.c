@@ -71,9 +71,9 @@ extern uint8_t sch_prog_env[];
 static void frame_callback(uintptr_t coarse, uintptr_t token, uintptr_t status);
 /* Read-only ownership gate for a global hardware end request. The public
  * event label alone cannot prove which native queue entry is active. */
-bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)
+static bool IRAM_ATTR queue_head_owned(uint32_t event, uint32_t expected_token)
 {
-    if (!event || s_object != (uintptr_t)lld_test_env ||
+    if (!event || !s_object || s_object != (uintptr_t)lld_test_env ||
         *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) return false;
     uint8_t consumer = *(volatile uint8_t *)(sch_prog_env + 256u);
     if (consumer >= 16u) return false;
@@ -83,17 +83,25 @@ bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)
     /* A skipped tail callback can be the last callback while the first job
      * remains active. Native queue head, not last callback token, owns deadline. */
     uint32_t token=entry[2];
-    if (!token || (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
+    if (!token || (expected_token && token != expected_token) ||
+        (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
     const c3_radio_job_t *job = &s_pool.jobs[token & C3_RADIO_TOKEN_MASK];
     return job->token == token && job->state == C3_RADIO_JOB_QUEUED &&
         job->native_pending && s_metadata[token & C3_RADIO_TOKEN_MASK].event == event;
+}
+
+bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)
+{
+    return queue_head_owned(event, 0u);
 }
 
 bool IRAM_ATTR c3_radio_callback_probe_packet_end_allowed(void)
 {
     if (!s_in_callback || !s_current_token || (s_current_token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
     const c3_radio_job_t *job = &s_pool.jobs[s_current_token & C3_RADIO_TOKEN_MASK];
-    return job->token == s_current_token && job->state == C3_RADIO_JOB_QUEUED;
+    return job->token == s_current_token && job->state == C3_RADIO_JOB_QUEUED &&
+        queue_head_owned(s_metadata[s_current_token & C3_RADIO_TOKEN_MASK].event,
+                         s_current_token);
 }
 
 bool IRAM_ATTR c3_radio_callback_probe_metadata(uintptr_t activity,
@@ -138,6 +146,30 @@ static inline bool IRAM_ATTR cursor_read(uint8_t *cursor)
     return *cursor < 10u;
 }
 
+#if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
+static DRAM_ATTR uint32_t s_control_preserved, s_control_nonzero, s_control_last;
+#endif
+
+static bool IRAM_ATTR completion_control(void)
+{
+    /* A global clear may only belong to our currently dispatched arbiter.
+     * Check BEFORE the MMIO write, not just the later remove receipt. */
+    if (!s_object || s_object != (uintptr_t)lld_test_env ||
+        *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) {
+        ++s_completion_bad;
+        return false;
+    }
+#if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
+    uint32_t value = *(volatile uint32_t *)0x600310d0u;
+    ++s_control_preserved;
+    if (value) ++s_control_nonzero;
+    s_control_last = value;
+#else
+    *(volatile uint32_t *)0x600310d0u = 0u;
+#endif
+    return true;
+}
+
 static bool IRAM_ATTR complete_owned(uint32_t token, uintptr_t status)
 {
     /* Normal RX EOF only. Stop-state2 stays with the qualified native handler.
@@ -148,7 +180,7 @@ static bool IRAM_ATTR complete_owned(uint32_t token, uintptr_t status)
         ++s_completion_bad;
         return false;
     }
-    *(volatile uint32_t *)0x600310d0u = 0u;
+    if (!completion_control()) return false;
     register uintptr_t av0 __asm__("a0") = s_object;
     register uintptr_t av1 __asm__("a1") = 1u;
     __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
@@ -428,7 +460,9 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
          * deliberately deferred until AFTER the native end handler. */
         s_dispatch_cleared = false;
         s_in_callback = true;
-        *(volatile uint32_t *)0x600310d0u = 0u;
+        if (!completion_control()) {
+            ++s_group_bad; s_in_callback = false; return;
+        }
         register uintptr_t av0 __asm__("a0") = s_object;
         register uintptr_t av1 __asm__("a1") = 1u;
         __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
@@ -576,8 +610,18 @@ void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
     out[4] = s_retired; out[5] = s_retire_bad;
 }
 
+void c3_radio_callback_probe_control_log(void)
+{
+#if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
+    ESP_LOGI("c3_radio_jobs", "control clear omitted=%" PRIu32
+             " nonzero=%" PRIu32 " last=%08" PRIx32,
+             s_control_preserved, s_control_nonzero, s_control_last);
+#endif
+}
+
 void c3_radio_callback_probe_log(void)
 {
+    c3_radio_callback_probe_control_log();
     ESP_LOGI("c3_radio_jobs","scheduled BIS labels=%u/%u/%u/%u active=%u",
         s_pool.jobs[0].spec.bis_index,s_pool.jobs[1].spec.bis_index,
         s_pool.jobs[2].spec.bis_index,s_pool.jobs[3].spec.bis_index,s_pool.active_count);

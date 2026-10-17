@@ -41,3 +41,6 @@ bool c3_radio_callback_probe_deadline_owned(uint32_t event);
 
 /* Error-only component counter snapshot. */
 void c3_radio_callback_probe_fault_observation(uint32_t out[6]);
+
+/* Normal-task diagnostic only; never call from radio callbacks. */
+void c3_radio_callback_probe_control_log(void);
