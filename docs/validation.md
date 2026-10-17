@@ -449,3 +449,27 @@ and OFF, no compiler warnings observed. Final local build cache has option OFF.
 No flash or hardware execution for this change, no hardware crashes/asserts
 encountered. Next experiment remains shared-state/activity ownership recovery;
 this switch alone cannot run simultaneous ACL/BIS.
+
+
+### Explicit mapped radio-job preparation, 2026-10-17
+
+CONFIRMED static: current recovery backing0..7 exhausts its eight configured
+records; ACL link1 uses the same per-link record namespace. Native allocator IP
+relocations+0x4ac/+0x4b0, ROM get/free-set, and PA-sync caller publication inspected.
+The selector mutates logical fields/MMIO but does not itself publish a nonzero
+state64; no callable allocator ABI or custom state value introduced. SDK C3
+Kconfig admits1..10; allocating higher backing records remains unqualified.
+
+Added component-only mapped-job prepare entry point; no live callsite. Default
+prepare/set/adjacent retain original1..N identity restrictions. Host seven-job
+fixture validates noncontiguous namespace use (records2..8), program byte24,
+wrong identity rejection, exact RX claim/cursor retirement, blocked premature
+release, EOF/native retirement and complete group release. Invalid masks,
+duplicate/out-of-range IDs and legacy mismatch leave the pool unchanged.
+
+Full receiver host gate PASS; focused updated seven-job test also PASS under
+AddressSanitizer/UndefinedBehaviorSanitizer and warnings-as-errors. C3 default
+continuous BAP player build PASS, no compiler warnings observed. Hardware not
+flashed/executed for this change. No claim of mapped hardware record allocation,
+ACL/BIS coexistence or improved playback loss. Next experiment is serialized
+native activity publication/release before activating this metadata path.

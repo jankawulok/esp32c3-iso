@@ -16,9 +16,10 @@ static c3_radio_job_t *JOB_IRAM find_job(c3_radio_jobs_t *pool, uint32_t token)
 }
 
 static bool JOB_IRAM prepare_layout(c3_radio_jobs_t *pool,
-                                       const c3_radio_job_spec_t *specs, unsigned count, unsigned stride)
+                                       const c3_radio_job_spec_t *specs, unsigned count, unsigned stride, uint16_t available)
 {
-    if (!pool || pool->rx_owner_token || !specs || (count<2u || count>C3_RADIO_JOB_CAPACITY)) return false;
+    if (!pool || pool->rx_owner_token || !specs || (count<2u || count>C3_RADIO_JOB_CAPACITY) ||
+        !available || (available & ~UINT16_C(0x03fe))) return false;
     for (unsigned i=0;i<C3_RADIO_JOB_CAPACITY;++i) {
         c3_radio_job_state_t state=pool->jobs[i].state;
         if (pool->jobs[i].native_pending ||
@@ -32,7 +33,8 @@ static bool JOB_IRAM prepare_layout(c3_radio_jobs_t *pool,
               (uint16_t)specs[i].payload_count!=specs[i].bis_counter ||
               specs[i].payload_count!=specs[0].payload_count)) ||
             specs[i].bis_counter!=specs[0].bis_counter || specs[i].subevent!=subevent ||
-            specs[i].activity<1u || specs[i].activity>count ||
+            specs[i].activity<1u || specs[i].activity>=10u ||
+            !(available & (UINT16_C(1)<<specs[i].activity)) ||
             specs[i].coarse>0x0fffffffu || specs[i].fine>=625u || specs[i].channel>36u || specs[i].bis_index>31u || specs[i].copy_index>2u)
             return false;
         for (unsigned j=0;j<i;++j)
@@ -57,12 +59,20 @@ static bool JOB_IRAM prepare_layout(c3_radio_jobs_t *pool,
 bool JOB_IRAM c3_radio_jobs_prepare_set(c3_radio_jobs_t *pool,
                                       const c3_radio_job_spec_t *specs, unsigned count)
 {
-    return prepare_layout(pool,specs,count,count==2u?2u:1u);
+    if(count<2u || count>C3_RADIO_JOB_CAPACITY)return false;
+    return prepare_layout(pool,specs,count,count==2u?2u:1u,
+                          (uint16_t)((1u<<(count+1u))-2u));
+}
+
+bool JOB_IRAM c3_radio_jobs_prepare_mapped(c3_radio_jobs_t *pool,
+    const c3_radio_job_spec_t *specs,unsigned count,uint16_t available_activity_mask)
+{
+    return prepare_layout(pool,specs,count,count==2u?2u:1u,available_activity_mask);
 }
 bool JOB_IRAM c3_radio_jobs_prepare_adjacent(c3_radio_jobs_t *pool,
                                            const c3_radio_job_spec_t specs[2])
 {
-    return prepare_layout(pool,specs,2u,1u);
+    return prepare_layout(pool,specs,2u,1u,UINT16_C(6));
 }
 
 bool JOB_IRAM c3_radio_jobs_prepare(c3_radio_jobs_t *pool,

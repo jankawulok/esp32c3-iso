@@ -2,6 +2,7 @@
 #include "c3_radio_group.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 int main(void)
 {
     _Static_assert(C3_RADIO_JOB_CAPACITY==8u,"recovery test needs eight component slots");
@@ -24,5 +25,43 @@ int main(void)
     assert(c3_radio_group_can_release(&group,&pool));assert(c3_radio_group_released(&group,&pool,true));
     assert(c3_radio_jobs_prepare_set(&pool,specs,7));c3_radio_job_action_t action;
     assert(!c3_radio_jobs_frame(&pool,old,0,&action));
+    /* Mapped records leave record1 to a hypothetical ACL owner. This is only
+     * the component model; the test never allocates controller activity IDs. */
+    c3_radio_jobs_t mapped={0},before=mapped;
+    c3_radio_group_t mapped_group={0};
+    for(unsigned i=0;i<7;i++)specs[i].activity=(uint8_t)(i+2u);
+    assert(!c3_radio_jobs_prepare_set(&mapped,specs,7));
+    assert(!memcmp(&mapped,&before,sizeof mapped));
+    assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0xfeu));
+    assert(!memcmp(&mapped,&before,sizeof mapped));
+    assert(c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
+    assert(c3_radio_group_begin(&mapped_group,&mapped));
+    assert(c3_radio_group_acquire(&mapped_group,true));
+    for(unsigned i=0;i<7;i++) {
+        uint32_t token=mapped.jobs[i].token;
+        uint8_t image[C3_RADIO_PROGRAM_BYTES];
+        assert(c3_radio_jobs_program_image(&mapped,token,0x40380000,750,5,image));
+        assert(image[24]==i+2u);
+        assert(c3_radio_jobs_queued(&mapped,token));
+        assert(!c3_radio_jobs_rx_claim(&mapped,token,1,1));
+        assert(c3_radio_jobs_rx_claim(&mapped,token,1,(uint8_t)(i+2u)));
+        assert(c3_radio_jobs_frame(&mapped,token,0,&action));
+        assert(action.activity==i+2u);
+        assert(!c3_radio_jobs_released(&mapped,token,true));
+        assert(!c3_radio_jobs_rx_retired(&mapped,token,1));
+        assert(c3_radio_jobs_rx_retired(&mapped,token,2));
+        assert(c3_radio_group_eof(&mapped_group,&mapped,token,0));
+        assert(c3_radio_group_retire(&mapped_group,&mapped,token,true));
+    }
+    assert(c3_radio_group_can_release(&mapped_group,&mapped));
+    assert(c3_radio_group_released(&mapped_group,&mapped,true));
+    before=mapped;
+    assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fdu)); /* reserved0 */
+    assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x5fcu)); /* outside bound */
+    specs[6].activity=specs[0].activity;
+    assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
+    specs[6].activity=255u;
+    assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
+    assert(!memcmp(&mapped,&before,sizeof mapped));
     puts("radio_seven: PASS");
 }

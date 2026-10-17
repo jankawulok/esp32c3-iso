@@ -115,3 +115,65 @@ existing default reset branch. This does not emulate controller hardware.
 Default playback behavior is preserved when the option is OFF. A no-reset
 non-idle failure is expected until activity release/ownership can be handled
 without the reset; it is evidence to inspect, not permission to force reuse.
+
+
+## Activity identity and native allocation follow-up
+
+CONFIRMED current two-BIS recovery uses scratch/template radio record0 and seven
+live program records1..7 (`c3_rx_param_probe_dual_specs/dual_backing`). Those
+records are copied only after checking all `lld_con_env[0..9]` are NULL and each
+logical state is zero. The job core also formerly restricted record IDs to1..N.
+A normal ACL start derives its radio-record address from the link identifier
+(times90); the earlier baseline used link1. Therefore removing only the ACL-idle
+check could alias the current record1. This is a software ownership conflict,
+not evidence that the radio cannot share events.
+
+With eight configured records, the current scratch-plus-seven layout leaves no
+additional independent record for ACL. Keeping that layout would need at least
+nine records plus nonoverlapping assignments. SDK C3 Kconfig permits1..10 maximum
+activities (help text estimates828bytes per instance). This is configuration
+capacity evidence, not qualification of record8/9, a RAM measurement, or proof
+that increasing the setting alone enables coexistence. Reducing the concurrent
+record footprint is another route, requiring queue-lifetime analysis.
+
+Recovered native free-slot boundary, without calling it or adding a prototype:
+
+- `ip_funcs.o` relocations+0x4ac/+0x4b0 identify activity_free_get/free_set.
+- Revision3 ROM get0x4002c5a8 scans manager records at stride68, statebyte64,
+  against the configured count from platform optionsbyte13. It writes the
+  selected index through its input pointer, zeroes24bytes at logical+40,
+  initializes halfwords and clears a per-index MMIO word. It calls module-table
+  entries+472/+512. Return0/7 follows in-range/exhaustion in the inspected body.
+  Crucially, that body does not write a nonzero logical statebyte64.
+- Archive PA-create-sync handler+0xde calls the slot through the verified IP
+  table and passes a stack-byte address. After success it explicitly stores14
+  at the selected logical record+64 (handler+0x100). This establishes a separate
+  caller publication step;14 is evidenced for that PA operation, not a valid
+  new custom activity type.
+- ROM free_set0x4002c698 clears the per-index MMIO word and statebyte64, then
+  tail-dispatches through IP+1780 with logical record+12. It is not a harmless
+  bitmap operation. Other state/helper side effects and serialization remain
+  to be recovered before reuse.
+
+Thus activity_free_get is **not** a read-only query or, by itself, a reservation
+primitive for our component. Do not call it from application/ISR code on the basis
+of its name. Current zero-state checks also do not reserve records against later
+native allocation; a coexistence path needs proper serialized publication and
+release. No undocumented state value was invented.
+
+### Component job mapping boundary
+
+Added `c3_radio_jobs_prepare_mapped()` for explicit record IDs with an externally
+provided allowed mask(bits1..9). It validates/stages only component-owned job
+metadata; it does not allocate/claim logical controller state or access MMIO.
+Existing legacy producers still validate their original1..N mappings and never
+call this entry point. Callback token indices remain independent of radio IDs.
+Zero/template0, duplicate/disallowed/out-of-range IDs, outstanding RX claims and
+unretired jobs remain rejected transactionally.
+
+A seven-job host test uses records2..8 while leaving record1 unused, exercises
+program byte24, exact RX identity claims, EOF/native retirement and full group
+release. This is an offline model of a possible layout, not proof those records
+are free or mapped on the current eight-activity device. AddressSanitizer and
+UndefinedBehaviorSanitizer pass. The live backing writers still hardcode1..7;
+remapping them is deferred until native ownership is understood.

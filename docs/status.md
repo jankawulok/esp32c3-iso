@@ -441,3 +441,21 @@ both policies and verify busy refusal, idle success, reset/refusal behavior and
 unchanged outputs on rejection. No firmware was flashed; playback undisturbed.
 Next unresolved boundary: event-scoped shared mode/control and independent
 activity ownership before a bounded receive-in-ACL-gap hardware experiment.
+
+
+## Activity mapping preparation, 2026-10-17
+
+Found an additional coexistence boundary: current two-BIS recovery uses template0
+and records1..7; baseline ACL link1 would conflict with record1. Eight configured
+records leave no separate spare with this layout. SDK configuration permits up
+to10, but higher records and RAM/ownership are not yet qualified. Native free-slot
+selection mutates logical/MMIO state and does not itself mark state64 occupied;
+a PA callsite publishes that separately. No native allocator call or guessed
+state/prototype was introduced.
+
+Added an unused-by-live-code explicit mapped job preparation API. Legacy mapping
+restrictions remain. Host tests exercise seven jobs on2..8 with exact identity,
+queue/claim retirement and group release; sanitizer check passes. This prepares
+the component metadata boundary only, not controller allocation or coexistence.
+Next: serialized native activity publication/release, then event-scoped shared
+control before bounded live scheduling. No flash; current playback unchanged.

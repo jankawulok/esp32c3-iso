@@ -52,6 +52,16 @@ typedef struct {
 /* Offline/component ownership preparation. Count2 is first/third; count3
  * is first/middle/third, with distinct activity identities. Count4 adds logical control slot3. Neither count3 nor count4
  * reserve native backing or authorize a radio submission. */
+/* Offline/shared-owner preparation boundary: explicit noncontiguous record IDs.
+ * Mask bits1..9 describe records independently claimed/validated by the caller;
+ * zero/template record0 is never allowed. This function only validates/stages
+ * component jobs. It does NOT read or reserve controller slots, map exchange
+ * memory, prevent native allocator reuse or authorize hardware coexistence.
+ * Same subevent convention as prepare_set (count2:0/2, otherwise0..N-1).
+ * Existing pool/token/claim/retirement checks and transactional failure remain.
+ * No current live producer calls this experimental entry point. */
+bool c3_radio_jobs_prepare_mapped(c3_radio_jobs_t *pool,
+    const c3_radio_job_spec_t *specs,unsigned count,uint16_t available_activity_mask);
 bool c3_radio_jobs_prepare_set(c3_radio_jobs_t *pool,
                                const c3_radio_job_spec_t *specs, unsigned count);
 bool c3_radio_jobs_prepare(c3_radio_jobs_t *pool,
