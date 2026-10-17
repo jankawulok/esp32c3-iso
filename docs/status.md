@@ -523,3 +523,14 @@ Restored established reset handoff with unlimited playback.1400valid/BIS,
 lost0/0, recovery2/1, decoder errors0, I2S drops/errors0; user confirms sound.
 Serial closed. Next: locate downstream no-reset refusal without weakening
 ownership guards. Concurrent ACL/BIS remains unproven.
+
+### No-reset refusal narrowed to native admission, 2026-10-17
+
+CONFIRMED static evidence: enhanced HCI RX-test handler calls IP+1292
+(`r_llm_no_activity`); any nonzero logical state, including retained scan6,
+selects Command Disallowed12 before the replacement constructor. LIKELY live
+cause; added failure-only task logs distinguishing listener, owner installation
+and HCI submit/receipt, plus constructor counters. No guard bypass or native
+state write. Full receiver host gate and player build PASS; not flashed. Working
+unlimited stereo playback firmware remains running. Next: bounded diagnostic
+confirmation, then a scoped startup design retaining normal ACL admission.

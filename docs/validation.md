@@ -580,3 +580,8 @@ flash PASS. Live capture reached1400 valid frames per BIS, lost0/0, recovery2/1,
 decode_errors0, nonzero PCM peak13749, I2S drops/errors0 and one unchanged
 startup underrun. User confirmed audible playback. Serial closed; continuous
 playback left running, 12dB amplifier gain and unity PCM unchanged.
+
+Failure receipt diagnostics2026-10-17: full receiver host gate PASS and C3
+player build PASS after adding normal-task failure-only RX-open logging. No
+callback/ISR changes or new real-time allocation. No flash or live claim for
+these diagnostics; previous working continuous playback remains installed.

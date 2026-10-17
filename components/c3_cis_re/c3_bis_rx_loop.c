@@ -216,12 +216,25 @@ bool c3_bis_rx_open(unsigned channel,unsigned phy,c3_bis_rx_open_t *receipt)
     c3_bis_rx_open_t opened={0};
     opened.listener_rc=c3_bis_rx_host_listen_start();
     opened.listener_installed=opened.listener_rc==0;
-    if (!opened.listener_installed) { *receipt=opened;return false; }
+    if (!opened.listener_installed) {
+        ESP_LOGE("c3_bis_rx_loop","RX open listener refused rc=%d",opened.listener_rc);
+        *receipt=opened;return false;
+    }
 #if C3_CIS_RE_RX_STATIC_OWNER
     opened.owner_installed=c3_rx_owner_install();
-    if (!opened.owner_installed) { *receipt=opened;return false; }
+    if (!opened.owner_installed) {
+        ESP_LOGE("c3_bis_rx_loop","RX open static owner installation refused");
+        *receipt=opened;return false;
+    }
 #endif
     bool ready=c3_bis_rx_start(channel,phy,&opened.start);
+    if (!ready) {
+        ESP_LOGE("c3_bis_rx_loop","RX open HCI start refused submit=%d confirmed=%u result=0x%08lx",
+            opened.start.submit_rc,(unsigned)opened.start.confirmed,(unsigned long)opened.start.result);
+#if C3_CIS_RE_RX_STATIC_OWNER
+        c3_rx_owner_log();
+#endif
+    }
     *receipt=opened;
     return ready;
 }

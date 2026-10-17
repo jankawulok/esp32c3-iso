@@ -316,3 +316,24 @@ Lifecycle poll capture separately confirmed all eight tags on btController,
 including post-reset/RX tags. It preserves native dispatch and provides no
 command serialization or allocator ownership guarantee. Actual ACL coexistence
 still requires record mapping/publication and event-scoped baseband ownership.
+
+### Downstream HCI receive-test admission, 2026-10-17
+
+CONFIRMED static chain in the pinned controller archive: relocation at IP table
++0x50c resolves to `r_llm_no_activity`. `f_hci_le_enh_rx_test_cmd_handler`
++0x10 loads that slot, +0x1a calls it, and +0x1c..0x1e selects status12
+(Command Disallowed) when it returns zero. The constructor slot+536 is reached
+only later at+0x66..0x6e. ROM `r_llm_no_activity` at0x4002b944 reads configured
+count from platform getter+56/result+13, then logical table via p_llm_env+8,
+stride68/state+64; any nonzero state exits with false at0x4002b972..0x4002b994.
+Thus stopped state6 is sufficient to fail this stock gate even if no radio job
+is active. No prototype, state write or global admission override was added.
+
+LIKELY explanation of source-present no-reset stream-stage6 refusal: HCI RX
+start is rejected before the replacement constructor. Existing stream receipt
+does not distinguish listener, owner installation and HCI failure in its log.
+Added task-side failure-only logging at those three boundaries, including
+submit/confirmed/result and existing constructor counters. Hardware confirmation
+is still required; do not describe the inferred live status as observed.
+Any future bypass must be scoped to the owned experimental startup and preserve
+ordinary HCI/ACL admission; globally returning true from no_activity is unsafe.
