@@ -1,0 +1,94 @@
+# Native ACL reservation calculation
+
+## Evidence and scope
+
+2026-10-18, CONFIRMED static instruction/data flow in the pinned C3 archive:
+IDF `fff9895c82d744c7237be8847347bdd1b07c6643`, controller `51d9dfd`,
+archive SHA256 `2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`.
+Last hardware revision observed: v0.4. No hardware test, flash, native call,
+controller mutation or new ABI declaration in this investigation.
+Offsets below are function-relative objdump offsets with archive relocations.
+Raw field names deliberately avoid assigning unverified protocol meanings.
+
+## Base calculation
+
+`r_lld_con_evt_time_update` obtains `lld_con_env[ID]` as its environment.
+At +96..aa it computes `S = u16(env+136) + 150 + u16(env+138)`.
+At +14a..166 it stores `2*S + u16(sdk_cfg_priv_opts+50)` to both
+`env+92` and `env+16`. The latter is the scheduler duration, in half-microseconds
+(HUS), consumed by ACL start. Subsequent configuration branches can overwrite it:
+
+- platform getter(+56), returned byte+21 == 0: retains that base result here.
+- byte == 1: +204..218 caps it against `1250 * s1`, then optional preference
+  object(+12/+16) logic at +25c..298 may replace it with another multiple of1250.
+- other byte values: +29c..2e0 derives limits from env+118/+120 and stores a
+  multiple of1250. Exact configuration enum meanings remain UNKNOWN.
+
+`s1` also depends on interval-like env+100, `rwip_prog_delay`, raw env+132 flags,
+env+122, `p_lld_env+212` and env+116. Do not simplify these branches into a
+universal packet-duration formula. Earlier +26..70 can raise env+136/+138 to2704
+for raw PHY indices2/3; optional IP+848 can subsequently limit those fields.
+The semantic labels and complete legal index domains need separate validation.
+
+## ECO overwrite — important for proposed reductions
+
+`r_lld_con_evt_time_update_eco` first calls the base function at +16.
+It obtains the same platform getter(+56); only if returned byte+21 == 0 does
+it run +30..82:
+
+```text
+index = u8(env+147)
+if index == 3: index = 2
+F = u16(fixed_tx_time + 2*index)
+R = max(2500, 2*(max(u16(env+136), u16(env+138)) + 150 + F)
+              + u16(sdk_cfg_priv_opts+50))
+u32(env+92) = R
+u32(env+16) = R
+```
+
+This is transcription of data flow, not a callable implementation or a complete
+PHY timing specification. The floor2500HUS equals1250us. This is a SOFTWARE
+policy on this branch, not evidence of an immutable hardware limit. ECO then
+passes the low16bits of this result to IP+1836 (+84..9c), matching the base
+notification call shape. Archive relocations also reference the ECO wrapper
+from patch setup; the active runtime pointer and branch still need capture.
+
+Thus a smaller preferred limit in the base function does not establish a
+smaller final reservation on this ECO branch. Neither a1ms reservation nor
+arbitrarily editing env+16 is justified. The earlier observed5372..5374HUS ACL
+reservation is consistent with a data-dependent calculation; this audit does
+not reproduce it without its raw inputs.
+
+## Existing preference path
+
+`hci_vs_set_pref_slave_evt_dur_cmd_handler` +50..62 reads a parameter halfword
+at+2 and normalizes parameter byte+4 to boolean; it passes internal ID and
+those two values to IP+896. The relocation identifies the target as
+`r_lld_con_pref_slave_evt_dur_set`.
+
+The setter saves input a1 to env+116 at +3a, calls IP+844 at +40..44, then
+replaces bit13 of env+132 with shifted input a2 at +46..54. It uses native
+critical-section entries and an existing-environment check. Symbol naming is
+not sufficient evidence for units, HCI opcode, public handle conversion,
+legal range or safe use during BIS. No prototype or command is added.
+The call occurs BEFORE the flag update: do not assume the update call observes
+the new bit13 value. This ordering should be retained in any future analysis.
+
+`r_lld_con_evt_duration_min_get` +18..28 returns env+92 (or zero if absent)
+inside native critical entry/exit. Despite its name it reports the stored
+calculated field, not an independently proven hardware minimum.
+
+## Consequences and next experiment
+
+CONFIRMED: there are native software controls and configuration-dependent
+reservation rules. DISPROVEN as a general assumption: a preference setter
+necessarily forces a1ms final reservation. UNKNOWN: the active branch and
+minimum safe reservation for our connection profile, and simultaneous ACL/BIS
+radio ownership. Existing ACL-idle guards remain enabled.
+
+When hardware is available, capture the active timing-update target, getter
+byte+21 and raw inputs above alongside `c3_coex_acl_timing_capture`, under one
+coherent read-only observation. Compare the derived ECO result to observed
++16/+92 before proposing any bounded parameter change. Reducing data length or
+changing PHY is a hypothesis until that comparison succeeds. A short software
+reservation alone does not qualify the shared baseband or packet-owner path.

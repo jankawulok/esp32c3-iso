@@ -1126,3 +1126,13 @@ Existing native ACL insertion evidence also shows5372..5374HUS occupancy
 (about2.69ms), exceeding current BIS gaps. This is not a universal minimum or
 RF airtime. Future admission must use measured native parameters rather than
 assuming a1ms ACL event or silently reducing its reservation.
+
+## 2026-10-18 — Native ACL duration calculation audit
+
+CONFIRMED static: recovered base and ECO reservation writers, getter and
+preference setter data flow. On getter byte+21==0 the ECO wrapper recomputes
+duration and enforces2500HUS(1250us), so a smaller base preference need not
+reduce final occupancy. This is software policy, not a hardware impossibility.
+Active runtime branch/raw inputs remain UNKNOWN. No native writes, new ABI,
+guard changes, flash or RF test. Hardware/source access remains unavailable.
+See [evidence and next observation](reverse_engineering/acl_reservation_duration.md).

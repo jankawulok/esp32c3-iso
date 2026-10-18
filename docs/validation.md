@@ -1353,3 +1353,17 @@ UNKNOWN. Fresh pinned archive disassembly confirms it. See
 IDF/controller/archive pins unchanged; target build and full host gate pass.
 No flash or crashes: hardware/source access unavailable. Next: native timing
 capture and fresh ISR ACL-binding qualification before mixed radio admission.
+
+## 2026-10-18 — Native ACL duration calculation audit
+
+CONFIRMED static: recovered base and ECO reservation writers, getter and
+preference setter data flow. On getter byte+21==0 the ECO wrapper recomputes
+duration and enforces2500HUS(1250us), so a smaller base preference need not
+reduce final occupancy. This is software policy, not a hardware impossibility.
+Active runtime branch/raw inputs remain UNKNOWN. No native writes, new ABI,
+guard changes, flash or RF test. Hardware/source access remains unavailable.
+See [evidence and next observation](reverse_engineering/acl_reservation_duration.md).
+
+Validation for this documentation-only step: full receiver host gate PASS;
+`git diff --check` PASS. Target sources unchanged; no new firmware build or
+hardware qualification claimed.
