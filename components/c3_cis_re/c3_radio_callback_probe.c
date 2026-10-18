@@ -800,3 +800,23 @@ bool c3_radio_callback_probe_retired_specs(c3_radio_job_spec_t specs[7])
     return true;
 }
 #endif
+
+#if C3_CIS_RE_SPLIT_CANCEL_COPIES
+static portMUX_TYPE s_cancel_mux=portMUX_INITIALIZER_UNLOCKED;
+void c3_split_radio_accept(uint32_t event,uint16_t counter,uint32_t anchor_coarse,
+    uint32_t anchor_fine,uint8_t bis,uint8_t copy)
+{
+    if(!event || !bis || bis>2u || copy>1u || xPortInIsrContext())return;
+    portENTER_CRITICAL(&s_cancel_mux);
+    unsigned source=(bis-1u)*3u+copy;
+    const c3_radio_packet_metadata_t *m=&s_metadata[source];
+    if(c3_split_radio_running(s_object) && s_group.count==7u &&
+       m->event==event && m->bis_counter==counter && m->bis_index==bis && m->copy_index==copy &&
+       m->anchor_coarse==anchor_coarse && m->anchor_fine==anchor_fine) {
+        uint8_t mask=c3_radio_group_cancel_candidates(&s_group,&s_pool,s_group.token[source]);
+        for(unsigned i=0;i<6u;i++)if(mask&(1u<<i))
+            if(!c3_split_radio_cancel(s_object,s_group.token[i],&s_pool,&s_group))break;
+    }
+    portEXIT_CRITICAL(&s_cancel_mux);
+}
+#endif

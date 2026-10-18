@@ -1,5 +1,7 @@
 #include "c3_native_receiver_stream.h"
 #include "c3_bt_probe.h"
+#include "c3_split_radio.h"
+#include "c3_dtm_probe.h"
 #include "c3_rx_param_probe.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -39,6 +41,14 @@ static void packet(const uint8_t *payload,unsigned bytes,uint32_t event,
     /* Invalid encoded metadata is not source activity. Valid duplicates/late
      * copies and local backpressure still prove that the source is present. */
     if(offered==C3_BIS_ENCODED_REJECTED){++s->rejected_packets;return;}
+#if C3_CIS_RE_SPLIT_CANCEL_COPIES
+    /* This stream admits unencrypted BIGInfo only. Offer acceptance follows
+     * CRC-qualified capture, router shape/identity checks and SDU retention.
+     * Backpressure/rejected/late offers cannot authorize dropping RF copies. */
+    if(offered==C3_BIS_ENCODED_ACCEPTED || offered==C3_BIS_ENCODED_DUPLICATE)
+        c3_split_radio_accept(event,counter,anchor_coarse,anchor_fine,
+            c3_dtm_probe_current_bis(),c3_dtm_probe_current_copy());
+#endif
     ++s->audio_packets;s->last_audio_us=esp_timer_get_time();
 }
 static void consume(void *context)

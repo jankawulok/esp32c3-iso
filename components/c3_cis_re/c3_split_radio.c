@@ -15,9 +15,9 @@ static DRAM_ATTR _Alignas(4) uint32_t s_nodes[7][33];
 static DRAM_ATTR c3_radio_job_spec_t s_specs[7];
 static DRAM_ATTR uint32_t s_tokens[7];
 static DRAM_ATTR uintptr_t s_parent;
-static DRAM_ATTR uint8_t s_started,s_retired,s_accepted;
+static DRAM_ATTR uint8_t s_started,s_retired,s_accepted,s_canceled;
 static DRAM_ATTR bool s_live,s_committed,s_fault;
-static DRAM_ATTR uint32_t s_groups,s_starts,s_releases,s_rejects,s_insert_rc,s_insert_slot;
+static DRAM_ATTR uint32_t s_groups,s_starts,s_releases,s_rejects,s_insert_rc,s_insert_slot,s_cancel_count,s_cancel_bis[2];
 static portMUX_TYPE s_mux=portMUX_INITIALIZER_UNLOCKED;
 static uint32_t IRAM_ATTR insert_raw(uintptr_t object)
 {
@@ -26,10 +26,10 @@ static uint32_t IRAM_ATTR insert_raw(uintptr_t object)
         "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     return (uint32_t)a0;
 }
-static uint32_t IRAM_ATTR remove_raw(uintptr_t object)
+static uint32_t IRAM_ATTR remove_raw(uintptr_t object,uintptr_t mode)
 {
     register uintptr_t a0 __asm__("a0")=object;
-    register uintptr_t a1 __asm__("a1")=1u;
+    register uintptr_t a1 __asm__("a1")=mode;
     __asm__ volatile("call __real_r_sch_arb_remove" : "+r"(a0),"+r"(a1) : :
         "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     return (uint32_t)a0;
@@ -42,7 +42,7 @@ static int IRAM_ATTR index_of(uintptr_t object)
 static void IRAM_ATTR started(uintptr_t object)
 {
     int i=index_of(object);
-    if(i<0 || !s_live || !s_committed || s_fault || (s_started&(1u<<i)) ||
+    if(i<0 || !s_live || !s_committed || s_fault || ((s_started|s_canceled)&(1u<<i)) ||
        !(s_accepted&(1u<<i)) || s_parent!=(uintptr_t)lld_test_env ||
        *(volatile uint32_t *)(sch_arb_env+8u)!=object) {s_fault=true;++s_rejects;return;}
     s_started|=(uint8_t)(1u<<i);++s_starts;
@@ -64,7 +64,7 @@ static void IRAM_ATTR canceled(uintptr_t object)
 bool IRAM_ATTR c3_split_radio_running(uintptr_t parent)
 { return s_live && parent==s_parent; }
 bool IRAM_ATTR c3_split_radio_retired(uintptr_t parent)
-{ return c3_split_radio_running(parent) && s_committed && !s_fault && s_started==127u && s_retired==127u; }
+{ return c3_split_radio_running(parent) && s_committed && !s_fault && (s_started|s_canceled)==127u && s_retired==127u; }
 bool IRAM_ATTR c3_split_radio_active(uintptr_t parent,uintptr_t active)
 {
     if(!c3_split_radio_running(parent) || !s_committed || s_fault)return false;
@@ -85,7 +85,7 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
     c3_split_plan_t plan;
     if(!c3_split_plan_build(specs,0u,2300u,2700u,&plan))return false;
     portENTER_CRITICAL(&s_mux);
-    s_parent=parent;s_started=s_retired=s_accepted=0u;s_committed=false;s_live=true;
+    s_parent=parent;s_started=s_retired=s_accepted=s_canceled=0u;s_committed=false;s_live=true;
     for(unsigned i=0;i<7u;i++) {
         s_specs[i]=specs[i];s_tokens[i]=0u;
         for(unsigned j=0;j<33u;j++)s_nodes[i][j]=0;
@@ -124,17 +124,53 @@ bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
     if(i>=7u || s_tokens[i]!=token || !(s_started&(1u<<i)) || (s_retired&(1u<<i)))return false;
     uintptr_t before=*(volatile uint32_t *)(sch_arb_env+8u);
     if(before && before!=(uintptr_t)s_nodes[i] && !c3_split_radio_active(parent,before))return false;
-    uint32_t rc=remove_raw((uintptr_t)s_nodes[i]);
+    uint32_t rc=remove_raw((uintptr_t)s_nodes[i],1u);
     uintptr_t after=*(volatile uint32_t *)(sch_arb_env+8u);
     /* start callback proved native list pop; completed RX/queue receipts come
      * from the caller. A later owned dispatch may already occupy +8. */
     if(rc || (before==(uintptr_t)s_nodes[i] ? after!=0u : after!=before))return false;
     s_retired|=(uint8_t)(1u<<i);++s_releases;return true;
 }
+#if C3_CIS_RE_SPLIT_CANCEL_COPIES
+/* Caller excludes callbacks and publication across this complete operation. */
+static bool pending_mask(uint8_t *out)
+{
+    uintptr_t node=*(volatile uint32_t *)(sch_arb_env+0u);uint8_t mask=0;
+    for(unsigned n=0;node && n<7u;n++) {
+        int i=index_of(node);
+        if(i<0 || (mask&(1u<<i)))return false;
+        mask|=(uint8_t)(1u<<i);node=*(volatile uint32_t *)node;
+    }
+    if(node)return false;
+    *out=mask;return true;
+}
+bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
+    c3_radio_jobs_t *pool,c3_radio_group_t *group)
+{
+    if(!c3_split_radio_running(parent) || !s_committed || s_fault || !token)return false;
+    unsigned i=token&C3_RADIO_TOKEN_MASK;
+    if(i>=6u || s_tokens[i]!=token || ((s_started|s_retired|s_canceled)&(1u<<i)) ||
+       !pool || pool->active_count!=7u || pool->jobs[i].token!=token ||
+       pool->jobs[i].state!=C3_RADIO_JOB_PREPARED || pool->jobs[i].native_pending ||
+       !group || group->blocked || !group->prepared || !group->reservation_owned)return false;
+    uint8_t before,after;
+    if(!pending_mask(&before) || !(before&(1u<<i)))return false;
+    uintptr_t active=*(volatile uint32_t *)(sch_arb_env+8u);
+    if(active && !c3_split_radio_active(parent,active))return false;
+    uint32_t rc=remove_raw((uintptr_t)s_nodes[i],0u);
+    if(rc || !pending_mask(&after) || after!=(uint8_t)(before&~(1u<<i)) ||
+       *(volatile uint32_t *)(sch_arb_env+8u)!=active ||
+       !c3_radio_group_cancel_unpublished(group,pool,token,true)) {
+        s_fault=true;++s_rejects;return false;
+    }
+    s_canceled|=(uint8_t)(1u<<i);s_retired|=(uint8_t)(1u<<i);++s_cancel_count;++s_cancel_bis[i/3u];
+    return true;
+}
+#endif
 void c3_split_radio_log(void)
 {
     ESP_LOGI("c3_split_radio","groups=%" PRIu32 " starts=%" PRIu32 " releases=%" PRIu32
-        " rejected=%" PRIu32 " committed=%u masks=%02x/%02x/%02x fault=%u insert=%" PRIu32 "/%" PRIu32,
-        s_groups,s_starts,s_releases,s_rejects,s_committed,s_accepted,s_started,s_retired,s_fault,s_insert_slot,s_insert_rc);
+        " rejected=%" PRIu32 " committed=%u masks=%02x/%02x/%02x fault=%u canceled=%" PRIu32 " cancel_mask=%02x by_bis=%" PRIu32 "/%" PRIu32 " insert=%" PRIu32 "/%" PRIu32,
+        s_groups,s_starts,s_releases,s_rejects,s_committed,s_accepted,s_started,s_retired,s_fault,s_cancel_count,s_canceled,s_cancel_bis[0],s_cancel_bis[1],s_insert_slot,s_insert_rc);
 }
 #endif

@@ -9,4 +9,11 @@ bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
 bool c3_split_radio_retire(uintptr_t parent,uint32_t token);
 bool c3_split_radio_retired(uintptr_t parent);
 void c3_split_radio_log(void);
+#if C3_CIS_RE_SPLIT_CANCEL_COPIES
+#include "c3_radio_group.h"
+void c3_split_radio_accept(uint32_t event,uint16_t counter,uint32_t anchor_coarse,
+    uint32_t anchor_fine,uint8_t bis,uint8_t copy);
+bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
+    c3_radio_jobs_t *pool,c3_radio_group_t *group);
+#endif
 #endif

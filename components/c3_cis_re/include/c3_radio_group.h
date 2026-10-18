@@ -44,3 +44,8 @@ bool c3_radio_group_skipped(c3_radio_group_t *group, c3_radio_jobs_t *pool, uint
  * Caller serializes reservation receipt, publication and this transition. */
 bool c3_radio_group_cancel_unpublished(c3_radio_group_t *group,
     c3_radio_jobs_t *pool,uint32_t token,bool reservation_removed);
+
+/* Candidate mask only, after caller accepted the exact source packet. Never
+ * includes control, another payload/BIS or any entry whose publication began. */
+uint8_t c3_radio_group_cancel_candidates(const c3_radio_group_t *,
+    const c3_radio_jobs_t *,uint32_t accepted_source_token);

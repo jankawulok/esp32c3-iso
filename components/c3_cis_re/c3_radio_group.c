@@ -152,3 +152,26 @@ bool GROUP_IRAM c3_radio_group_cancel_unpublished(c3_radio_group_t *group,
     group->retired_mask|=(uint8_t)(1u<<i);
     return true;
 }
+
+uint8_t GROUP_IRAM c3_radio_group_cancel_candidates(const c3_radio_group_t *g,
+    const c3_radio_jobs_t *p,uint32_t source_token)
+{
+    int source=index_of(g,source_token);
+    if(source<0 || !p || g->blocked || !g->reservation_owned ||
+       p->active_count!=g->count || p->jobs[source].token!=source_token)return 0u;
+    const c3_radio_job_t *a=&p->jobs[source];
+    if(!a->spec.bis_index || a->spec.bis_index>2u || a->spec.copy_index>2u ||
+       !a->spec.payload_count_valid || (a->state!=C3_RADIO_JOB_QUEUED &&
+       a->state!=C3_RADIO_JOB_FINISHING && a->state!=C3_RADIO_JOB_DONE))return 0u;
+    uint8_t mask=0u;
+    for(unsigned i=0;i<g->count;i++) {
+        const c3_radio_job_t *b=&p->jobs[i];
+        if(b->token==g->token[i] && b->state==C3_RADIO_JOB_PREPARED && !b->native_pending &&
+           p->rx_owner_token!=b->token && b->spec.bis_index==a->spec.bis_index &&
+           b->spec.copy_index>a->spec.copy_index && b->spec.copy_index<=2u &&
+           b->spec.payload_count_valid && b->spec.payload_count==a->spec.payload_count &&
+           b->spec.bis_counter==a->spec.bis_counter &&
+           !((g->eof_mask|g->retired_mask)&(1u<<i)))mask|=(uint8_t)(1u<<i);
+    }
+    return mask;
+}

@@ -11,6 +11,15 @@ static c3_bis_acquisition_t acquisition;
 static c3_native_discovery_t discovery={.acquisition=&acquisition};
 static esp_ble_iso_big_t *big;
 static c3_bis_dual_t dual;
+static unsigned cancellation_offers;
+uint8_t c3_dtm_probe_current_bis(void){return 1u;}
+uint8_t c3_dtm_probe_current_copy(void){return 0u;}
+void c3_split_radio_accept(uint32_t event,uint16_t counter,uint32_t coarse,
+    uint32_t fine,uint8_t bis,uint8_t copy)
+{
+    assert(event<3u && counter>=10u && counter<=12u && coarse==3u && fine==125u && bis==1u && !copy);
+    ++cancellation_offers;
+}
 static c3_dtm_payload_fn sink;
 static void *sink_context;
 static unsigned frames,dispatches,prepared,finished,acquired,waits;
@@ -124,6 +133,9 @@ bool c3_native_receiver_run(const c3_bis_rx_loop_hooks_t *hooks,void *context,
         uint32_t coarse=is("rejected")?0x10000000u:3u;
         sink(payload,sizeof(payload),i,0,0,0,is("duplicate")?10u:(uint16_t)(10u+i),coarse,125,0,0,sink_context);
     }
+    if(is("backpressure") || is("rejected") || is("route_error") || is("offer_error"))
+        assert(!cancellation_offers);
+    if(is("duplicate") || is("clean"))assert(cancellation_offers==3u);
     if(is("rejected")) {
         assert(!stream.last_audio_us && !stream.audio_packets && stream.rejected_packets==3);
         now+=100000;assert(hooks->stop(context));

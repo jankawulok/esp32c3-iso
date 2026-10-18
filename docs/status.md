@@ -980,3 +980,56 @@ Unlimited experimental deferred-publication playback built for installation,
 SHA256 `4d03f822b97ff14f21c3e3065d669016641cec9ab1fdea3aaa361fb2894c28ad`.
 Both split/deferred options remain opt-in; no-radio probe OFF. All receive
 copies are retained.
+
+## 2026-10-18 — Live redundant-copy cancellation
+
+Added opt-in `C3_CIS_RE_SPLIT_CANCEL_COPIES` (requires deferred split publication).
+The normal stream task authorizes cancellation only after CRC-qualified capture,
+router identity/header/length checks, and ACCEPTED/DUPLICATE encoded offer.
+Backpressure, stale/late/rejected offers do not authorize cancellation. This
+stream admits unencrypted BIGInfo only; encrypted/MIC admission remains outside
+this path. No extra receive ISR work, heap, public API or RF/PHY change.
+
+Inside one C3 critical section, source event/counter/BIS/copy/anchor must match
+current metadata. The pure candidate policy additionally matches exact job
+generation, full payload count, BIS/counter and later-copy identity. It excludes
+control, started publication, native_pending and RX claims. Native mode0 removal
+requires exact before/after membership and preserved active pointer; only then
+is the never-published group entry terminal. Ambiguous mutation latches a fault
+and retains ownership. Started+canceled must cover all seven reservations;
+normal RX/queue release proofs still apply to every published job.
+
+Host tests cover source/target identity, stale generations, different payloads,
+control, blocked groups and publication races. Stream tests enable the hook even
+when the target build option is OFF and verify that rejection/backpressure do
+not call it. The first test fixture mismatched payload-count low bits/counter;
+the existing preparation guard rejected it; fixture corrected, host gate PASS.
+Target build and four pinned link checks PASS. IDF commit/controller/chip remain
+`fff9895c82d744c7237be8847347bdd1b07c6643` / `51d9dfd` / C3rev0.4.
+
+CONFIRMED4-second image
+`2202d220bfca2afbb7a1665d1d8ab4a75afc399172147d08b43d17be5639f5ac`:
+401 groups,260 cancellations +2547 starts/releases =2807 opportunities,
+rejected0/fault0, clean1. Playback summaries lost0/0; final valid401/400,
+missing4/5. Shutdown tail accounting was kept visible, not classified as RF loss.
+
+CONFIRMED30-second image
+`bbfd089d7e3d2e86df8f24b188e0b20d9682e6a2edfe28c8513a586a754e1454`:
+3000 groups,1879 cancellations +19121 starts/releases =21000 opportunities,
+rejected0/fault0, final terminal mask7f, clean1,6004 SDUs. Final valid3001/3001,
+missing1/1, recovered24/29, decoder errors0. Playback summaries through2800/BIS
+reported loss0/0. I2S drops/errors0, startup underrun1 unchanged during playback;
+stopped summary underruns10. PCM peak8032, so source was not silent. No observed
+panic/assert/watchdog. Captures/firmware stay outside Git.
+
+Cancellations by BIS:1/1878. Task phase/deadline limits cancellation; no guarantee
+that every redundant copy will be removed. Mean nominal reserved time in this
+run was8.25ms - (1879/3000)*1.15ms = approximately7.53ms per10ms interval.
+This counts removed guarded reservations, not measured RF airtime. Worst case
+remains8.25ms. No ACL was admitted. Next: improve balanced cancellation timing
+without weakening accepted-packet proof, then qualify ACL scheduling around the
+remaining reservations. Public ISO API coverage is unchanged.
+
+Unlimited cancellation-enabled player built for installation, SHA256
+`168da6f3931355e0f4da3a99b50d17d640d1652425f7ee79cb6eb80a0ce4ed5f`.
+Split/deferred/cancellation options remain opt-in; scheduler-only probe OFF.

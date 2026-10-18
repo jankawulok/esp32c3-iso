@@ -132,6 +132,9 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
                               "native_relay_dual", "bap_rx_contract", "bap_sink_state", "bap_stream_binding")
         if name in ("native_relay_dual", "bap_stream_binding"):
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
+        if name == "native_stream":
+            extra += ["-UC3_CIS_RE_SPLIT_RESERVATIONS", "-DC3_CIS_RE_SPLIT_RESERVATIONS=1",
+                      "-UC3_CIS_RE_SPLIT_CANCEL_COPIES", "-DC3_CIS_RE_SPLIT_CANCEL_COPIES=1"]
         if name == "bap_stream_binding":
             # Ownership must not be inferred from optional fallback silence policy.
             extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0",

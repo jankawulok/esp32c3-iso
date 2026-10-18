@@ -96,5 +96,38 @@ int main(void)
     }
     assert(mapped_group.eof_mask==127u && mapped_group.retired_mask==127u);
     assert(c3_radio_group_released(&mapped_group,&mapped,true));
+    /* Accepted-copy cancellation candidates retain exact BIS/payload identity. */
+    mapped=(c3_radio_jobs_t){0};mapped_group=(c3_radio_group_t){0};
+    for(unsigned i=0;i<7u;i++) {
+        specs[i].payload_count=0x123456789u;specs[i].bis_counter=0x6789u;
+        specs[i].payload_count_valid=true;
+    }
+    assert(c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
+    assert(c3_radio_group_begin(&mapped_group,&mapped));
+    assert(c3_radio_group_acquire(&mapped_group,true));
+    uint32_t accepted=mapped.jobs[0].token;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));
+    assert(c3_radio_jobs_queued(&mapped,accepted));
+    assert(c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted)==6u);
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted+16u));
+    assert(c3_radio_jobs_publication_begin(&mapped,mapped.jobs[1].token));
+    assert(c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted)==4u);
+    c3_radio_jobs_t cancel_saved=mapped;
+    mapped.jobs[2].spec.payload_count++;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped=cancel_saved;
+    mapped.jobs[2].spec.bis_counter++;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped=cancel_saved;
+    mapped.jobs[2].spec.bis_index=2u;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped=cancel_saved;
+    mapped.jobs[2].native_pending=true;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped=cancel_saved;
+    mapped_group.blocked=true;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped_group.blocked=false;
+    mapped.jobs[0].spec.payload_count_valid=false;
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,accepted));mapped=cancel_saved;
+    assert(c3_radio_jobs_queued(&mapped,mapped.jobs[6].token));
+    assert(!c3_radio_group_cancel_candidates(&mapped_group,&mapped,mapped.jobs[6].token));
+    assert(c3_radio_jobs_queued(&mapped,mapped.jobs[3].token));
+    assert(c3_radio_group_cancel_candidates(&mapped_group,&mapped,mapped.jobs[3].token)==0x30u);
     puts("radio_seven: PASS");
 }

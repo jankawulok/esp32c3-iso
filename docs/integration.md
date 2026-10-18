@@ -361,3 +361,10 @@ no-radio preflight. ACL must remain idle. See
 radio tail from its own native start callback. It defaults OFF and requires
 split reservations. All copies remain enabled; it does not yet enable duplicate
 cancellation or ACL coexistence.
+
+`C3_CIS_RE_SPLIT_CANCEL_COPIES=ON` permits normal-task cancellation after an
+accepted unencrypted audio packet, only while the later same-BIS/payload copy
+is pending and has never been programmed. Requires deferred publication; defaults
+OFF. BIG control and every still-needed/already-published copy remain. Failed
+ownership proof never authorizes reuse. Cancellation is opportunistic, not a
+fixed reservation reduction or ACL coexistence guarantee.
