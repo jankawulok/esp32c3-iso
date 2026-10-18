@@ -14,7 +14,7 @@
  * Manager and scheduler offsets are documented in scheduler_layout.md. */
 extern uintptr_t lld_con_env[];
 extern uintptr_t *r_plf_funcs_p,*r_ip_funcs_p;
-extern uint8_t sch_arb_env[], sch_prog_env[];
+extern uint8_t sch_arb_env[], sch_prog_env[],sdk_cfg_priv_opts[],fixed_tx_time[];
 static portMUX_TYPE s_snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool c3_coex_acl_barrier(uint16_t handle)
@@ -61,6 +61,8 @@ static bool capture(uint16_t handle,c3_coex_identity_t *out,c3_acl_timing_snapsh
     /* Resolve the immutable backing outside the snapshot critical section.
      * Same qualified native mapping as the receive backend; no record writes. */
     uintptr_t record = map_record(mapper, 0x400u + 90u * handle);
+    uintptr_t opts=0;
+    if(timing && r_plf_funcs_p[56u/4u]) opts=map_record(r_plf_funcs_p[56u/4u],0);
     portENTER_CRITICAL(&s_snapshot_mux);
     uint32_t begin = esp_cpu_get_cycle_count();
     count = c3_sync_probe_manager_snapshot(states, &s.manager);
@@ -90,6 +92,27 @@ static bool capture(uint16_t handle,c3_coex_identity_t *out,c3_acl_timing_snapsh
             timing->cancel_callback=*(volatile const uint32_t *)(link+32u);
             timing->state_raw=*(volatile const uint8_t *)(link+143u);
             timing->frame_callback=r_ip_funcs_p[856u/4u];
+            if(internal(link,149u) && internal(opts,22u) &&
+               internal((uintptr_t)sdk_cfg_priv_opts,52u) &&
+               /* Pinned rev3 ROM ELF symbol:3ff1f510,size8, read-only table. */
+               (uintptr_t)fixed_tx_time==0x3ff1f510u) {
+                timing->minimum_hus=*(volatile const uint32_t *)(link+92u);
+                timing->update_callback=r_ip_funcs_p[844u/4u];
+                timing->raw136=*(volatile const uint16_t *)(link+136u);
+                timing->raw138=*(volatile const uint16_t *)(link+138u);
+                timing->raw147=*(volatile const uint8_t *)(link+147u);
+                timing->raw148=*(volatile const uint8_t *)(link+148u);
+                timing->config21=*(volatile const uint8_t *)(opts+21u);
+                timing->private_margin=*(volatile const uint16_t *)(sdk_cfg_priv_opts+50u);
+                unsigned index=timing->raw147==3u ? 2u : timing->raw147;
+                if(index<4u) {
+                    timing->fixed_time=*(volatile const uint16_t *)(fixed_tx_time+2u*index);
+                    uint32_t maximum=timing->raw136>timing->raw138 ? timing->raw136 : timing->raw138;
+                    uint32_t value=2u*(maximum+150u+timing->fixed_time)+timing->private_margin;
+                    timing->eco_formula_hus=value<2500u ? 2500u : value;
+                    timing->calculation_valid=true;
+                }
+            }
             c3_bt_probe_time_read(&timing->captured_coarse,&timing->captured_fine);
         }
     }

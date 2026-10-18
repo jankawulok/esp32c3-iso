@@ -92,3 +92,45 @@ coherent read-only observation. Compare the derived ECO result to observed
 +16/+92 before proposing any bounded parameter change. Reducing data length or
 changing PHY is a hypothesis until that comparison succeeds. A short software
 reservation alone does not qualify the shared baseband or packet-owner path.
+
+## Live read-only confirmation — 2026-10-18
+
+CONFIRMED on C3v0.4, Mac CoreBluetooth central, one ACL. Opt-in
+`C3_CIS_RE_ACL_IDENTITY_PROBE=ON` now advertises without launching BIS owner,
+and captures duration/raw inputs to the existing static task/log ring.
+Sampler stack2048bytes; no ISR logger or controller-state write added.
+The getter is the already-qualified platform+56 path. ROM ELF independently
+identifies `fixed_tx_time` at3ff1f510 with size8; reads require that pinned
+address and bounded index. The optional capture remains normal-task only.
+
+Image SHA256 `629a1e53e35122230ac0cf7902a80252e764ff28a42db2646cf2cd11cc502297`
+built, flashed, esptool hash verification passed. Full4MiB pretest flash backup
+is outside Git. Same IDF/controller pins as above. Mac held ACL for30seconds
+and discovered servicefff0, then intentionally disconnected (C3reason531).
+Connection interval15ms, latency0; documented GAP update changed supervision
+from360ms to4000ms. This is normal BLE control, not a reverse-engineered write.
+
+All31 logged timing samples have config21=0, valid calculation and stored+92
+equal to the recovered ECO calculation. Runtime IP+844=4038c7e8 equals the
+linked `r_lld_con_evt_time_update_eco` symbol. Observed inputs/results:
+
+| Phase | raw136/138 | raw147/148 | fixed | private margin | stored+92HUS | scheduled+16HUS |
+|---|---|---|---|---|---|---|
+| Initial |2120/2120|0/0|80|400|5100|5272|
+| Negotiated |1064/1064|1/1|44|400|2916|3088 or3224|
+
+Thus the active ECO branch is confirmed, but the2500HUS clamp is NOT BINDING
+in this experiment: calculated minimum2916HUS=1458us already exceeds it.
+Scheduled occupancy was1544us or1612us after negotiation, not simply the
+stored minimum. Additional reservation expansion has not been recovered;
+do not attribute it to drift without tracing its writer. Reducing the clamp
+alone would have no effect on these samples. Actual RF occupancy remains
+unmeasured, and no mixed ACL/BIS qualification is implied.
+
+No observed assert/panic/watchdog/reset; all probe drops0. Logger minimum
+free stack984bytes, sampler1180bytes. A pre-connect advertising-completion
+callback attempted a redundant restart, rejected by NimBLE rc6; ACL then
+connected normally. This diagnostic startup warning is recorded, not counted
+as a controller failure or claimed fixed. No source packet/RF test performed.
+Next: trace the additional env+16 expansion and evaluate supported data-length
+controls before considering any shorter reservation. Preserve idle guards.

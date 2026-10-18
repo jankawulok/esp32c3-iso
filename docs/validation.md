@@ -1367,3 +1367,22 @@ See [evidence and next observation](reverse_engineering/acl_reservation_duration
 Validation for this documentation-only step: full receiver host gate PASS;
 `git diff --check` PASS. Target sources unchanged; no new firmware build or
 hardware qualification claimed.
+
+## 2026-10-18 — C3/Mac ACL reservation observation
+
+C3v0.4 reconnected. Diagnostic image629a1e53e35122230ac0cf7902a80252e764ff28a42db2646cf2cd11cc502297
+built/flashed/hash-verified after full-flash backup outside Git. Read-only raw
+reservation snapshot enabled by existing opt-in ACL identity probe; player
+advertises and does not launch BIS ownership in that mode. Full host gatePASS;
+target buildPASS. Mac connection30seconds and service discoveryPASS, then
+intentional disconnect. No observed assert/reset/watchdog, probe drops0.
+31/31 raw-input calculations match stored minimum. Active ECO wrapper and
+config21=0 confirmed. Negotiated stored minimum1458us, actual reservation1544
+or1612us; therefore1250us clamp is not binding and changing it alone would
+not help this profile. No BIS coexistence test or RF occupancy claim.
+Sampler/logger minimum free stacks1180/984bytes. Redundant pre-connect
+advertising restart was rejected(rc6); connection remained stable. Detailed
+inputs, limits and next experiment:
+[ACL calculation](reverse_engineering/acl_reservation_duration.md).
+Current installed image is ACL-only diagnostic, not audio playback. Local
+build cache has ACL identity probeON; turn itOFF before a speaker build.

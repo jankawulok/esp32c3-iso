@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
 #include "c3_coex_identity.h"
+#include "c3_acl_timing.h"
 #endif
 #if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
@@ -37,6 +38,8 @@
 #else
 #define PROBE_SAMPLE_TASK_STACK_BYTES 2048u
 #endif
+#elif C3_CIS_RE_ACL_IDENTITY_PROBE
+#define PROBE_SAMPLE_TASK_STACK_BYTES 2048u
 #elif CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
@@ -90,6 +93,7 @@ typedef struct {
 #endif
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
     c3_coex_identity_t identity;
+    c3_acl_timing_snapshot_t timing;
 #endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
     uint8_t freeze_state;
@@ -398,10 +402,11 @@ sample_task(void *arg)
                 (((uint64_t)record.controller_coarse_half_slots * 625u) +
                  record.controller_fine_hus) / 2u;
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
-            if (!c3_coex_identity_capture(handle, &record.identity)) {
+            if (!c3_coex_acl_timing_capture(handle, &record.timing)) {
                 record.identity.flags = 0u;
                 record.event_counter = UINT32_MAX;
             } else {
+                record.identity=record.timing.identity;
                 record.event_counter = record.identity.event_counter;
             }
 #else
@@ -476,6 +481,13 @@ log_task(void *arg)
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
             if (logged_records % 10u == 0u) {
                 const c3_coex_identity_t *s = &record.identity;
+                const c3_acl_timing_snapshot_t *t=&record.timing;
+                ESP_LOGI(TAG,"ACL duration hus=%" PRIu32 " stored_min=%" PRIu32 " ECO_calc=%" PRIu32
+                    " valid=%u config21=%u update=%08" PRIx32,
+                    t->duration_hus,t->minimum_hus,t->eco_formula_hus,t->calculation_valid,
+                    t->config21,t->update_callback);
+                ESP_LOGI(TAG,"ACL raw136/138=%u/%u raw147/148=%u/%u fixed=%u margin=%u",
+                    t->raw136,t->raw138,t->raw147,t->raw148,t->fixed_time,t->private_margin);
                 ESP_LOGI(TAG, "coex identity flags=%u count=%u links=%03x candidate=%u env=%08" PRIx32
                     " record=%08" PRIx32 " raw_id=%04x self_id=%u cycles=%" PRIu32,
                     s->flags, s->count, s->link_mask, record.hci_handle,

@@ -764,7 +764,9 @@ on_sync(void)
         ESP_LOGE(TAG, "address type inference failed: %d", rc);
         return;
     }
-#if C3_CIS_RE_NRF_NATIVE_SOURCE || (CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
+#if C3_CIS_RE_ACL_IDENTITY_PROBE
+    start_advertising();
+#elif C3_CIS_RE_NRF_NATIVE_SOURCE || (CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
     ESP_LOGI(TAG, "host synchronized; advertising deferred for idle DTM test");
 #elif CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
 #if CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST
@@ -2995,7 +2997,7 @@ app_main(void)
 #if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
     run_dtm_rx_test();
 #endif
-#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_ACL_IDENTITY_PROBE
 #if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
     if(!c3_bis_owner_task_start(receiver_service_entry,NULL,tskIDLE_PRIORITY+1))
         ESP_LOGE(TAG,"Static receiver owner launch refused");

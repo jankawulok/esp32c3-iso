@@ -8,6 +8,11 @@ typedef struct {
     uint32_t scheduled_coarse,scheduled_fine,duration_hus;
     uint32_t start_callback,cancel_callback,frame_callback;
     uint8_t priority,state_raw;
+    /* Raw inputs evidenced in evt_time_update(_eco); not native layouts. */
+    uint32_t minimum_hus,update_callback,eco_formula_hus;
+    uint16_t raw136,raw138,fixed_time,private_margin;
+    uint8_t raw147,raw148,config21;
+    bool calculation_valid;
 } c3_acl_timing_snapshot_t;
 /* Task-only companion to identity capture; one critical snapshot, existing
  * native mapper resolved beforehand. Failure preserves output. No new hooks. */
