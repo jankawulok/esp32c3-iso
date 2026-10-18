@@ -44,3 +44,8 @@ void c3_radio_callback_probe_fault_observation(uint32_t out[6]);
 
 /* Normal-task diagnostic only; never call from radio callbacks. */
 void c3_radio_callback_probe_control_log(void);
+
+#if C3_CIS_RE_SPLIT_RESERVATION_PROBE
+#include "c3_radio_jobs.h"
+bool c3_radio_callback_probe_retired_specs(c3_radio_job_spec_t specs[7]);
+#endif

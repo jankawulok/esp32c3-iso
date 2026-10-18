@@ -1,4 +1,5 @@
 #include "c3_rx_ring_probe.h"
+#include "c3_split_radio.h"
 #include "c3_radio_callback_probe.h"
 #include "c3_radio_jobs.h"
 #include "c3_radio_group.h"
@@ -52,8 +53,12 @@ static DRAM_ATTR uint32_t s_retire_checks,s_retire_rejected,s_retire_with_acl;
 static bool IRAM_ATTR owned_retirement(void)
 {
     ++s_retire_checks;
+    bool dispatch_retired=s_dispatch_cleared;
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    if(c3_split_radio_running(s_object))dispatch_retired=c3_split_radio_retired(s_object);
+#endif
     bool retired=c3_radio_group_stop_retired(&s_group,&s_pool,
-        s_dispatch_cleared,s_stop_not_requeued);
+        dispatch_retired,s_stop_not_requeued);
     uintptr_t active=*(volatile uint32_t *)(sch_arb_env+8u);
     if(retired && !active)return true;
     /* Only a positively identified native ACL may be the unrelated active
@@ -83,6 +88,9 @@ bool IRAM_ATTR c3_radio_callback_probe_stop_retired(void)
 bool IRAM_ATTR c3_radio_callback_probe_owner_begin(void)
 {
     if (!c3_radio_jobs_reusable(&s_pool)) return false;
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    if(!c3_split_radio_reset())return false;
+#endif
 #if C3_CIS_RE_RX_OWNED_RETIREMENT
     s_stop_not_requeued=false;
     s_retire_checks=s_retire_rejected=s_retire_with_acl=0u;
@@ -98,6 +106,17 @@ bool IRAM_ATTR c3_radio_callback_probe_owns_activity(uintptr_t activity)
         activity == s_pool.jobs[s_current_token & C3_RADIO_TOKEN_MASK].spec.activity;
 }
 
+static bool IRAM_ATTR parent_dispatch_matches(uintptr_t parent)
+{
+    uintptr_t active=*(volatile uint32_t *)(sch_arb_env+8u);
+    if(active==parent)return true;
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    return c3_split_radio_active(parent,active);
+#else
+    return false;
+#endif
+}
+
 extern uint8_t sch_prog_env[];
 static void frame_callback(uintptr_t coarse, uintptr_t token, uintptr_t status);
 /* Read-only ownership gate for a global hardware end request. The public
@@ -105,7 +124,7 @@ static void frame_callback(uintptr_t coarse, uintptr_t token, uintptr_t status);
 static bool IRAM_ATTR queue_head_owned(uint32_t event, uint32_t expected_token)
 {
     if (!event || !s_object || s_object != (uintptr_t)lld_test_env ||
-        *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) return false;
+        !parent_dispatch_matches(s_object)) return false;
     uint8_t consumer = *(volatile uint8_t *)(sch_prog_env + 256u);
     uint8_t outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
     if (consumer >= 16u || !outstanding || outstanding>16u) return false;
@@ -119,7 +138,7 @@ static bool IRAM_ATTR queue_head_owned(uint32_t event, uint32_t expected_token)
         (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
     c3_radio_head_observation_t head = {
         .owner=s_object,.environment=(uintptr_t)lld_test_env,
-        .active=*(volatile uint32_t *)(sch_arb_env+8u),
+        .active=parent_dispatch_matches(s_object)?s_object:*(volatile uint32_t *)(sch_arb_env+8u),
         .callback=entry[1],.expected_callback=(uintptr_t)frame_callback,
         .token=token,.event=s_metadata[token&C3_RADIO_TOKEN_MASK].event,
         .consumer=consumer,.outstanding=outstanding,
@@ -192,7 +211,7 @@ static bool IRAM_ATTR completion_control(void)
     /* A global clear may only belong to our currently dispatched arbiter.
      * Check BEFORE the MMIO write, not just the later remove receipt. */
     if (!s_object || s_object != (uintptr_t)lld_test_env ||
-        *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) {
+        !parent_dispatch_matches(s_object)) {
         ++s_completion_bad;
         return false;
     }
@@ -392,6 +411,10 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
 #else
     if (!c3_radio_jobs_prepare(&s_pool, specs)) { ++s_rejected; return false; }
 #endif
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    if(c3_split_radio_running((uintptr_t)lld_test_env) &&
+       !c3_split_radio_bind((uintptr_t)lld_test_env,&s_pool)){++s_group_bad;return false;}
+#endif
     /* A later stream may reuse the constructor's address after HCI cleanup. */
     if (atomic_load_explicit(&s_stop_retired, memory_order_acquire)) {
         atomic_store_explicit(&s_stop_requested, false, memory_order_release);
@@ -408,7 +431,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
 #endif
     if (!group_begun ||
         !c3_radio_group_acquire(&s_group,
-            *(volatile uint32_t *)(sch_arb_env + 8u) == (uintptr_t)lld_test_env)) {
+            parent_dispatch_matches((uintptr_t)lld_test_env))) {
         ++s_group_bad;
         return false;
     }
@@ -481,6 +504,11 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
         return;
     }
 #endif
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    if(c3_split_radio_running(s_object) && !c3_split_radio_retire(s_object,token)) {
+        ++s_queue_bad;++s_group_bad;return;
+    }
+#endif
     ++s_queue_retired;
 #if C3_CIS_RE_RX_GROUP_PAIR
     if ((token&C3_RADIO_TOKEN_MASK)==s_active_job_index) {
@@ -503,13 +531,25 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
         if (!completion_control()) {
             ++s_group_bad; s_in_callback = false; return;
         }
-        register uintptr_t av0 __asm__("a0") = s_object;
-        register uintptr_t av1 __asm__("a1") = 1u;
-        __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
-            "ra", "a2", "a3", "a4", "a5", "a6", "a7",
-            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+        uintptr_t remove_result=0u;
+        bool reservation_retired=false;
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+        if(c3_split_radio_running(s_object)) {
+            reservation_retired=c3_split_radio_retired(s_object);
+            remove_result=reservation_retired?0u:1u;
+        } else
+#endif
+        {
+            register uintptr_t av0 __asm__("a0") = s_object;
+            register uintptr_t av1 __asm__("a1") = 1u;
+            __asm__ volatile("call __wrap_r_sch_arb_remove" : "+r"(av0), "+r"(av1) : :
+                "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+                "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+            remove_result=av0;
+            reservation_retired=s_dispatch_cleared;
+        }
         s_in_callback = false;
-        if (av0 || !c3_radio_group_released(&s_group, &s_pool, s_dispatch_cleared)) {
+        if (remove_result || !c3_radio_group_released(&s_group, &s_pool, reservation_retired)) {
             ++s_group_bad; return;
         }
         ++s_groups;
@@ -518,7 +558,7 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
             volatile uint8_t *priority = (volatile uint8_t *)(s_object + 22u);
             *priority = s_group_status ? (uint8_t)(*priority + increment) : rwip_priority[12];
             *(volatile uint16_t *)(s_object + 20u) = 0x6000u | (increment & 15u);
-            av0 = s_object;
+            register uintptr_t av0 __asm__("a0") = s_object;
             __asm__ volatile("call __wrap_r_sch_arb_insert" : "+r"(av0) : :
                 "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
                 "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
@@ -678,6 +718,9 @@ void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
 
 void c3_radio_callback_probe_control_log(void)
 {
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    c3_split_radio_log();
+#endif
 #if C3_CIS_RE_RX_OWNED_RETIREMENT
     ESP_LOGI("c3_radio_jobs","owned retirement checks=%" PRIu32 " rejected=%" PRIu32
         " other_acl=%" PRIu32,s_retire_checks,s_retire_rejected,s_retire_with_acl);
@@ -719,3 +762,13 @@ void c3_radio_callback_probe_log(void)
     ESP_LOGI("c3_radio_jobs", "matched queue retired=%" PRIu32 " bad=%" PRIu32,
              s_queue_retired, s_queue_bad);
 }
+
+#if C3_CIS_RE_SPLIT_RESERVATION_PROBE
+bool c3_radio_callback_probe_retired_specs(c3_radio_job_spec_t specs[7])
+{
+    if(!specs || xPortInIsrContext() || !c3_radio_callback_probe_stop_retired() ||
+       s_pool.active_count!=7u || !c3_radio_jobs_reusable(&s_pool))return false;
+    for(unsigned i=0;i<7u;i++)specs[i]=s_pool.jobs[i].spec;
+    return true;
+}
+#endif

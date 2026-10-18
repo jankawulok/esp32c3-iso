@@ -347,3 +347,12 @@ receipts, actual lead time, raw status, scheduler pointers and programming delay
 It requires the reconstructed constructor/RX parameter path. Logging occurs in
 the task-side owner summary after stop or refusal. Normal startup now requires
 2.5ms lead for the first two-BIS anchor; recurring timing is unchanged.
+
+## Experimental split reservations
+
+`C3_CIS_RE_SPLIT_RESERVATIONS=ON` splits recurring two-BIS recovery reservations
+into seven native objects while retaining all receive copies and BIG control.
+It defaults OFF and requires owned end/retirement and preserved global control.
+Do not combine it with `C3_CIS_RE_SPLIT_RESERVATION_PROBE`, the separate bounded
+no-radio preflight. ACL must remain idle. See
+[implementation evidence](reverse_engineering/split_reservations.md).

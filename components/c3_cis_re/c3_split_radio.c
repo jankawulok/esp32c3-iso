@@ -1,0 +1,134 @@
+#include "c3_split_radio.h"
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+#include "c3_split_reservation.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
+#include <inttypes.h>
+#include <string.h>
+extern uint8_t sch_arb_env[];
+extern uint8_t *lld_test_env;
+extern uintptr_t c3_rx_param_start(uintptr_t parent);
+static DRAM_ATTR _Alignas(4) uint32_t s_nodes[7][33];
+static DRAM_ATTR c3_radio_job_spec_t s_specs[7];
+static DRAM_ATTR uint32_t s_tokens[7];
+static DRAM_ATTR uintptr_t s_parent;
+static DRAM_ATTR uint8_t s_started,s_retired,s_accepted;
+static DRAM_ATTR bool s_live,s_committed,s_fault;
+static DRAM_ATTR uint32_t s_groups,s_starts,s_releases,s_rejects,s_insert_rc,s_insert_slot;
+static portMUX_TYPE s_mux=portMUX_INITIALIZER_UNLOCKED;
+static uint32_t IRAM_ATTR insert_raw(uintptr_t object)
+{
+    register uintptr_t a0 __asm__("a0")=object;
+    __asm__ volatile("call __real_r_sch_arb_insert" : "+r"(a0) : :
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return (uint32_t)a0;
+}
+static uint32_t IRAM_ATTR remove_raw(uintptr_t object)
+{
+    register uintptr_t a0 __asm__("a0")=object;
+    register uintptr_t a1 __asm__("a1")=1u;
+    __asm__ volatile("call __real_r_sch_arb_remove" : "+r"(a0),"+r"(a1) : :
+        "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return (uint32_t)a0;
+}
+static int IRAM_ATTR index_of(uintptr_t object)
+{
+    for(unsigned i=0;i<7u;i++)if(object==(uintptr_t)s_nodes[i])return (int)i;
+    return -1;
+}
+static void IRAM_ATTR started(uintptr_t object)
+{
+    int i=index_of(object);
+    if(i<0 || !s_live || !s_committed || s_fault || (s_started&(1u<<i)) ||
+       !(s_accepted&(1u<<i)) || s_parent!=(uintptr_t)lld_test_env ||
+       *(volatile uint32_t *)(sch_arb_env+8u)!=object) {s_fault=true;++s_rejects;return;}
+    s_started|=(uint8_t)(1u<<i);++s_starts;
+    /* Native RX programming stays unchanged: first opportunity prepares and
+     * publishes all seven jobs. Later starts represent only native arbiter
+     * reservations; they must not program a duplicate radio event. */
+    if(i==0) {
+        if(*(volatile uint8_t *)(s_parent+42u)!=0u){s_fault=true;++s_rejects;return;}
+        (void)c3_rx_param_start(s_parent);
+    }
+}
+static void IRAM_ATTR canceled(uintptr_t object)
+{ (void)object;s_fault=true;++s_rejects; }
+bool IRAM_ATTR c3_split_radio_running(uintptr_t parent)
+{ return s_live && parent==s_parent; }
+bool IRAM_ATTR c3_split_radio_retired(uintptr_t parent)
+{ return c3_split_radio_running(parent) && s_committed && !s_fault && s_started==127u && s_retired==127u; }
+bool IRAM_ATTR c3_split_radio_active(uintptr_t parent,uintptr_t active)
+{
+    if(!c3_split_radio_running(parent) || !s_committed || s_fault)return false;
+    if(!active)return c3_split_radio_retired(parent);
+    int i=index_of(active);
+    return i>=0 && (s_started&(1u<<i)) && !(s_retired&(1u<<i));
+}
+bool IRAM_ATTR c3_split_radio_reset(void)
+{
+    if(s_live && (!c3_split_radio_retired(s_parent) ||
+       index_of(*(volatile uint32_t *)(sch_arb_env+8u))>=0))return false;
+    s_live=false;s_committed=false;s_parent=0;return true;
+}
+bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7])
+{
+    if(!parent || parent!=(uintptr_t)lld_test_env ||
+       (s_live && !c3_split_radio_retired(parent)))return false;
+    c3_split_plan_t plan;
+    if(!c3_split_plan_build(specs,0u,2300u,2700u,&plan))return false;
+    portENTER_CRITICAL(&s_mux);
+    s_parent=parent;s_started=s_retired=s_accepted=0u;s_committed=false;s_live=true;
+    for(unsigned i=0;i<7u;i++) {
+        s_specs[i]=specs[i];s_tokens[i]=0u;
+        for(unsigned j=0;j<33u;j++)s_nodes[i][j]=0;
+        s_nodes[i][1]=plan.window[i].coarse;s_nodes[i][2]=plan.window[i].fine;
+        s_nodes[i][4]=plan.window[i].duration_hus;
+        s_nodes[i][5]=*(volatile uint32_t *)(parent+20u);
+        s_nodes[i][5]&=0xffff3fffu;
+        s_nodes[i][6]=(uint32_t)(uintptr_t)started;s_nodes[i][8]=(uint32_t)(uintptr_t)canceled;
+    }
+    for(unsigned i=0;i<7u;i++) {
+        uint32_t rc=insert_raw((uintptr_t)s_nodes[i]);
+        if(rc){s_insert_rc=rc;s_insert_slot=i;s_fault=true;++s_rejects;break;}
+        s_accepted|=(uint8_t)(1u<<i);
+    }
+    s_committed=s_accepted==127u && !s_fault;
+    if(s_committed)++s_groups;
+    bool ok=s_committed;portEXIT_CRITICAL(&s_mux);return ok;
+}
+bool IRAM_ATTR c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool)
+{
+    if(!c3_split_radio_running(parent) || !s_committed || s_fault || !pool || pool->active_count!=7u)return false;
+    for(unsigned i=0;i<7u;i++) {
+        const c3_radio_job_spec_t *a=&pool->jobs[i].spec,*b=&s_specs[i];
+        if(a->coarse!=b->coarse || a->fine!=b->fine || a->activity!=b->activity ||
+           a->channel!=b->channel || a->bis_counter!=b->bis_counter ||
+           a->payload_count!=b->payload_count || !a->payload_count_valid ||
+           a->bis_index!=b->bis_index || a->copy_index!=b->copy_index)return false;
+    }
+    for(unsigned i=0;i<7u;i++)s_tokens[i]=pool->jobs[i].token;
+    return true;
+}
+bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
+{
+    if(!c3_split_radio_running(parent) || !s_committed || s_fault || !token)return false;
+    unsigned i=token&C3_RADIO_TOKEN_MASK;
+    if(i>=7u || s_tokens[i]!=token || !(s_started&(1u<<i)) || (s_retired&(1u<<i)))return false;
+    uintptr_t before=*(volatile uint32_t *)(sch_arb_env+8u);
+    if(before && before!=(uintptr_t)s_nodes[i] && !c3_split_radio_active(parent,before))return false;
+    uint32_t rc=remove_raw((uintptr_t)s_nodes[i]);
+    uintptr_t after=*(volatile uint32_t *)(sch_arb_env+8u);
+    /* start callback proved native list pop; completed RX/queue receipts come
+     * from the caller. A later owned dispatch may already occupy +8. */
+    if(rc || (before==(uintptr_t)s_nodes[i] ? after!=0u : after!=before))return false;
+    s_retired|=(uint8_t)(1u<<i);++s_releases;return true;
+}
+void c3_split_radio_log(void)
+{
+    ESP_LOGI("c3_split_radio","groups=%" PRIu32 " starts=%" PRIu32 " releases=%" PRIu32
+        " rejected=%" PRIu32 " committed=%u masks=%02x/%02x/%02x fault=%u insert=%" PRIu32 "/%" PRIu32,
+        s_groups,s_starts,s_releases,s_rejects,s_committed,s_accepted,s_started,s_retired,s_fault,s_insert_slot,s_insert_rc);
+}
+#endif

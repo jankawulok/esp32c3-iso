@@ -118,3 +118,8 @@ bool c3_rx_param_probe_spare_record(bool begin);
 #else
 static inline bool c3_rx_param_probe_spare_record(bool begin){(void)begin;return true;}
 #endif
+
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+#include "c3_radio_jobs.h"
+bool c3_rx_param_probe_planned_specs(c3_radio_job_spec_t specs[7]);
+#endif

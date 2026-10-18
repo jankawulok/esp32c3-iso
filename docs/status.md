@@ -878,3 +878,33 @@ Unlimited image installed, SHA256
 all new diagnostics OFF. Short check1799valid/BIS, lost0/0, decode_errors0,
 recovery23/17, I2Sdrops/errors0, startupunderrun1 unchanged; source PCM silent
 in capture. Four link checks passed; serial closed.
+
+## 2026-10-18 — Experimental per-opportunity reservations
+
+CONFIRMED bounded RX: seven independent native reservations can retain the
+existing seven-job radio queue (three copies/BIS plus control). First BIG uses
+the baseline parent. A no-radio preflight first accepted/dispatched/retired all
+seven objects. Corrected4-second RX then passed401 groups/2807 releases.
+The initial attempt retained ownership after bootstrap; explicit `a0` lifetime
+across a C helper was corrected and the linked argument reload verified.
+No forced cleanup or observed crash/assert/watchdog.
+
+30-second image SHA256
+`c4aa88e6ef0fd684126191930ded5394ce37386f3b81a448069aa87f83ebb6a8`:
+2999 split groups,20993 starts/releases, rejected0/fault0, final masks7f/7f/7f,
+session clean1,6004 SDUs,3000 valid/BIS and2 missing/BIS in final accounting,
+recovered28/28, decoder errors0. This is functional evidence, not a controlled
+loss comparison. Host gate and four pinned link checks passed.
+
+Experimental guards reserve8.25ms total versus the baseline9ms, with six48us
+interior gaps for1198us spacing. Native start lead is about931us; useful ACL
+capacity is NOT demonstrated. `C3_CIS_RE_SPLIT_RESERVATIONS` defaults OFF.
+ACL-idle guards remain. No later-copy cancellation implemented. Next: prove
+safe pending-child cancellation together with native radio-queue retirement;
+then qualify scheduling around a real ACL. See
+[details](reverse_engineering/split_reservations.md).
+
+Installed unlimited experimental split image SHA256
+`37aaf6380bd15256acc4608c0317b8a0ac7e872781db72a217611e4145c2232a`.
+All copies remain enabled; baseline fallback is selected by turning the split
+option OFF.

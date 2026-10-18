@@ -2,6 +2,7 @@
 #include "c3_bis_rx_loop.h"
 #include "c3_rx_admission.h"
 #include "c3_activity_guard.h"
+#include "c3_split_reservation.h"
 #include <stdatomic.h>
 
 bool c3_bis_rx_profile_select(const c3_biginfo_t *info,
@@ -294,6 +295,12 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     }
     c3_dtm_probe_set_sink(NULL,NULL);
     finish.listener_rc=c3_bis_rx_host_listen_stop();
+#if C3_CIS_RE_SPLIT_RESERVATION_PROBE
+    if(finish.listener_rc==0 && !c3_split_reservation_probe_run()) {
+        ESP_LOGE("c3_bis_rx_loop","Split reservation preflight failed; objects retained");
+        *receipt=finish;return false;
+    }
+#endif
     /* Keep UART diagnostics after SDU deadlines/workers are stopped. */
     c3_activity_guard_log();
 #if C3_CIS_RE_RX_OWNED_END

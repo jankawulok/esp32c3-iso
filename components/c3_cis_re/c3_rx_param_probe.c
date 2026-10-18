@@ -11,6 +11,7 @@
 #include "c3_rx_param_probe.h"
 #include "c3_bis_channel.h"
 #include "c3_bis_timing.h"
+#include "c3_split_radio.h"
 #include "c3_sync_probe.h"
 #include "c3_program_re.h"
 #include "c3_rx_deadline.h"
@@ -1180,6 +1181,20 @@ bool IRAM_ATTR c3_rx_param_probe_dual_specs(c3_radio_job_spec_t specs[7])
     }
     return true;
 }
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+bool IRAM_ATTR c3_rx_param_probe_planned_specs(c3_radio_job_spec_t specs[7])
+{
+    if(!specs || s_bis_info.num_bis!=2u || s_bis_info.nse!=3u)return false;
+    for(unsigned i=0;i<7u;i++) {
+        const bis_opportunity_t *op=&s_bis_opportunities[i];
+        specs[i]=(c3_radio_job_spec_t){.coarse=op->coarse,.fine=op->fine,.channel=op->channel,
+            .bis_counter=s_bis_counter,.payload_count=s_bis_payload_count,.payload_count_valid=true,
+            .activity=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i),.subevent=(uint8_t)i,
+            .bis_index=i<6u?(uint8_t)(i/3u+1u):0u,.copy_index=i<6u?(uint8_t)(i%3u):0u};
+    }
+    return true;
+}
+#endif
 bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7])
 {
     if(!specs || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF<8u || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF>10u ||
@@ -2191,6 +2206,12 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
         }
 #endif
     }
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    if(candidate==(uintptr_t)lld_test_env && s_insertions>1u) {
+        c3_radio_job_spec_t specs[7];
+        return c3_rx_param_probe_planned_specs(specs) && c3_split_radio_insert(candidate,specs)?0u:1u;
+    }
+#endif
     return observed_insert(candidate);
 }
 

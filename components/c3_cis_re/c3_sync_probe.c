@@ -1,4 +1,5 @@
 #include "c3_rx_ring_probe.h"
+#include "c3_split_radio.h"
 #include "c3_radio_callback_probe.h"
 #include "sdkconfig.h"
 #include "c3_sync_probe.h"
@@ -1259,6 +1260,9 @@ void c3_sync_probe_drain(void)
     next_log = now + 1000000;
 #if C3_CIS_RE_RX_RING_PROBE
     c3_rx_ring_probe_log();
+#endif
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    c3_split_radio_log();
 #endif
     ESP_LOGI("c3_sync_probe", "cumulative push=%" PRIu32 " callback=0x%08" PRIx32
              " check=%" PRIu32 " nonzero=%" PRIu32 " activity=%" PRIu32

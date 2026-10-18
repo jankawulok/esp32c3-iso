@@ -958,3 +958,25 @@ if(C3_CIS_RE_RX_RING_RECHECK AND NOT C3_CIS_RE_RX_RING_PROBE)
     message(FATAL_ERROR "Native RX recheck requires passive ring probe")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_RING_RECHECK=$<BOOL:${C3_CIS_RE_RX_RING_RECHECK}>)
+
+option(C3_CIS_RE_SPLIT_RESERVATION_PROBE "No-radio seven-reservation preflight after bounded BIS" OFF)
+if(C3_CIS_RE_SPLIT_RESERVATION_PROBE)
+    if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR
+       NOT C3_CIS_RE_RX_OWNED_RETIREMENT OR NOT C3_CIS_RE_RX_SESSIONS STREQUAL "1")
+        message(FATAL_ERROR "Split preflight requires dual recovery, allocator guard, owned retirement and one bounded session")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation_probe.c")
+endif()
+target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation.c")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_RESERVATION_PROBE=$<BOOL:${C3_CIS_RE_SPLIT_RESERVATION_PROBE}>)
+
+option(C3_CIS_RE_SPLIT_RESERVATIONS "Experimental per-opportunity native reservations after first BIG" OFF)
+if(C3_CIS_RE_SPLIT_RESERVATIONS)
+    if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_RX_OWNED_END OR
+       NOT C3_CIS_RE_RX_OWNED_RETIREMENT OR NOT C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL OR
+       C3_CIS_RE_SPLIT_RESERVATION_PROBE)
+        message(FATAL_ERROR "Split RX needs dual recovery, owned end/retirement, preserved control, and separate no-radio probe disabled")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_split_radio.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_RESERVATIONS=$<BOOL:${C3_CIS_RE_SPLIT_RESERVATIONS}>)
