@@ -1102,3 +1102,27 @@ RF comparison: C3 USB is absent and user has no nRF/Debian access currently.
 Decoder-worker reception qualification also remains pending. Next: read-only
 ACL timing capture and mixed start/global-state audit, followed by bounded
 hardware qualification when available; existing ACL-idle guards remain.
+
+## 2026-10-18 — ACL start ownership audit and timing capture
+
+CONFIRMED static: ACL program records carry callback(IP+856), schedule(env+4/+8),
+duration(+16), priority(+22), context/activity ID(+142). Added a task-only timing
+snapshot alongside the existing identity format and a pure attribution helper.
+It independently labels arbiter-pointer and native radio-head matches; mixed
+start-pointer/packet-owner tests pass. No hooks/guard relaxation/live admission.
+Capture has no automatic caller and is not hardware-qualified.
+
+Corrected earlier narrow MMIO inference: ECO start computes indexed address
+6003132c+4*ID via(1800c4cb+ID)<<2 and conditionally modifies fields there. This is
+not evidence of a global mode reset; field semantics/mixed behavior remain
+UNKNOWN. Fresh pinned archive disassembly confirms it. See
+[full audit](reverse_engineering/acl_start_ownership.md).
+
+IDF/controller/archive pins unchanged; target build and full host gate pass.
+No flash or crashes: hardware/source access unavailable. Next: native timing
+capture and fresh ISR ACL-binding qualification before mixed radio admission.
+
+Existing native ACL insertion evidence also shows5372..5374HUS occupancy
+(about2.69ms), exceeding current BIS gaps. This is not a universal minimum or
+RF airtime. Future admission must use measured native parameters rather than
+assuming a1ms ACL event or silently reducing its reservation.

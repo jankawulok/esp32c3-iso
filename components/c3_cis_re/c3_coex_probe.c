@@ -1,4 +1,6 @@
 #include "c3_coex_identity.h"
+#include "c3_acl_timing.h"
+#include "c3_bt_probe.h"
 #include "c3_sync_probe.h"
 #include "esp_cpu.h"
 #include "freertos/FreeRTOS.h"
@@ -11,7 +13,7 @@
  * environment returns lhu+124. Selector1 records use offset0x400+90*ID.
  * Manager and scheduler offsets are documented in scheduler_layout.md. */
 extern uintptr_t lld_con_env[];
-extern uintptr_t *r_plf_funcs_p;
+extern uintptr_t *r_plf_funcs_p,*r_ip_funcs_p;
 extern uint8_t sch_arb_env[], sch_prog_env[];
 static portMUX_TYPE s_snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -38,7 +40,7 @@ static uintptr_t map_record(uintptr_t fn, uintptr_t offset)
     return av0;
 }
 
-bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *out)
+static bool capture(uint16_t handle,c3_coex_identity_t *out,c3_acl_timing_snapshot_t *timing)
 {
     if (!out) return false;
     *out = (c3_coex_identity_t){0};
@@ -76,6 +78,20 @@ bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *out)
         /* con_start+0x88 stores incoming native ID at environment+142. */
         s.link_id = *(volatile const uint8_t *)(link + 142u);
         s.flags |= C3_COEX_ID_LINK;
+        if(timing && !(link&3u) && internal(link,144u)) {
+            /* ACL start+456..474 copies these exact arbiter words/priority
+             * into its32-byte program record. Callback slots follow the
+             * qualified arbiter fixture; no native structure is declared. */
+            timing->scheduled_coarse=*(volatile const uint32_t *)(link+4u);
+            timing->scheduled_fine=*(volatile const uint32_t *)(link+8u);
+            timing->duration_hus=*(volatile const uint32_t *)(link+16u);
+            timing->priority=*(volatile const uint8_t *)(link+22u);
+            timing->start_callback=*(volatile const uint32_t *)(link+24u);
+            timing->cancel_callback=*(volatile const uint32_t *)(link+32u);
+            timing->state_raw=*(volatile const uint8_t *)(link+143u);
+            timing->frame_callback=r_ip_funcs_p[856u/4u];
+            c3_bt_probe_time_read(&timing->captured_coarse,&timing->captured_fine);
+        }
     }
     if (handle < count && internal(record, 90u) && !(record & 1u)) {
         s.record = (uint32_t)record;
@@ -107,4 +123,15 @@ bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *out)
     portEXIT_CRITICAL(&s_snapshot_mux);
     *out = s;
     return s.flags == (C3_COEX_ID_MANAGER | C3_COEX_ID_LINK | C3_COEX_ID_RECORD);
+}
+
+bool c3_coex_identity_capture(uint16_t handle,c3_coex_identity_t *out)
+{ return capture(handle,out,NULL); }
+bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
+{
+    if(!out || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       !internal((uintptr_t)r_ip_funcs_p,860u))return false;
+    c3_acl_timing_snapshot_t s={0};uint8_t flags;
+    if(!capture(handle,&s.identity,&s) || !c3_acl_timing_classify(&s,handle,&flags))return false;
+    *out=s;return true;
 }

@@ -387,3 +387,9 @@ without native pointers or scheduler mutations. Query FIT is not ACL permission;
 guards, publication lead and exact snapshot identity are explicit inputs. No
 runtime caller or guard relaxation is enabled. See
 [model and limits](reverse_engineering/coexistence_calendar.md).
+
+`c3_coex_acl_timing_capture` adds task-only ACL scheduling observations alongside
+the existing coex identity capture (requires the coex probe implementation).
+`c3_acl_timing_classify` reports independent arbiter-pointer and radio-head
+matches. These internal helpers add no official ISO functions and grant no
+radio/retirement permission. See [audit](reverse_engineering/acl_start_ownership.md).

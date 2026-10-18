@@ -607,3 +607,11 @@ it cannot retire or otherwise alter a component claim. This strengthens the
 previous callback-context guard against a foreign free while a claim is pending.
 Full mixed-interrupt timing is still UNKNOWN; no startup/program idle guard was
 removed by this change.
+
+## ACL start follow-up
+
+The earlier direct-base-load observation is narrower than the complete ECO
+callback: it computes indexed MMIO addresses via a shifted constant. See
+[ACL start ownership](acl_start_ownership.md) for the corrected instruction
+evidence, independent arbiter/radio identity model and new read-only timing
+capture. No live guard was relaxed.
