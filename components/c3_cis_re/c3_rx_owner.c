@@ -36,6 +36,41 @@ static DRAM_ATTR uint32_t s_acquired, s_released, s_rejected;
 static DRAM_ATTR uint32_t s_constructed, s_constructor_bad, s_constructor_step;
 static DRAM_ATTR uint32_t s_cleaned, s_cleanup_bad;
 static DRAM_ATTR portMUX_TYPE s_install_mux = portMUX_INITIALIZER_UNLOCKED;
+#if C3_CIS_RE_RX_PINNED_HELPERS
+extern uint8_t r_rf_force_agc_enable[],r_bt_rma_get_ant_by_act[];
+extern uint8_t r_bt_rma_apply_rule_cs_idx[],r_bt_rma_apply_rule_cs_fmt[];
+extern uint8_t r_bt_rtp_get_txpwr_idx_by_act_hack[],r_bt_rtp_apply_rule_cs_idx[],r_bt_rtp_apply_rule_cs_fmt[];
+extern uint8_t r_rf_util_cs_fmt_convert[],r_sdk_config_get_opts[],r_sdk_cfg_priv_opts_ext_get[];
+extern uint8_t r_lld_test_set_tx_power[];
+extern uint8_t r_emi_get_mem_addr_by_offset[];
+static DRAM_ATTR uint32_t s_helpers_checked,s_helpers_rejected;
+bool IRAM_ATTR c3_rx_owner_helpers_qualified(void)
+{
+    ++s_helpers_checked;
+    uintptr_t m=(uintptr_t)r_modules_funcs_p,p=(uintptr_t)r_plf_funcs_p,i=(uintptr_t)r_ip_funcs_p;
+    if(m<0x3fc80000u || m>0x3fce0000u-528u || (m&3u) ||
+       p<0x3fc80000u || p>0x3fce0000u-248u || (p&3u) ||
+       i<0x3fc80000u || i>0x3fce0000u-536u || (i&3u))goto bad;
+    const volatile uintptr_t *modules=(const volatile uintptr_t *)m;
+    const volatile uintptr_t *platform=(const volatile uintptr_t *)p;
+    if(*(volatile uintptr_t *)(rwip_rf+4u)!=(uintptr_t)r_rf_force_agc_enable ||
+       *(volatile uintptr_t *)(rwip_rf+28u)!=(uintptr_t)r_bt_rtp_get_txpwr_idx_by_act_hack ||
+       modules[480u/4u]!=(uintptr_t)r_bt_rma_get_ant_by_act ||
+       modules[476u/4u]!=(uintptr_t)r_bt_rma_apply_rule_cs_idx ||
+       modules[464u/4u]!=(uintptr_t)r_bt_rma_apply_rule_cs_fmt ||
+       modules[520u/4u]!=(uintptr_t)r_bt_rtp_get_txpwr_idx_by_act_hack ||
+       modules[516u/4u]!=(uintptr_t)r_bt_rtp_apply_rule_cs_idx ||
+       modules[504u/4u]!=(uintptr_t)r_bt_rtp_apply_rule_cs_fmt ||
+       modules[524u/4u]!=(uintptr_t)r_rf_util_cs_fmt_convert ||
+       platform[56u/4u]!=(uintptr_t)r_sdk_config_get_opts ||
+       platform[244u/4u]!=(uintptr_t)r_sdk_cfg_priv_opts_ext_get ||
+       platform[188u/4u]!=(uintptr_t)r_emi_get_mem_addr_by_offset ||
+       ((volatile uintptr_t *)i)[532u/4u]!=(uintptr_t)r_lld_test_set_tx_power)goto bad;
+    return true;
+bad:
+    ++s_helpers_rejected;return false;
+}
+#endif
 
 #if C3_CIS_RE_RX_REPLACE_CONSTRUCTOR
 /* Raw table calls retain only the arguments evidenced at each call site. */
@@ -164,6 +199,7 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     if (input[0] != 0u || input[1] != 19u || input[4] != 2u)
         return raw_call1(s_constructor, request);
     if (s_in_use || lld_test_env != NULL) return 12u;
+    if(!c3_rx_owner_helpers_qualified()) { ++s_constructor_bad;return 12u; }
     if (!r_plf_funcs_p || !r_ip_funcs_p || !r_modules_funcs_p) {
         ++s_constructor_bad;
         return 12u;
@@ -376,8 +412,46 @@ bool c3_rx_owner_install(void)
     return installed;
 }
 
+/* Task-only read-only inventory. Initial ROM table entries are not proof of
+ * runtime dispatch: ble_base_funcs_reset patches the RTP/tx-power helpers. */
+static bool helper_snapshot(uintptr_t out[13])
+{
+    if(xPortInIsrContext())return false;
+    portENTER_CRITICAL(&s_install_mux);
+    uintptr_t modules=(uintptr_t)r_modules_funcs_p;
+    uintptr_t platform=(uintptr_t)r_plf_funcs_p,ip=(uintptr_t)r_ip_funcs_p;
+    if(modules<0x3fc80000u || modules>0x3fce0000u-528u || (modules&3u) ||
+       platform<0x3fc80000u || platform>0x3fce0000u-248u || (platform&3u) ||
+       ip<0x3fc80000u || ip>0x3fce0000u-536u || (ip&3u)) {
+        portEXIT_CRITICAL(&s_install_mux);return false;
+    }
+    out[0]=*(volatile uintptr_t *)(rwip_rf+4u);
+    out[1]=*(volatile uintptr_t *)(rwip_rf+28u);
+    const unsigned offsets[7]={480,476,464,520,516,504,524};
+    for(unsigned i=0;i<7u;i++)out[i+2u]=((volatile uintptr_t *)modules)[offsets[i]/4u];
+    out[9]=((volatile uintptr_t *)platform)[56u/4u];
+    out[10]=((volatile uintptr_t *)platform)[244u/4u];
+    out[11]=((volatile uintptr_t *)ip)[532u/4u];
+    out[12]=((volatile uintptr_t *)platform)[188u/4u];
+    portEXIT_CRITICAL(&s_install_mux);return true;
+}
+
 void c3_rx_owner_log(void)
 {
+#if C3_CIS_RE_RX_PINNED_HELPERS
+    ESP_LOGI("c3_rx_owner","pinned helper checks=%" PRIu32 " rejected=%" PRIu32,
+        s_helpers_checked,s_helpers_rejected);
+#endif
+    uintptr_t helpers[13];
+    if(helper_snapshot(helpers)) {
+        ESP_LOGI("c3_rx_owner","helpers rf4/rf28/module480/476=%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR,
+            helpers[0],helpers[1],helpers[2],helpers[3]);
+        ESP_LOGI("c3_rx_owner","helpers module464/520/516/504=%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR,
+            helpers[4],helpers[5],helpers[6],helpers[7]);
+        ESP_LOGI("c3_rx_owner","helpers module524/platform56/244/ip532=%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR "/%08" PRIxPTR,
+            helpers[8],helpers[9],helpers[10],helpers[11]);
+        ESP_LOGI("c3_rx_owner","helper mapper platform188=%08" PRIxPTR,helpers[12]);
+    }
 #if C3_CIS_RE_RX_REPLACE_RETIRED_STOP
     ESP_LOGI("c3_rx_owner", "retired stop completed=%" PRIu32 " bad=%" PRIu32
         " mode=%08" PRIx32 "->%08" PRIx32 " control=%08" PRIx32 "->%08" PRIx32,

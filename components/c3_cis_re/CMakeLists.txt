@@ -905,6 +905,13 @@ if(C3_CIS_RE_RX_OWNED_RETIREMENT)
     endif()
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_OWNED_RETIREMENT=$<BOOL:${C3_CIS_RE_RX_OWNED_RETIREMENT}>)
+option(C3_CIS_RE_RX_PINNED_HELPERS "Require the audited runtime RF/RMA/RTP helper targets" OFF)
+if(C3_CIS_RE_RX_PINNED_HELPERS)
+    if(NOT C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE OR NOT C3_CIS_RE_RX_REPLACE_START)
+        message(FATAL_ERROR "Pinned helper checks require normal reconstructed constructor/start")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_PINNED_HELPERS=$<BOOL:${C3_CIS_RE_RX_PINNED_HELPERS}>)
 
 if(C3_CIS_RE_DUAL_RECORD_BASE GREATER_EQUAL 2)
     if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR

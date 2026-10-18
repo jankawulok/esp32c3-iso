@@ -299,3 +299,11 @@ dispatch clear and explicit no-requeue receipt. A nonzero active slot is accepte
 only if it points to a native ACL table entry with the matching recovered self ID.
 It does not clear or cancel that unrelated owner. Actual concurrent-ACL use
 still requires qualification; this option does not enable startup overlap.
+
+
+`C3_CIS_RE_RX_PINNED_HELPERS=ON` requires the normal reconstructed constructor
+and replacement start. It validates the audited live RF/RMA/RTP target closure
+before constructor/start work, and retains native helper calls. Rejects are
+reported in the normal-task owner summary. Owner logs also inventory twelve
+runtime helper targets; no callbacks log. See the constructor reconstruction
+notes for the runtime-patched RTP distinction and the scope of the finding.

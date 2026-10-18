@@ -780,3 +780,23 @@ Unlimited owned-retirement/map3 playback installed (diagnostics OFF), SHA256
 Short regression1198valid/BIS, lost0/0, recovery7/1, decode_errors0,
 I2Sdrops/errors0 and startupunderrun1 unchanged. PCM silent at snapshot.
 Final build, four link checks and IRAM placement checks passed; serial closed.
+
+
+## 2026-10-18 — Runtime helper side effects resolved and pinned
+
+Captured installed RF/RMA/RTP targets rather than assuming the ROM defaults.
+The RTP power-index helper is patched to IRAM and uses a different config getter.
+Disassembly of the observed helper paths shows rule/config reads and supplied
+output bytes; the TX-power caller writes only the selected EMI record.
+No global RF/MMIO stores were found in those inspected helper paths.
+Added optional pinned-target checks at constructor/start:13 targets,302 checks,
+rejected0, clean3s session and unchanged record2. This narrows the shared-state
+unknowns; actual ACL/BIS admission/programming overlap is still unproven.
+
+Unlimited pinned-helper/owned-retirement playback installed, SHA256
+6817185dd30b2cdb96bf7e623bfa8ace7f369bd4cf3a281da40c01bf3cb7d7c9.
+Final short regression1199valid/BIS, lost0/0, decode_errors0, PCMpeak6485,
+I2Sdrops/errors0, startupunderrun1 unchanged. Host gate, target build, four
+controller link checks passed. Serial closed; shadow/identity/freeze diagnostics
+OFF. Next: promote the checked identity/map allocator scope into scoped radio
+admission and qualify start/program sharing before a bounded actual overlap.

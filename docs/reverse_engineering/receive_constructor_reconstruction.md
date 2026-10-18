@@ -189,3 +189,43 @@ not ISR, event callback or packet path; no per-frame allocation is added.
 Native HCI TestEnd count remains its original16-bit template-record counter,
 not a new claim about total BIS SDUs. Link checker verifies caller fingerprint,
 helper slots and reconstructed function presence; runtime receipts are separate.
+
+
+## Runtime RF/RMA/RTP closure — 2026-10-18
+
+Read-only runtime inventory resolves part of the earlier helper UNKNOWNs.
+C3v0.4/controller51d9dfd; archive/ROM identities unchanged. Symbol names were
+crosschecked against table relocations, ROM veneers and actual instructions.
+
+| Edge | Observed target / evidence | Writes in inspected path |
+|---|---|---|
+| modules+480 | 40000be0→ROM4002e30c, get-ant callsite with a0=raw format,a1=activity,a2/a3=stack output bytes | Output bytes only; child lookups/fallback below |
+| modules+476 | 40000bd0→4002e2ca, raw index lookup | Reads g_rma_rule_db; writes supplied output bytes only |
+| modules+464 | 40000bcc→4002e19a, raw format lookup | Reads rule DB; calls format conversion, writes supplied bytes only |
+| modules+524 | 40001430→4002e5fe | Bounded ROM lookup, no stores/calls |
+| platform+56 | 40001578→40031464 | Returns sdk_cfg_opts pointer; getter reads bytes28/29 |
+| rwip_rf+4 | 40001408→4002e074 | ret; native call remains |
+| rwip_rf+28 and modules+520 | IRAM r_bt_rtp_get_txpwr_idx_by_act_hack, equal runtime pointers | Reads RTP rules/config; local stack output/index only |
+| modules+516/+504 | 40000bf4→4002e56e /40000bf0→4002e460 | RTP rule lookup, stack output only; format child uses modules+524 |
+| platform+244 | IRAM r_sdk_cfg_priv_opts_ext_get | 10-byte address-return leaf; hack reads byte1 |
+| platform+188 | 40000ccc→40006976 | Existing qualified EMI mapping; see emi_mapping.md |
+| IP+532 | 4000132c→40029bd2 | Reads rwip_rf+28 index, maps selector0x400; writes halfword at90*ID+24 preserving high byte |
+
+Important correction: rwip_rf+28 is NOT directly the r_rf_txpwr_cs_get entry.
+Archive r_rw_rf_init+0x1c..0x4e copies modules+520 into rf+28.
+ble_base_funcs_reset+0x14..0x20 patches modules+520 to the IRAM RTP hack.
+That hack uses platform+244/byte1, unlike the original ROM implementation's
+platform+56/byte30. Runtime inventory confirmed this distinction.
+
+CONFIRMED for this inspected helper closure: no global RF/MMIO stores were
+found; setters here update the selected exchange-memory record. Keep native
+calls/rules/calibration intact. This is not proof that the shared programmer,
+PTI paths, scheduler conflicts or arbitrary controller revisions are safe.
+Template0 must still be excluded from any live ACL backing.
+
+The task-only inventory captures thirteen live targets after radio retirement;
+no helper is called by that inventory. Optional RX_PINNED_HELPERS checks all
+those targets at constructor/event start before using their audited semantics.
+Pointers are compared to linked symbols, not hardcoded IRAM addresses. It
+refuses a different runtime helper closure. No undocumented C ABI prototype
+or RF setting was introduced.

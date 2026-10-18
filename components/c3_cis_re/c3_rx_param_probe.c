@@ -15,6 +15,7 @@
 #include "c3_rx_deadline.h"
 #include "c3_bis_clock.h"
 #include "c3_big_control.h"
+#include "c3_rx_owner.h"
 #if C3_CIS_RE_RX_COMPLETION_TRACE
 #include "c3_rx_completion_trace.h"
 #endif
@@ -1561,6 +1562,7 @@ static uintptr_t IRAM_ATTR replacement_cancel(uintptr_t env)
 
 static uintptr_t IRAM_ATTR replacement_start(uintptr_t env)
 {
+    if(!c3_rx_owner_helpers_qualified())return 0u;
     if (!env || env != (uintptr_t)lld_test_env || (env & 3u) ||
         env < 0x3fc80000u || env > 0x3fce0000u - 44u ||
         !r_ip_funcs_p || !r_modules_funcs_p || !r_plf_funcs_p ||

@@ -958,3 +958,32 @@ Unlimited owned-retirement/map3 playback installed (diagnostics OFF), SHA256
 Short regression1198valid/BIS, lost0/0, recovery7/1, decode_errors0,
 I2Sdrops/errors0 and startupunderrun1 unchanged. PCM silent at snapshot.
 Final build, four link checks and IRAM placement checks passed; serial closed.
+
+
+## 2026-10-18 — Live helper inventory and pinned constructor/start checks
+
+Task-only read-only inventory image
+abfffb847ab28c3cdc7a228625d909bfc59db19095a8ab7e351c0deacdbb4316
+confirmed rwip_rf+28==modules+520==linked IRAM RTP hack, platform+244==IRAM
+sdk_cfg_priv_opts_ext getter, all other audited RMA/RTP leaves at known ROM
+veneers. Relocations plus disassembly establish the inspected output/table
+reads; see receive_constructor_reconstruction.md for raw edges and limits.
+No helpers were called by the inventory and no RF parameters were changed.
+
+Final guard image
+d67f1ddb689516a8ff52c9d3512e3c51e8f22e9ee06427bb84a788ae7977d348
+passed a3s session:302 constructor/start checks, rejected0, mapper188=40000ccc,
+record2 changed_bytes0, clean1. A preceding12-target prototype also passed;
+the final13-target check additionally includes the qualified EMI mapper.
+No observed assert/panic/watchdog. Guard/constructor/start are in IRAM.
+Full host gate passed; no live helper-pointer mutations were attempted.
+This does not qualify shared programmer/ACL scheduling or another controller
+version. C3v0.4, IDF/controller identity unchanged.
+
+Unlimited pinned-helper/owned-retirement playback installed, SHA256
+6817185dd30b2cdb96bf7e623bfa8ace7f369bd4cf3a281da40c01bf3cb7d7c9.
+Final short regression1199valid/BIS, lost0/0, decode_errors0, PCMpeak6485,
+I2Sdrops/errors0, startupunderrun1 unchanged. Host gate, target build, four
+controller link checks passed. Serial closed; shadow/identity/freeze diagnostics
+OFF. Next: promote the checked identity/map allocator scope into scoped radio
+admission and qualify start/program sharing before a bounded actual overlap.
