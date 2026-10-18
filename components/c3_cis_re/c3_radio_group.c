@@ -98,11 +98,11 @@ bool GROUP_IRAM c3_radio_group_retire(c3_radio_group_t *group, c3_radio_jobs_t *
     return true;
 }
 
-bool GROUP_IRAM c3_radio_group_can_release(const c3_radio_group_t *group,
-                                           const c3_radio_jobs_t *pool)
+static bool GROUP_IRAM all_retired(const c3_radio_group_t *group,
+                                     const c3_radio_jobs_t *pool)
 {
-    if (!group || !pool || !group->prepared || !group->reservation_owned ||
-        group->blocked || (group->count<2u || group->count>C3_RADIO_JOB_CAPACITY) ||
+    if (!group || !pool || group->blocked ||
+        (group->count<2u || group->count>C3_RADIO_JOB_CAPACITY) ||
         pool->active_count!=group->count ||
         group->eof_mask != (1u<<group->count)-1u ||
         group->retired_mask != (1u<<group->count)-1u ||
@@ -111,6 +111,19 @@ bool GROUP_IRAM c3_radio_group_can_release(const c3_radio_group_t *group,
         if (pool->jobs[i].token != group->token[i] ||
             pool->jobs[i].state != C3_RADIO_JOB_DONE) return false;
     return true;
+}
+
+bool GROUP_IRAM c3_radio_group_can_release(const c3_radio_group_t *group,
+                                           const c3_radio_jobs_t *pool)
+{
+    return group && group->prepared && group->reservation_owned && all_retired(group,pool);
+}
+
+bool GROUP_IRAM c3_radio_group_stop_retired(const c3_radio_group_t *group,
+    const c3_radio_jobs_t *pool,bool dispatch_cleared,bool not_requeued)
+{
+    return group && !group->prepared && !group->reservation_owned &&
+        dispatch_cleared && not_requeued && all_retired(group,pool);
 }
 
 bool GROUP_IRAM c3_radio_group_released(c3_radio_group_t *group,

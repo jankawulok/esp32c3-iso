@@ -920,3 +920,41 @@ e61cc176ecef032b2e3ef9745e270a8620562920995cf20321e246d952f461f7.
 Short regression:998valid/BIS, lost0/0, decode_errors0, recovery0/2,
 I2Sdrops/errors0, startupunderrun1 unchanged. PCM was silent at that snapshot;
 this is receive/decode/I2S continuity evidence, not an audible-content check.
+
+
+## 2026-10-18 — ACL shadow command on the real controller path
+
+C3rev0.4, IDFfff9895c82d744c7237be8847347bdd1b07c6643, controller51d9dfd.
+Bounded BIS completed and advertising resumed before Debian connected over
+MT7925. A single continuous serial session avoided the USB-open reset race.
+Expected reject-only HCI test observed:
+`armed=1 verdict=3 started=0 submit=0 confirmed=1 result=810c0000 listener=0/0`.
+ACL public/internal2, rawID0802; counter6→363 over175samples; scope frozen3s
+then released. Sampler/logger free-stack minima2232/1224bytes, no ring drops,
+asserts/panics/watchdogs observed. Explicit Debian disconnect followed.
+Image SHA256:f164f9678ad97c312266259e67b96d3f7a0f38c2ef36e4ba2cfacc4a899f6ea7.
+BIS was not running during this ACL probe. GATT read and simultaneous radio
+operation are not claimed.
+
+Host tests exercise the actual shadow filter: always reject even stock1;
+wrong caller leaves token, qualified caller consumes once; changed identity,
+failed capture, expiry, wrong task, wrong map and missing scope refuse.
+Full host gate now also includes actual radio_group tests. ASan/UBSan group
+checks pass, including missing release/no-requeue receipt, stale tokens,
+partial masks, remaining native pending and RX ownership.
+
+
+Scoped retirement final bounded build
+0cb5bb3b06a010933183901f60e6b29418cfd08e601cf6878cbfbe8ab44835ef:
+two6s sessions, each4214 owned hardware-end requests with zero rejections;
+one owned-stop retirement check/session, rejected0, other_acl0. Both record2
+witnesses unchanged and both clean1. Second final steady snapshot598/598 valid,
+lost0/0, recovery28/3, decode_errors0. Shutdown summaries1/2 then0/2 missing
+SDUs remain visible; no full-lifecycle zero-loss claim. No observed native
+assert/panic/watchdog. The active-ACL retirement branch was NOT exercised.
+
+Unlimited owned-retirement/map3 playback installed (diagnostics OFF), SHA256
+13e91a3cda2c96454344f37389a864d543067d12b82585123196f6085fa388c3.
+Short regression1198valid/BIS, lost0/0, recovery7/1, decode_errors0,
+I2Sdrops/errors0 and startupunderrun1 unchanged. PCM silent at snapshot.
+Final build, four link checks and IRAM placement checks passed; serial closed.

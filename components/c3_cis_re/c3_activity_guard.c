@@ -58,6 +58,12 @@ bool c3_activity_guard_release_acl_probe(void)
     atomic_store_explicit(&active_count,0u,memory_order_seq_cst);
     return true;
 }
+bool c3_activity_guard_acl_probe_owned(void)
+{
+    return !xPortInIsrContext() && xTaskGetCurrentTaskHandle() && acl_probe &&
+        owner==xTaskGetCurrentTaskHandle() &&
+        atomic_load_explicit(&active_count,memory_order_acquire)!=0u;
+}
 #endif
 
 bool c3_activity_guard_acquire(void)

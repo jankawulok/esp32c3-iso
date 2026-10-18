@@ -6,6 +6,14 @@
 #include "esp_private/cache_utils.h"
 #include <stdint.h>
 #include <stdatomic.h>
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+#include "c3_coex_identity.h"
+#include "c3_activity_guard.h"
+#include "c3_radio_jobs.h"
+static c3_coex_identity_t shadow_identity;
+static uint16_t shadow_handle;
+static atomic_uint shadow_result;
+#endif
 
 /* Pinned C3 ROM4002b944 returns an integer boolean and consumes no arguments.
  * Archive IP-table relocation+1292 names this function. Native dispatch remains
@@ -37,6 +45,33 @@ bool c3_rx_admission_arm(void)
     atomic_store_explicit(&armed,1u,memory_order_release);
     return true;
 }
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+static bool shadow_candidate(const c3_coex_identity_t *s,uint16_t handle)
+{
+    c3_coex_backing_plan_t plan;
+    if(!c3_coex_freeze_candidate(s,handle) ||
+       c3_coex_backing_plan(s,handle,7u,&plan)!=C3_COEX_PLAN_OK)return false;
+    for(unsigned i=0;i<7u;i++)
+        if(plan.activity[i]!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i))return false;
+    return true;
+}
+bool c3_rx_admission_arm_acl_shadow(uint16_t handle)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       !spi_flash_cache_enabled() || atomic_load_explicit(&armed,memory_order_acquire) ||
+       !callsite_valid() || !c3_activity_guard_acl_probe_owned())return false;
+    c3_coex_identity_t snapshot;
+    if(!c3_coex_identity_capture(handle,&snapshot) || !shadow_candidate(&snapshot,handle))return false;
+    TaskHandle_t task=xTaskGetHandle("btController");
+    if(!task || task==xTaskGetCurrentTaskHandle())return false;
+    shadow_identity=snapshot;shadow_handle=handle;controller=task;begin=xTaskGetTickCount();
+    atomic_store_explicit(&shadow_result,0u,memory_order_release);
+    atomic_store_explicit(&armed,2u,memory_order_release);
+    return true;
+}
+unsigned c3_rx_admission_acl_shadow_result(void)
+{ return atomic_load_explicit(&shadow_result,memory_order_acquire); }
+#endif
 void c3_rx_admission_disarm(void)
 { atomic_store_explicit(&armed,0u,memory_order_release); }
 static unsigned filter(unsigned stock,uintptr_t caller)
@@ -44,7 +79,22 @@ static unsigned filter(unsigned stock,uintptr_t caller)
     if(caller!=(uintptr_t)f_hci_le_enh_rx_test_cmd_handler+0x1cu ||
        !atomic_load_explicit(&armed,memory_order_acquire))return stock;
     /* Consume even if this matching invocation cannot be admitted. */
-    if(!atomic_exchange_explicit(&armed,0u,memory_order_acq_rel))return stock;
+    unsigned mode=atomic_exchange_explicit(&armed,0u,memory_order_acq_rel);
+    if(!mode)return stock;
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+    if(mode==2u) {
+        unsigned result=1u|(stock?4u:0u);
+        c3_coex_identity_t fresh;
+        if(spi_flash_cache_enabled() && !xPortInIsrContext() &&
+           xTaskGetCurrentTaskHandle()==controller &&
+           (TickType_t)(xTaskGetTickCount()-begin)<=pdMS_TO_TICKS(100u) &&
+           c3_coex_identity_capture(shadow_handle,&fresh) && shadow_candidate(&fresh,shadow_handle) &&
+           fresh.manager==shadow_identity.manager && fresh.link_env==shadow_identity.link_env &&
+           fresh.record==shadow_identity.record && fresh.count==shadow_identity.count)result|=2u;
+        atomic_store_explicit(&shadow_result,result,memory_order_release);
+        return 0u; /* Reject even if stock unexpectedly says idle. No constructor. */
+    }
+#endif
     if(stock || !spi_flash_cache_enabled() || xPortInIsrContext() ||
        xTaskGetCurrentTaskHandle()!=controller ||
        (TickType_t)(xTaskGetTickCount()-begin)>pdMS_TO_TICKS(100u) ||

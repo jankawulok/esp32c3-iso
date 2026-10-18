@@ -278,3 +278,24 @@ read and bit26 end request are serialized under the existing local ISR lock.
 This does not relax HCI admission, backing initialization, start/program gates,
 allocation-guard acquisition or final retirement. It does not enable live ACL/BIS.
 A compact counter is logged after session radio/timer/SDU shutdown.
+
+
+`C3_CIS_RE_ACL_ADMISSION_SHADOW=ON` additionally requires the ACL identity and
+allocation-freeze probes, scoped admission and map3. After a bounded BIS
+session, the player advertises; on an ACL connection the probe holds its separate
+allocator scope and submits one enhanced RX command through the real HCI path.
+The wrapper compares fresh manager/ACL/backing identity and proposed IDs at the
+pinned command-handler call. It ALWAYS returns busy for this shadow command,
+even if stock unexpectedly reports idle. Expected outcome:verdict3, submit0,
+confirmed1, result810c0000, started0, followed by normal scope release.
+Unexpected receipt retains the scope and stops the probe. This is a diagnostic,
+not coexistence admission. Its fixed sampler stack is3072bytes; normal builds
+retain their existing budget. Disable it for ordinary continuous playback.
+
+`C3_CIS_RE_RX_OWNED_RETIREMENT=ON` requires owned end, grouped jobs and the
+retired-only stop reconstruction. Stop completion requires full group EOF/native
+retirement masks, exact token generations, no remaining RX claims, observed BIS
+dispatch clear and explicit no-requeue receipt. A nonzero active slot is accepted
+only if it points to a native ACL table entry with the matching recovered self ID.
+It does not clear or cancel that unrelated owner. Actual concurrent-ACL use
+still requires qualification; this option does not enable startup overlap.

@@ -889,6 +889,22 @@ if(C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE)
     endif()
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE=$<BOOL:${C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE}>)
+option(C3_CIS_RE_ACL_ADMISSION_SHADOW "Reject-only live ACL HCI admission experiment" OFF)
+if(C3_CIS_RE_ACL_ADMISSION_SHADOW)
+    if(NOT C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE OR NOT C3_CIS_RE_RX_SCAN_ADMISSION OR
+       NOT C3_CIS_RE_DUAL_RECORD_BASE STREQUAL "3")
+        message(FATAL_ERROR "ACL shadow requires allocator probe, scoped admission and qualified map3")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_ADMISSION_SHADOW=$<BOOL:${C3_CIS_RE_ACL_ADMISSION_SHADOW}>)
+option(C3_CIS_RE_RX_OWNED_RETIREMENT "Experimental stop retirement scoped to released BIS group" OFF)
+if(C3_CIS_RE_RX_OWNED_RETIREMENT)
+    if(NOT C3_CIS_RE_RX_OWNED_END OR NOT C3_CIS_RE_RX_GROUP_PAIR OR
+       NOT C3_CIS_RE_RX_REPLACE_RETIRED_STOP)
+        message(FATAL_ERROR "Owned retirement requires owned end, grouped jobs and retired-only stop")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_OWNED_RETIREMENT=$<BOOL:${C3_CIS_RE_RX_OWNED_RETIREMENT}>)
 
 if(C3_CIS_RE_DUAL_RECORD_BASE GREATER_EQUAL 2)
     if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR

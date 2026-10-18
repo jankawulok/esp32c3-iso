@@ -28,10 +28,11 @@ int main(void)
     assert(!c3_activity_guard_acquire()); /* RX admission remains ACL-idle. */
     assert(c3_activity_guard_acquire_acl_probe(2));
     assert(atomic_load(&active_count)==9 && acl_probe);
+    assert(c3_activity_guard_acl_probe_owned());
     assert(!c3_activity_guard_acquire_acl_probe(2));
     assert(__wrap_r_llm_activity_free_get(&id)==7 && id==9 && !native_calls);
     assert(!c3_activity_guard_release(true)); /* Probe cannot claim radio retirement. */
-    current=(TaskHandle_t)2;assert(!c3_activity_guard_release_acl_probe());current=(TaskHandle_t)1;
+    current=(TaskHandle_t)2;assert(!c3_activity_guard_acl_probe_owned());assert(!c3_activity_guard_release_acl_probe());current=(TaskHandle_t)1;
     isr=true;assert(!c3_activity_guard_release_acl_probe());isr=false;
     assert(c3_activity_guard_release_acl_probe());assert(!atomic_load(&active_count) && !owner && !acl_probe);
     assert(!c3_activity_guard_release_acl_probe());

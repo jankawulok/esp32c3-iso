@@ -26,6 +26,11 @@ bool c3_radio_group_can_release(const c3_radio_group_t *group,
  * active-object→zero transition. A return0 alone is not sufficient. */
 bool c3_radio_group_released(c3_radio_group_t *group,
                              const c3_radio_jobs_t *pool, bool dispatch_cleared);
+/* Stop receipt after release: all exact job generations retired and the
+ * backend observed its own dispatch clear and deliberately did not requeue.
+ * Unrelated controller queue entries need not disappear. No native reads. */
+bool c3_radio_group_stop_retired(const c3_radio_group_t *group,
+    const c3_radio_jobs_t *pool,bool dispatch_cleared,bool not_requeued);
 
 /* Explicit first/middle layout; default begin retains first/third validation. */
 bool c3_radio_group_begin_adjacent(c3_radio_group_t *group, const c3_radio_jobs_t *pool);

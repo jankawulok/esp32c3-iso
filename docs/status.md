@@ -758,3 +758,25 @@ e61cc176ecef032b2e3ef9745e270a8620562920995cf20321e246d952f461f7.
 Short regression:998valid/BIS, lost0/0, decode_errors0, recovery0/2,
 I2Sdrops/errors0, startupunderrun1 unchanged. PCM was silent at that snapshot;
 this is receive/decode/I2S continuity evidence, not an audible-content check.
+
+
+## 2026-10-18 — Live ACL admission dry-run and scoped retirement
+
+Implemented reject-only admission shadow through the actual HCI handler:
+fresh ACL2/map3 qualified, expected status0x0C, no RX started. Counter6→363
+advanced normally, allocator scope released, no observed native instability.
+Implemented own-group stop retirement with exact token/EOF/native/RX receipts,
+observed dispatch clear and explicit no-requeue receipt. Two6s sessions passed,
+4214 end requests/session, clean1, record2 unchanged, steady lost0/0.
+Host/sanitizer/target checks pass. See validation.md for hashes and limits.
+
+Still not simultaneous ACL/BIS: the shadow deliberately rejects construction,
+and the retirement branch with another active ACL is not hardware-qualified.
+Next: convert the checked ACL/map scope into identity-bound startup admission,
+then qualify constructor/start/program shared state before actual overlap.
+
+Unlimited owned-retirement/map3 playback installed (diagnostics OFF), SHA256
+13e91a3cda2c96454344f37389a864d543067d12b82585123196f6085fa388c3.
+Short regression1198valid/BIS, lost0/0, recovery7/1, decode_errors0,
+I2Sdrops/errors0 and startupunderrun1 unchanged. PCM silent at snapshot.
+Final build, four link checks and IRAM placement checks passed; serial closed.

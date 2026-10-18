@@ -41,6 +41,29 @@ static DRAM_ATTR c3_radio_queue_snapshot_t s_first_before;
 extern uintptr_t __real_r_sch_prog_push(uintptr_t descriptor);
 #endif
 static DRAM_ATTR atomic_bool s_stop_requested, s_stop_retired;
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+extern uintptr_t lld_con_env[];
+static DRAM_ATTR bool s_stop_not_requeued;
+static DRAM_ATTR uint32_t s_retire_checks,s_retire_rejected,s_retire_with_acl;
+static bool IRAM_ATTR owned_retirement(void)
+{
+    ++s_retire_checks;
+    bool retired=c3_radio_group_stop_retired(&s_group,&s_pool,
+        s_dispatch_cleared,s_stop_not_requeued);
+    uintptr_t active=*(volatile uint32_t *)(sch_arb_env+8u);
+    if(retired && !active)return true;
+    /* Only a positively identified native ACL may be the unrelated active
+     * owner in this experiment. No dereference of an arbitrary scheduler node. */
+    if(retired && active!=s_object && active>=0x3fc80000u &&
+       active<=0x3fce0000u-143u && !(active&1u)) {
+        for(unsigned id=0;id<10u;id++)if(((volatile uintptr_t *)lld_con_env)[id]==active &&
+            *(volatile uint8_t *)(active+142u)==id) {
+            ++s_retire_with_acl;return true;
+        }
+    }
+    ++s_retire_rejected;return false;
+}
+#endif
 
 void c3_radio_callback_probe_request_stop(void)
 {
@@ -56,6 +79,10 @@ bool IRAM_ATTR c3_radio_callback_probe_stop_retired(void)
 bool IRAM_ATTR c3_radio_callback_probe_owner_begin(void)
 {
     if (!c3_radio_jobs_reusable(&s_pool)) return false;
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+    s_stop_not_requeued=false;
+    s_retire_checks=s_retire_rejected=s_retire_with_acl=0u;
+#endif
     atomic_store_explicit(&s_stop_requested, false, memory_order_release);
     atomic_store_explicit(&s_stop_retired, false, memory_order_release);
     return true;
@@ -381,6 +408,9 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         ++s_group_bad;
         return false;
     }
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+    s_stop_not_requeued=false;
+#endif
 #else
     (void)c3_radio_jobs_discard_prepared(&s_pool, s_pool.jobs[selected ^ 1u].token);
 #endif
@@ -491,6 +521,9 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
             if (av0) { ++s_group_bad; return; }
             ++s_requeued;
         }
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+        else s_stop_not_requeued=true;
+#endif
         *(volatile uint8_t *)(s_object + 42u) = 0u;
     }
 #endif
@@ -498,7 +531,11 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
         token == s_current_token && c3_radio_jobs_reusable(&s_pool) &&
         s_object == (uintptr_t)lld_test_env &&
         *(volatile uint8_t *)(s_object + 42u) == 0u &&
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+        owned_retirement()) {
+#else
         *(volatile uint32_t *)(sch_arb_env + 8u) == 0u) {
+#endif
         atomic_store_explicit(&s_stop_retired, true, memory_order_release);
     }
 }
@@ -618,6 +655,10 @@ void IRAM_ATTR c3_radio_callback_probe_fault_observation(uint32_t out[6])
 
 void c3_radio_callback_probe_control_log(void)
 {
+#if C3_CIS_RE_RX_OWNED_RETIREMENT
+    ESP_LOGI("c3_radio_jobs","owned retirement checks=%" PRIu32 " rejected=%" PRIu32
+        " other_acl=%" PRIu32,s_retire_checks,s_retire_rejected,s_retire_with_acl);
+#endif
 #if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
     ESP_LOGI("c3_radio_jobs", "control clear omitted=%" PRIu32
              " nonzero=%" PRIu32 " last=%08" PRIx32,

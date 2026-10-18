@@ -73,6 +73,7 @@ cases = {
     "bis_timing": ["tests/test_bis_timing.c", "c3_bis_timing.c"],
     "bis_candidate": ["tests/test_bis_rx_candidate.c", "c3_bis_rx_candidate.c", "c3_base.c", "c3_biginfo.c"],
     "bis_profile": ["tests/test_bis_profile.c", "c3_bis_profile.c", "c3_bis_timing.c"],
+    "radio_group": ["tests/test_radio_group.c", "c3_radio_group.c", "c3_radio_jobs.c"],
     "radio_jobs": ["tests/test_radio_jobs.c", "c3_radio_jobs.c"],
     "bis_plan": ["tests/test_bis_plan.c", "c3_bis_plan.c", "c3_biginfo.c", "c3_bis_channel.c"],
     "bis_crypto": ["tests/test_bis_crypto.c", "c3_bis_crypto.c", "c3_biginfo.c",

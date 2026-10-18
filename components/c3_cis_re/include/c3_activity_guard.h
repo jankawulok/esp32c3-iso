@@ -14,6 +14,8 @@ void c3_activity_guard_log(void);
 /* No radio ownership. Only the probe task can release this separate scope. */
 bool c3_activity_guard_acquire_acl_probe(uint16_t handle);
 bool c3_activity_guard_release_acl_probe(void);
+/* Read-only, owner-task check for arming a reject-only HCI admission probe. */
+bool c3_activity_guard_acl_probe_owned(void);
 #endif
 #else
 static inline bool c3_activity_guard_acquire(void){return true;}

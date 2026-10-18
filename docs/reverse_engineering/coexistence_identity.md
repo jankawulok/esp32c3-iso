@@ -121,3 +121,22 @@ pending-list removal for nonzero mode when it does not match. Thus return0
 alone is not a retirement receipt. Preserve the existing observed matching
 object→zero transition and independently verified queue retirement. A future
 ACL-aware stop must allow unrelated native work without dropping these receipts.
+
+
+## Live HCI admission shadow and scoped stop — 2026-10-18
+
+CONFIRMED: under the separate native allocation freeze, a fresh ACL2 identity
+and map3 proposal were checked both by the requesting task and at the real
+`f_hci_le_enh_rx_test_cmd_handler+0x1c` return site. Native no-activity returned0;
+the shadow kept it0. Result810c0000 is the observed RX-start event with status12,
+not a constructor success. ACL counter advanced6→363 over175samples, allocation
+scope returned from frozen to released, and no controller instability was seen.
+No receive event was inserted alongside ACL. Image f164f9678ad97c312266259e67b96d3f7a0f38c2ef36e4ba2cfacc4a899f6ea7.
+
+Scoped stop now retains all group/token/descriptor receipts and additionally
+records that the released group was deliberately NOT requeued. It accepts
+active0 or an unrelated pointer exactly matching `lld_con_env[id]` with the
+already recovered byte142==id. It refuses its own pointer and unidentified
+active objects. This is disposal of the completed BIS owner, not permission to
+operate on another native object. Native remove return0 is still insufficient.
+The unrelated-active-ACL branch remains UNKNOWN until actual overlap is tested.

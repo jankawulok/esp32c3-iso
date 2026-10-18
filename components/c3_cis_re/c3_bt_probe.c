@@ -23,9 +23,17 @@
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 #include "c3_activity_guard.h"
 #endif
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+#include "c3_rx_admission.h"
+#include "c3_bis_rx_loop.h"
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 /* Two fresh identity snapshots add bounded task-only stack usage. */
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+#define PROBE_SAMPLE_TASK_STACK_BYTES 3072u
+#else
 #define PROBE_SAMPLE_TASK_STACK_BYTES 2048u
+#endif
 #elif CONFIG_C3_CIS_RE_LLCP_TABLE_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
@@ -293,6 +301,23 @@ static void freeze_probe_step(uint16_t handle)
     } else if(!s_freeze_state && ++s_freeze_wait>=10u) {
         if(c3_activity_guard_acquire_acl_probe(handle)) {
             s_freeze_held=true;s_freeze_remaining=30u;s_freeze_state=1u;
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+            int listener=c3_bis_rx_host_listen_start();
+            c3_bis_rx_start_t receipt={0};
+            bool armed_shadow=listener==0 && c3_rx_admission_arm_acl_shadow(handle);
+            bool started=armed_shadow && c3_bis_rx_start(19u,2u,&receipt);
+            c3_rx_admission_disarm();
+            unsigned verdict=c3_rx_admission_acl_shadow_result();
+            int unlisten=listener==0?c3_bis_rx_host_listen_stop():listener;
+            ESP_LOGI(TAG,"ACL shadow armed=%u verdict=%u started=%u submit=%d confirmed=%u result=%08" PRIx32 " listener=%d/%d",
+                armed_shadow,verdict,started,receipt.submit_rc,receipt.confirmed,receipt.result,listener,unlisten);
+            /* Unexpected success/transport ambiguity: retain the allocation
+             * scope and stop this experiment; never continue toward RX. */
+            if(!armed_shadow || started || receipt.submit_rc || !receipt.confirmed ||
+               ((receipt.result>>16)&255u)!=12u || verdict!=3u || unlisten) {
+                s_freeze_state=4u;return;
+            }
+#endif
         } else s_freeze_state=3u;
     }
 }
