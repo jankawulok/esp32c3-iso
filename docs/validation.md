@@ -1403,3 +1403,21 @@ warnings). [Evidence, hashes and limits](reverse_engineering/acl_no_radio_prepar
 Current flash is the loaded no-radio diagnostic8867930c720d0eecffe5380b53511c615c63041ab6acfe954b1b9cfd88ad50f3,
 not a speaker image. Serial closed. Local diagnostic Kconfig flags remainON;
 disable NOOP/PAIR/ACL_QUEUE/LARGE_GATT_READ and CMake ACL_IDENTITY before playback.
+
+## 2026-10-18 — Pinned start queries alongside ACL
+
+Audited power/antenna query closure and indexed setter separately. Implemented
+internal scratch-only query for template0/format29; production BIS start and
+ACL-idle guards unchanged. Current profile already preserves global completion
+control and omits legacy constructor mode writes; those inactive branches are
+not an established blocker. Loaded45second Mac testPASS:24pairs/48starts,
+48valid query outputs(power11,antenna0/0), all releases0, no deferrals/drops or
+observed crashes. Two queries followed an observed pending ACL head.373large
+GATT reads completed. Actual RF overlap, native record writes and publication
+alongside ACL remain unqualified. Current ID1 ACL conflicts with map3; existing
+map2 is a candidate, not authorization. Full host gate/target/diffPASS(two
+existing diagnostic unused-function warnings). Details:
+[start write-set audit](reverse_engineering/bis_start_write_set.md).
+Installed diagnostic imageab3d9813d9a5349418d16308e93df6b619f55b4adf445f8fcdc37a50f0eaf982,
+not playback. Disable START_VALUES/ACL_QUEUE/PAIR/NOOP/LARGE_GATT_READ and CMake
+ACL_IDENTITY before speaker builds. Raw logs/binaries excluded from Git.

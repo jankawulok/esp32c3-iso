@@ -399,3 +399,8 @@ pair/noop options and CMake ACL identity probe. It observes programmer ownership
 while scheduling no-radio callbacks; no official ISO functionality is added.
 It deliberately does not launch playback. See
 [qualification and limits](reverse_engineering/acl_no_radio_preparation.md).
+
+`c3_start_values_query` is an internal pinned-helper scratch query, restricted
+to template0/format29. It never publishes a radio event; production start is
+unchanged. Optional scheduler START_VALUES probe is diagnostic-only and stays
+off for playback. See [write-set audit](reverse_engineering/bis_start_write_set.md).

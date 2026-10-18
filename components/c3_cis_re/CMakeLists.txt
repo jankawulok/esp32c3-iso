@@ -996,3 +996,5 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_CANCEL_COPIE
 target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_calendar.c")
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_timing.c")
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_start_values.c")

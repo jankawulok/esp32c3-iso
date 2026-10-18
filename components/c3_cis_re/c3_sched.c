@@ -31,6 +31,7 @@
 #endif
 #include "c3_acl_timing.h"
 #include "host/ble_gap.h"
+#include "c3_start_values.h"
 extern uint8_t sch_prog_env[];
 static DRAM_ATTR uint32_t s_acl_frame_callback,s_acl_id;
 #define EVENT_ATTEMPTS 24u
@@ -60,6 +61,10 @@ typedef struct {
     #if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
     uint32_t queue_callback,queue_context;
     uint8_t queue_count,queue_valid,acl_head;
+#if CONFIG_C3_CIS_RE_SCHED_START_VALUES_PROBE
+    c3_start_values_t values;
+    uint8_t values_valid;
+#endif
 #endif
     uint8_t kind;
     uint8_t slot;
@@ -189,6 +194,9 @@ event_start_callback(void *object)
             record.queue_callback==s_acl_frame_callback && record.queue_context==s_acl_id;
     }
 #endif
+    #if CONFIG_C3_CIS_RE_SCHED_START_VALUES_PROBE
+    record.values_valid=c3_start_values_query(&record.values);
+#endif
     record.remove_result = arbiter_remove_active_raw(object);
     (void)record_push_isr(&record);
 }
@@ -253,6 +261,12 @@ drain_records(uint32_t expected_attempt, uint32_t *seen_slots,
         ESP_LOGI(TAG,"queue attempt=%" PRIu32 " slot=%u count=%u valid=%u callback=%08" PRIx32
             " context=%" PRIu32 " ACL_head=%u (not RF-active proof)",record.attempt,record.slot,
             record.queue_count,record.queue_valid,record.queue_callback,record.queue_context,record.acl_head);
+#endif
+        #if CONFIG_C3_CIS_RE_SCHED_START_VALUES_PROBE
+        ESP_LOGI(TAG,"scratch start values valid=%u power=%u antenna7/6=%u/%u ACL_head_before=%u",
+            record.values_valid,record.values.power_index,record.values.antenna_bit7,
+            record.values.antenna_bit6,record.acl_head);
+        if(record.kind==CALLBACK_STARTED && !record.values_valid) *failed=true;
 #endif
         if(record.kind!=CALLBACK_STARTED || record.remove_result!=0u || *drops) *failed=true;
         if (record.attempt == expected_attempt) {

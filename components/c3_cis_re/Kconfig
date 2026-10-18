@@ -414,6 +414,15 @@ config C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
         queue presence is not proof of active RF reception. Stops on missing
         callback, release failure or ring drop. Trace wrappers are unnecessary.
 
+config C3_CIS_RE_SCHED_START_VALUES_PROBE
+    bool "Query pinned start values into scratch during ACL scheduler pairs"
+    depends on C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+    default n
+    help
+        Requires pinned-helper CMake qualification. Queries power selection and
+        antenna bits for existing template0/format29 into caller-owned storage.
+        No mapped activity, MMIO or programmer writes. Not a BIS radio test.
+
 config C3_CIS_RE_REJECT_UNSUPPORTED
     bool "Reject LL_CIS_REQ when C3 has no CIS feature support"
     depends on C3_CIS_RE_LLCP_WRAP
