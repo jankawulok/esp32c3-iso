@@ -296,6 +296,9 @@ bool c3_bis_rx_finish(c3_bis_sdu_task_stats_t *stats,void (*consume)(void),
     finish.listener_rc=c3_bis_rx_host_listen_stop();
     /* Keep UART diagnostics after SDU deadlines/workers are stopped. */
     c3_activity_guard_log();
+#if C3_CIS_RE_RX_OWNED_END
+    c3_rx_param_probe_owned_end_log();
+#endif
 #if C3_CIS_RE_RX_PRESERVE_GLOBAL_CONTROL
     c3_radio_callback_probe_control_log();
 #endif

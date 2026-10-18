@@ -105,6 +105,35 @@ int main(void)
     assert(c3_radio_jobs_discard_prepared(&pool, pool.jobs[1].token));
     assert(!c3_radio_jobs_discard_prepared(&pool, pool.jobs[1].token));
     assert(c3_radio_jobs_prepare(&pool, specs));
+    /* The real queue-head predicate refuses unrelated ACL dispatch, stale
+     * valid queue bytes after outstanding reaches zero, and finishing jobs. */
+    uint32_t head_token=pool.jobs[0].token;
+    assert(c3_radio_jobs_queued(&pool,head_token));
+    c3_radio_head_observation_t head={.owner=0x1000,.environment=0x1000,
+        .active=0x1000,.callback=0x2000,.expected_callback=0x2000,
+        .token=head_token,.event=91,.consumer=15,.outstanding=1,.valid=1};
+    c3_radio_head_observation_t original_head=head;
+    assert(c3_radio_jobs_head_owned(&pool,&head,91,0));
+    assert(c3_radio_jobs_head_owned(&pool,&head,91,head_token));
+    assert(!c3_radio_jobs_head_owned(&pool,&head,90,head_token));
+    assert(!c3_radio_jobs_head_owned(&pool,&head,91,head_token+1));
+    assert(!c3_radio_jobs_head_owned(NULL,&head,91,head_token));
+    assert(!c3_radio_jobs_head_owned(&pool,NULL,91,head_token));
+#define REFUSE_HEAD(field,value) do { head=original_head;head.field=(value); \
+    assert(!c3_radio_jobs_head_owned(&pool,&head,91,0)); } while(0)
+    REFUSE_HEAD(owner,0); REFUSE_HEAD(environment,0x3000);
+    REFUSE_HEAD(active,0); REFUSE_HEAD(active,0x3000); /* Another native owner. */
+    REFUSE_HEAD(callback,0x3000); REFUSE_HEAD(expected_callback,0);
+    REFUSE_HEAD(consumer,16); REFUSE_HEAD(outstanding,0);
+    REFUSE_HEAD(outstanding,17); REFUSE_HEAD(valid,0);
+    REFUSE_HEAD(token,0); REFUSE_HEAD(token,first); /* Old generation. */
+    REFUSE_HEAD(event,0);
+#undef REFUSE_HEAD
+    head=original_head;
+    assert(c3_radio_jobs_frame(&pool,head_token,0,&action));
+    assert(!c3_radio_jobs_head_owned(&pool,&head,91,head_token));
+    assert(c3_radio_jobs_released(&pool,head_token,true));
+    assert(!c3_radio_jobs_head_owned(&pool,&head,91,head_token));
     puts("radio job ownership/stale callback tests PASS");
     return 0;
 }

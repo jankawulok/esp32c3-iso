@@ -3,6 +3,10 @@
 #include <stdint.h>
 /* Component-owned experiment callback, not an undocumented controller ABI. */
 void c3_rx_param_probe_request_end(void);
+#if C3_CIS_RE_RX_OWNED_END
+/* Normal-task diagnostic after the owned radio/deadline timer has retired. */
+void c3_rx_param_probe_owned_end_log(void);
+#endif
 /* Read-only component diagnostic: latest end request, no native memory reads.
  * Ten raw words: event,time2,mode_before,status_before,object_time2,
  * state/kind flags,observed_callback_time2. Returns false if interrupted. */

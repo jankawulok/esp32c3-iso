@@ -377,6 +377,9 @@ static void start_observed_time(uint32_t *coarse, uint32_t *fine);
 #endif
 #if C3_CIS_RE_RX_REQUEST_EVENT_END
 static DRAM_ATTR atomic_uint s_end_requests;
+#if C3_CIS_RE_RX_OWNED_END
+static DRAM_ATTR uint32_t s_owned_end_checks, s_owned_end_rejected;
+#endif
 static DRAM_ATTR uint32_t s_request_before, s_request_after, s_request_event;
 static DRAM_ATTR atomic_bool s_stop_pending;
 #if C3_CIS_RE_RX_DEADLINE_PROBE
@@ -415,8 +418,15 @@ static void IRAM_ATTR request_end(bool packet)
     uint8_t state = *(volatile uint8_t *)(env + 42u);
     if (state != 1u && !(state == 2u &&
         atomic_load_explicit(&s_stop_pending, memory_order_acquire))) return;
+#if C3_CIS_RE_RX_OWNED_END
+    ++s_owned_end_checks;
+    if(!c3_radio_callback_probe_deadline_owned(event)) {
+        ++s_owned_end_rejected;return;
+    }
+#else
     for (unsigned i = 0; i < 10u; ++i)
         if (lld_con_env[i] != 0u) return;
+#endif
     volatile uint32_t *mode = (volatile uint32_t *)0x60031000u;
     s_request_before = *mode;
     if ((s_request_before & 0x04000000u) != 0u) return;
@@ -435,12 +445,6 @@ static void IRAM_ATTR request_end(bool packet)
     controller_time(&s_request_coarse, &s_request_fine);
     s_request_packet = packet;
 #endif
-    s_request_event = event;
-#if C3_CIS_RE_RX_STREAM_PROBE
-    if (packet) ++s_packet_requests;
-    else ++s_deadline_requests;
-#endif
-    atomic_store_explicit(&s_end_requests, requests + 1u, memory_order_release);
 #if C3_CIS_RE_RX_DEADLINE_PROBE
     atomic_fetch_add_explicit(&s_end_observation_seq, 1u, memory_order_acq_rel);
     s_end_observation[0] = event;
@@ -454,10 +458,44 @@ static void IRAM_ATTR request_end(bool packet)
     start_observed_time(&s_end_observation[8], &s_end_observation[9]);
     atomic_fetch_add_explicit(&s_end_observation_seq, 1u, memory_order_release);
 #endif
+#if C3_CIS_RE_RX_OWNED_END
+    /* Do not rely on a caller's earlier snapshot before observations above.
+     * Serialize the final owner check, fresh mode read and end write against
+     * local controller/timer interrupts. No native call or logging here. */
+    portENTER_CRITICAL_SAFE(&s_job_publish_mux);
+    if(event==s_request_event || event!=c3_rx_param_probe_event_number() ||
+       requests!=atomic_load_explicit(&s_end_requests,memory_order_acquire) ||
+       !c3_radio_callback_probe_deadline_owned(event)) {
+        portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
+        ++s_owned_end_rejected;return;
+    }
+    s_request_before=*mode;
+    if(s_request_before&0x04000000u) {
+        portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
+        ++s_owned_end_rejected;return;
+    }
+#endif
+    s_request_event = event;
+#if C3_CIS_RE_RX_STREAM_PROBE
+    if (packet) ++s_packet_requests;
+    else ++s_deadline_requests;
+#endif
+    atomic_store_explicit(&s_end_requests, requests + 1u, memory_order_release);
     *mode = s_request_before | 0x04000000u;
     s_request_after = *mode;
+#if C3_CIS_RE_RX_OWNED_END
+    portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
+#endif
 }
 void IRAM_ATTR c3_rx_param_probe_request_end(void) { request_end(true); }
+#if C3_CIS_RE_RX_OWNED_END
+void c3_rx_param_probe_owned_end_log(void)
+{
+    ESP_LOGI("c3_rx_params","owned end checks=%" PRIu32 " rejected=%" PRIu32
+        " requests=%u",s_owned_end_checks,s_owned_end_rejected,
+        atomic_load_explicit(&s_end_requests,memory_order_acquire));
+}
+#endif
 #endif
 
 
@@ -1448,6 +1486,9 @@ bool c3_rx_param_probe_configure_bis(const c3_biginfo_t *info,
     atomic_store_explicit(&s_stop_pending, false, memory_order_release);
     s_request_event = 0u;
     atomic_store_explicit(&s_end_requests, 0u, memory_order_release);
+#if C3_CIS_RE_RX_OWNED_END
+    s_owned_end_checks=s_owned_end_rejected=0u;
+#endif
 #if C3_CIS_RE_RX_STREAM_PROBE
     atomic_store_explicit(&s_received_event, 0u, memory_order_release);
 #endif

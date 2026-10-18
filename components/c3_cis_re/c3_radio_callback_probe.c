@@ -76,7 +76,8 @@ static bool IRAM_ATTR queue_head_owned(uint32_t event, uint32_t expected_token)
     if (!event || !s_object || s_object != (uintptr_t)lld_test_env ||
         *(volatile uint32_t *)(sch_arb_env + 8u) != s_object) return false;
     uint8_t consumer = *(volatile uint8_t *)(sch_prog_env + 256u);
-    if (consumer >= 16u) return false;
+    uint8_t outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
+    if (consumer >= 16u || !outstanding || outstanding>16u) return false;
     volatile uint32_t *entry = (volatile uint32_t *)(sch_prog_env + consumer * 16u);
     if (!*(volatile uint8_t *)((uintptr_t)entry + 12u) ||
         entry[1] != (uintptr_t)frame_callback) return false;
@@ -85,9 +86,14 @@ static bool IRAM_ATTR queue_head_owned(uint32_t event, uint32_t expected_token)
     uint32_t token=entry[2];
     if (!token || (expected_token && token != expected_token) ||
         (token & C3_RADIO_TOKEN_MASK)>=s_pool.active_count) return false;
-    const c3_radio_job_t *job = &s_pool.jobs[token & C3_RADIO_TOKEN_MASK];
-    return job->token == token && job->state == C3_RADIO_JOB_QUEUED &&
-        job->native_pending && s_metadata[token & C3_RADIO_TOKEN_MASK].event == event;
+    c3_radio_head_observation_t head = {
+        .owner=s_object,.environment=(uintptr_t)lld_test_env,
+        .active=*(volatile uint32_t *)(sch_arb_env+8u),
+        .callback=entry[1],.expected_callback=(uintptr_t)frame_callback,
+        .token=token,.event=s_metadata[token&C3_RADIO_TOKEN_MASK].event,
+        .consumer=consumer,.outstanding=outstanding,
+        .valid=*(volatile uint8_t *)((uintptr_t)entry+12u)};
+    return c3_radio_jobs_head_owned(&s_pool,&head,event,expected_token);
 }
 
 bool IRAM_ATTR c3_radio_callback_probe_deadline_owned(uint32_t event)

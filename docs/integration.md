@@ -260,7 +260,7 @@ controls, not public ISO API or a concurrent playback mode.
 
 The pure backing proposal is component data, never a reservation. Current fixed
 map2,3,8,4,5,6,7 collides with the observed ACL2; the proposed1,3,4,5,6,7,8
-map has only been exercised through the host job model. See
+map has since passed ACL-idle hardware qualification as map3 below. See
 [identity evidence and limitations](reverse_engineering/coexistence_identity.md).
 
 
@@ -268,3 +268,13 @@ Experimental map3 (`C3_CIS_RE_DUAL_RECORD_BASE=3`) requires first RX activity1,
 nine controller activities, dual recovery and allocation guard. It preserves
 record2 with a 90-byte witness and uses records1,3,4,5,6,7,8. Two bounded
 ACL-idle sessions passed; this option does not enable ACL/BIS coexistence.
+
+
+`C3_CIS_RE_RX_OWNED_END=ON` (research option, default OFF) replaces only the
+end-request ACL-idle test with exact active-arbiter and queue-head ownership.
+It requires normal-mode global-control preservation, job callbacks, hardware
+end requests and the owned deadline path. The final owner check, fresh mode
+read and bit26 end request are serialized under the existing local ISR lock.
+This does not relax HCI admission, backing initialization, start/program gates,
+allocation-guard acquisition or final retirement. It does not enable live ACL/BIS.
+A compact counter is logged after session radio/timer/SDU shutdown.

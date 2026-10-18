@@ -739,3 +739,22 @@ Unlimited map3 regression installed: SHA256
 Last complete snapshot1199valid/BIS, lost0/0, decode_errors0, PCMpeak2927,
 I2Sdrops/errors0, startupunderrun1 unchanged. Serial closed. All four
 linked-controller checks passed; final target rebuild and host gate passed.
+
+
+## 2026-10-18 — Scope RX end requests to the owned queue head
+
+Implemented opt-in `C3_CIS_RE_RX_OWNED_END`: exact active-arbiter/queue/token/
+event ownership replaces only the hardware end-request ACL-idle scan. Final
+validation and write are serialized locally. Startup and other idle gates stay.
+Two8s final tests passed:5614 end requests/session, rejected0, clean1,
+record2 unchanged;798valid/BIS and lost0/0 in last steady snapshots.
+Shutdown still has a few missing SDUs. Full host, sanitizer, target and four
+link checks passed. See validation.md and reverse_engineering/coexistence_identity.md.
+Concurrent ACL/BIS remains unproven; next work is identity-bound admission,
+backing/start/program checks and own-object retirement with shared native work.
+
+Unlimited owned-end/map3 image installed, SHA256:
+e61cc176ecef032b2e3ef9745e270a8620562920995cf20321e246d952f461f7.
+Short regression:998valid/BIS, lost0/0, decode_errors0, recovery0/2,
+I2Sdrops/errors0, startupunderrun1 unchanged. PCM was silent at that snapshot;
+this is receive/decode/I2S continuity evidence, not an audible-content check.

@@ -97,3 +97,27 @@ record1 witness cannot validate an advancing live ACL. Radio retirement must
 account for the ACL legitimately remaining scheduled/active rather than require
 that all controller work disappear. Nine-ms reservations, collisions, RMA/PHY
 helper scope and simultaneous ACL/BIS timing still need qualification.
+
+
+## 2026-10-18 — Scope RX end requests to the owned queue head
+
+The end-request all-link-idle loop was independent of the already recovered
+active arbiter + matching native queue callback/token proof. Optional OWNED_END
+now revalidates those observations at the actual bit26 request boundary.
+It additionally checks outstanding1..16, current generation, event, QUEUED
+state and native-pending receipt. The final recheck/fresh mode read/write run
+under the existing local producer lock, with duplicate-event and changed-count
+refusal. Native queue offsets, mode register and bit26 are unchanged.
+
+The predicate is pure component data, not a native ABI struct. The backend
+captures values through recovered byte offsets. Its IRAM placement and two
+bounded ACL-idle sessions are qualified (see validation.md). This is not a
+proof of hardware ownership with interleaved ACL descriptors: live overlap,
+RF/RMA/PTI effects and other admission/start/retirement gates remain UNKNOWN.
+
+ROM4002ff2e remove was rechecked:4002ff54..5c compares active+8 with the
+supplied object and clears exactly that word on match;4002ff64 returns without
+pending-list removal for nonzero mode when it does not match. Thus return0
+alone is not a retirement receipt. Preserve the existing observed matching
+object→zero transition and independently verified queue retirement. A future
+ACL-aware stop must allow unrelated native work without dropping these receipts.

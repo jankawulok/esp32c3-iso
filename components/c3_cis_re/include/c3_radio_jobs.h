@@ -13,6 +13,14 @@
 #define C3_RADIO_TOKEN_BITS 2u
 #endif
 #define C3_RADIO_TOKEN_MASK ((1u<<C3_RADIO_TOKEN_BITS)-1u)
+/* Component-owned observation, not a native queue layout. No pointer is
+ * dereferenced by the predicate; the backend captures these under its existing
+ * controller/ISR serialization. A snapshot is not a reservation. */
+typedef struct {
+    uintptr_t owner, environment, active, callback, expected_callback;
+    uint32_t token, event;
+    uint8_t consumer, outstanding, valid;
+} c3_radio_head_observation_t;
 typedef enum {
     C3_RADIO_JOB_FREE, C3_RADIO_JOB_PREPARED, C3_RADIO_JOB_QUEUED,
     C3_RADIO_JOB_FINISHING, C3_RADIO_JOB_DONE,
@@ -145,3 +153,5 @@ bool c3_radio_jobs_prepare_adjacent(c3_radio_jobs_t *pool, const c3_radio_job_sp
 /* Map selectors: 1=1..7; 2=2,3,8,4,5,6,7; 3=1,3,4,5,6,7,8.
  * Invalid selector/job returns zero; this does not allocate native activities. */
 uint8_t c3_radio_jobs_dual_activity(unsigned base,unsigned job);
+bool c3_radio_jobs_head_owned(const c3_radio_jobs_t *pool,
+    const c3_radio_head_observation_t *head, uint32_t event, uint32_t token);

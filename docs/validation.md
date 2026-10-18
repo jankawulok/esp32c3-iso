@@ -880,3 +880,43 @@ Unlimited map3 regression installed: SHA256
 Last complete snapshot1199valid/BIS, lost0/0, decode_errors0, PCMpeak2927,
 I2Sdrops/errors0, startupunderrun1 unchanged. Serial closed. All four
 linked-controller checks passed; final target rebuild and host gate passed.
+
+
+## 2026-10-18 — Scope RX end requests to the owned queue head
+
+CONFIRMED: new optional RX_OWNED_END replaces the per-request all-ACL-idle
+scan with exact owned arbiter/environment, valid nonempty queue head, callback,
+current generation token, event, QUEUED state and native-pending receipt.
+The shared pure predicate is used by the actual backend and refuses empty or
+out-of-range outstanding counts. Final validation, fresh mode read and bit26
+write run under the existing local ISR serialization lock. Duplicate event and
+changed request-count checks close the intervening nested-interrupt case.
+No RF helper or undocumented ABI/layout was added. No heap/logging in callbacks.
+
+Target IRAM placement confirmed for request_end, queue_head_owned and the pure
+predicate. Full host gate and ASan/UBSan job lifecycle/predicate tests passed;
+cases include unrelated active ACL object, wrong callback/token/event, stale
+queue validity with count0, count17, and a FINISHING job.
+
+Two consecutive8s final-image tests on C3rev0.4 / IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd:5614 guarded
+end requests each, rejected0, record2 changed_bytes0, both session clean=1.
+Last steady snapshot798valid/BIS, lost0/0, decode_errors0 each. Recovery10/0
+and1/1 respectively. Shutdown summaries had1/3 missing SDUs in each session;
+not a claim of zero loss across teardown. No observed assert/panic/watchdog.
+Final bounded-image SHA256:
+a194b777c3ee09b2529477f0e72ea0ca0382a8fca99417620e81ed1ae89b0541.
+Earlier prototype also passed two sessions before the final counter/recheck change.
+
+UNKNOWN: behavior with a real concurrent ACL. This removes one blanket idle
+gate; it does not enable concurrent startup or prove RF/RMA/PTI sharing.
+Remaining: ACL-aware allocation scope and fresh identity-bound admission;
+template/backing/start/program gates; own-object retirement while other native
+work remains; reservation conflicts and controlled actual ACL/BIS overlap.
+All those existing conservative guards remain in place.
+
+Unlimited owned-end/map3 image installed, SHA256:
+e61cc176ecef032b2e3ef9745e270a8620562920995cf20321e246d952f461f7.
+Short regression:998valid/BIS, lost0/0, decode_errors0, recovery0/2,
+I2Sdrops/errors0, startupunderrun1 unchanged. PCM was silent at that snapshot;
+this is receive/decode/I2S continuity evidence, not an audible-content check.

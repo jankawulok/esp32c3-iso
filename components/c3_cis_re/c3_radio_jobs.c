@@ -305,3 +305,19 @@ uint8_t JOB_IRAM c3_radio_jobs_dual_activity(unsigned base,unsigned job)
     if(base==3u)return (uint8_t)(job==0u?1u:job+2u);
     return (uint8_t)(job==2u?8u:job>2u?job+1u:job+2u);
 }
+
+bool JOB_IRAM c3_radio_jobs_head_owned(const c3_radio_jobs_t *pool,
+    const c3_radio_head_observation_t *head, uint32_t event, uint32_t token)
+{
+    if(!pool || !head || !event || !head->owner ||
+       head->owner!=head->environment || head->active!=head->owner ||
+       head->consumer>=16u || !head->outstanding || head->outstanding>16u ||
+       !head->valid || !head->expected_callback ||
+       head->callback!=head->expected_callback || !head->token ||
+       (token && token!=head->token) || head->event!=event ||
+       !pool->active_count || pool->active_count>C3_RADIO_JOB_CAPACITY ||
+       (head->token&C3_RADIO_TOKEN_MASK)>=pool->active_count)return false;
+    const c3_radio_job_t *job=&pool->jobs[head->token&C3_RADIO_TOKEN_MASK];
+    return job->token==head->token && job->state==C3_RADIO_JOB_QUEUED &&
+        job->native_pending;
+}
