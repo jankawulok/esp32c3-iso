@@ -185,6 +185,17 @@ bool JOB_IRAM c3_radio_jobs_reusable(const c3_radio_jobs_t *pool)
     return true;
 }
 
+bool JOB_IRAM c3_radio_jobs_rx_free_owned(const c3_radio_jobs_t *pool,uint32_t token,
+    uint32_t callback_token,bool in_callback,uint8_t cursor)
+{
+    if(!pool || !in_callback || !token || callback_token!=token ||
+       pool->rx_owner_token!=token || cursor>=10u || pool->rx_cursor!=cursor ||
+       (token&C3_RADIO_TOKEN_MASK)>=pool->active_count)return false;
+    const c3_radio_job_t *job=&pool->jobs[token&C3_RADIO_TOKEN_MASK];
+    return job->token==token && job->native_pending &&
+        (job->state==C3_RADIO_JOB_QUEUED || job->state==C3_RADIO_JOB_FINISHING);
+}
+
 bool JOB_IRAM c3_radio_jobs_rx_retired(c3_radio_jobs_t *pool, uint32_t token,
                                        uint8_t observed_cursor)
 {

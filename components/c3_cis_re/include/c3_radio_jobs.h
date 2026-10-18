@@ -113,6 +113,10 @@ bool c3_radio_jobs_reusable(const c3_radio_jobs_t *pool);
 bool c3_radio_jobs_rx_claim(c3_radio_jobs_t *pool, uint32_t token,
                             uint8_t cursor, uint8_t descriptor_activity);
 /* Confirm actual native cursor advancement, never advance it in this core. */
+/* Native free remains delegated; only an exact owning callback can consume
+ * the component claim. Foreign callbacks must leave it pending. */
+bool c3_radio_jobs_rx_free_owned(const c3_radio_jobs_t *pool, uint32_t token,
+    uint32_t callback_token, bool in_callback, uint8_t cursor);
 bool c3_radio_jobs_rx_retired(c3_radio_jobs_t *pool, uint32_t token,
                               uint8_t observed_cursor);
 

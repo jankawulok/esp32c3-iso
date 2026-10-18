@@ -328,3 +328,9 @@ advertising configuration (never starts it), requires controller memory-capacity
 rejection, runs the reject-only RX shadow, then aborts the unstarted lease.
 Unexpected receipts stop the probe and retain ownership. Disable this, identity,
 allocator-freeze and shadow diagnostics for ordinary playback.
+
+`C3_CIS_RE_RX_RING_PROBE=ON` enables passive check/free observations, requiring
+periodic-sync tracing and wrapped job retirement. It uses a fixed64-record
+ring, read-only descriptor snapshots and task-side summaries. Overflow drops
+observations without changing controller behavior. Disable it for playback;
+it is a diagnostic rather than a packet/loss counter. It adds no public ISO API.

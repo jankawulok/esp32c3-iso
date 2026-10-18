@@ -529,3 +529,45 @@ calls native free and only observes a component receipt when a claim exists:
 therefore a component claim must never span an unrelated native descriptor free.
 Keep the startup/program idle guards until this ordering is qualified. Do not
 replace native check/free with fabricated descriptor layouts or global resets.
+
+## 2026-10-18 — Shared descriptor check/free boundary
+
+CONFIRMED by instruction data flow in both pinned implementations:
+
+- ROM `r_lld_rxdesc_check`4002022c reads consumer env+216, maps EMI1000,
+  uses ten20-byte records, checks head+0 bit15, compares `(halfword+12)>>11`
+  with incoming a0, then returns `1-(halfword+2>>15)` only on a matching tag.
+  The mismatch edge400203b0 returns0 at40020292 without consuming the head.
+- Archive lld.o `r_lld_rxdesc_check`+174..1aa has the same comparison and
+  return, with an explicit boolean mask at+7e. This is not inferred from names.
+- Both first inspect env+257. When zero, the checker calls IP+256, may advance
+  producer env+217 modulo10, store a buffer at descriptor+18 and clear bit15
+  on that producer record. Therefore the complete checker is NOT a read-only
+  predicate, even when the requested activity does not match the ready head.
+- Archive `r_lld_rxdesc_check_hack` forwards activity in a0 to that checker,
+  then conditionally calls `lld_le_pkt_err_set(activity,consumer)` only if the
+  checker returned true and its private enable byte is set. That wrapper also
+  must not be assumed side-effect-free on a positive result.
+
+Added a default-OFF passive ring probe. Mapper188 is checked against40000ccc
+and called once at task initialization; callbacks read only the cached200-byte
+ring and env offsets216/257, and append compact before/after records. Native
+check/free calls are forwarded once. A task drains/classifies records. The64
+record ring deliberately drops observations on overflow; counts are samples,
+not a complete packet census or proof that no foreign packet occurred.
+
+A bounded extra-check experiment was built, but no trial executed: its required
+nonzero env+257 gate was not observed on eligible ready descriptors. Removed
+that unexercised extra-call path; no native flag was forced to manufacture it.
+The activity mismatch behavior is statically confirmed but not yet a live
+mixed-ACL/BIS qualification. Ordinary BIS and ACL observations are sequential.
+
+The audit also found a receipt ambiguity: the descriptor-free wrapper used
+only the saved token/cursor when crediting component retirement. Added an exact
+callback-context predicate (in callback, same generation token, pending native
+job in QUEUED/FINISHING, same claimed cursor). A foreign native free is still
+forwarded normally but cannot consume the BIS claim; ambiguity retains the
+claim and increments the existing bad-retirement counter. Host cases verify
+foreign callback, wrong cursor/token, null pool and EOF FINISHING behavior.
+This closes a potential false receipt; it is not evidence that such a collision
+occurred in playback and does not enable ACL/BIS overlap.

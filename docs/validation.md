@@ -1027,3 +1027,48 @@ capture:2000valid/BIS, lost0/0, recovery4/2, decode_errors0, PCMpeak1963,
 SDUinput/outputdrops0, I2Sdrops/errors0. I2S underruns rose1->2 early in this
 capture and stayed2 through its end; do not characterize this as zero-underrun
 playback. No observed panic/assert/watchdog. Serial closed.
+
+## 2026-10-18 — Passive shared RX ring and exact free context
+
+C3v0.4, same pinned IDF/controller and Debian MT7925. Default-OFF probe records
+before/after native check/free using a fixed64-record ring. It never writes
+descriptors, calls free independently or changes the activity argument. Native
+mapper188 is verified40000ccc and cached in task context. Trace functions and
+their range helper were checked in IRAM; an initial flash-resident range helper
+was corrected before the first flash. Full host gate passed.
+
+First passive image SHA256
+c8c80f961e904ed7a569b390b7015bab678f1a09a72ff42f8ea8ba8a43eb74cc:
+4s BIS cleanup clean1, then Debian ACL. Sampled804positive checks and796frees,
+all observed frees advanced once, bad0, activity mask1ff. Dropped9949 trace
+records: this is sampled evidence, not a complete packet accounting.
+
+An extra-check candidate SHA256
+de101e9ee1d5a799731c4d8aff4df9968e57592f9224af54577c480c6c028c08
+stopped once at constructor step8 (arbiter insert returned nonzero), status12,
+owner retained, no panic/assert/watchdog. No extra-check trial had run.
+The same binary passed clean1 after a hardware reset/reflash; no ownership was
+force-released. The exact scheduling conflict/timing cause remains UNKNOWN;
+this retry is not a fix for it. The extra-check prerequisite env+257!=0 was
+never observed for eligible descriptors, so trials remained0. Removed that
+unexercised path instead of changing the native flag.
+
+Final passive/owned-free image SHA256
+9978d57d2f7efc11e3f56b6f683ee1bf0fb6cbaa38ebc366fbd49bf20964a7d5:
+new exact callback/token/cursor free receipt guard; clean4s retirement, checks1,
+rejected0, retired stop completed1/bad0. Before shutdown:398valid/BIS, lost0/0,
+decode_errors0, I2Sunderrun1. Final shutdown totals401/400 valid, lost4/5 and
+I2Sunderruns9 include the bounded stop/drain; do not use as steady loss rates.
+Following ACL handle/nativeID2 counter7..362, peer disconnect531. Sampled910
+positive checks and910frees, moved910, bad0, maskff, dropped4560, no positive
+sample with refill disabled. BIS and ACL were sequential, not simultaneous.
+No observed assert/panic/watchdog. Host tests verify foreign callback, wrong
+callback token/cursor, null pool, retained claim and EOF FINISHING acceptance.
+
+Final unlimited image SHA256
+bace7c8c08032e27ecd351f5ecb93f132d25f230414f811ad18b863e43d6b14a:
+ring probe OFF, ordinary ACL diagnostics OFF. Final target build, full host gate
+and four controller link checks passed; free-context predicate is in IRAM.
+Short regression1799valid/BIS, lost0/0, recovery7/2, decode_errors0,
+PCMpeak1094, SDUinput/outputdrops0, I2Sdrops/errors0; startupunderrun1 remained1.
+No observed panic/assert/watchdog. Serial closed. No overlapping ACL/BIS RX.

@@ -1,3 +1,4 @@
+#include "c3_rx_ring_probe.h"
 #include "c3_radio_callback_probe.h"
 #include "sdkconfig.h"
 #include "c3_sync_probe.h"
@@ -923,7 +924,13 @@ uintptr_t IRAM_ATTR __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
     if (lld_test_env != NULL) return c3_dtm_probe_rx_check(activity_raw);
 #endif
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_sample_t ring_before=c3_rx_ring_probe_sample();
+#endif
     uintptr_t result = __real_r_lld_rxdesc_check_hack(activity_raw);
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_probe_record(0u,activity_raw,result,ring_before);
+#endif
     publish(1, (uint32_t)activity_raw, (uint32_t)result);
     if (result != 0 && activity_raw == 1 &&
         atomic_load_explicit(&sync_is_established, memory_order_acquire))
@@ -1247,6 +1254,9 @@ void c3_sync_probe_drain(void)
     int64_t now = esp_timer_get_time();
     if (now < next_log) return;
     next_log = now + 1000000;
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_probe_log();
+#endif
     ESP_LOGI("c3_sync_probe", "cumulative push=%" PRIu32 " callback=0x%08" PRIx32
              " check=%" PRIu32 " nonzero=%" PRIu32 " activity=%" PRIu32
              " dropped=%u/%u snap=%u stage=%u snapshot_dropped=%u", calls[0], last[0], calls[1],

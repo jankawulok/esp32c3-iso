@@ -1,3 +1,4 @@
+#include "c3_rx_ring_probe.h"
 #include "c3_radio_callback_probe.h"
 #include "c3_radio_jobs.h"
 #include "c3_radio_group.h"
@@ -632,9 +633,18 @@ void IRAM_ATTR __wrap_r_lld_rxdesc_free(void)
 {
     uint32_t token = s_pool.rx_owner_token;
     uint8_t before = 0, after = 0;
-    bool observed = token && cursor_read(&before) && before == s_pool.rx_cursor;
+    /* A native ACL free must never consume a pending component claim just
+     * because the shared cursor happens to match. Preserve native free itself. */
+    bool observed = token && cursor_read(&before) &&
+        c3_radio_jobs_rx_free_owned(&s_pool,token,s_current_token,s_in_callback,before);
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_sample_t ring_before=c3_rx_ring_probe_sample();
+#endif
     __asm__ volatile("call __real_r_lld_rxdesc_free" : : : "ra", "a0", "a1",
         "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_probe_record(1u,0u,0u,ring_before);
+#endif
     if (token) {
         if (observed && cursor_read(&after) && c3_radio_jobs_rx_retired(&s_pool, token, after))
             ++s_retired;

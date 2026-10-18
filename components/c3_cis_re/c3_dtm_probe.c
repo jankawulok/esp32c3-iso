@@ -1,3 +1,4 @@
+#include "c3_rx_ring_probe.h"
 #include "sdkconfig.h"
 #include "c3_dtm_probe.h"
 #include "c3_bis_sdu_queue.h"
@@ -278,7 +279,13 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     if (activity_raw == 0u && lld_test_env != NULL)
         consumer_activity = c3_rx_param_probe_consumer_activity();
 #endif
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_sample_t ring_before=c3_rx_ring_probe_sample();
+#endif
     uintptr_t result = __real_r_lld_rxdesc_check_hack(consumer_activity);
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_probe_record(0u,consumer_activity,result,ring_before);
+#endif
     unsigned head = atomic_load_explicit(&s_head, memory_order_relaxed);
     bool owned_activity = activity_raw == 0u;
 #if C3_CIS_RE_RX_JOB_CALLBACK

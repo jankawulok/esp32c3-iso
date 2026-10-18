@@ -63,6 +63,15 @@ int main(void)
     assert(!c3_radio_jobs_rx_claim(&pool, first, 9, 2));
     assert(c3_radio_jobs_rx_claim(&pool, first, 9, 1));
     assert(!c3_radio_jobs_rx_claim(&pool, third, 9, 2));
+    c3_radio_jobs_t claimed=pool;
+    assert(c3_radio_jobs_rx_free_owned(&pool,first,first,true,9));
+    assert(!c3_radio_jobs_rx_free_owned(&pool,first,first,false,9));
+    assert(!c3_radio_jobs_rx_free_owned(&pool,first,third,true,9));
+    assert(!c3_radio_jobs_rx_free_owned(&pool,first,first,true,8));
+    assert(!c3_radio_jobs_rx_free_owned(&pool,third,third,true,9));
+    assert(!c3_radio_jobs_rx_free_owned(NULL,first,first,true,9));
+    assert(memcmp(&pool,&claimed,sizeof pool)==0);
+
     assert(!c3_radio_jobs_rx_retired(&pool, third, 0));
     assert(!c3_radio_jobs_rx_retired(&pool, first, 9));
     assert(!c3_radio_jobs_prepare(&pool, specs));
@@ -77,6 +86,7 @@ int main(void)
     /* A descriptor becoming ready at EOF must be drainable in FINISHING,
      * and must still prevent backing release until native cursor retirement. */
     assert(c3_radio_jobs_rx_claim(&pool, first, 0, 1));
+    assert(c3_radio_jobs_rx_free_owned(&pool,first,first,true,0));
     assert(!c3_radio_jobs_released(&pool, first, true));
     assert(c3_radio_jobs_rx_retired(&pool, first, 1));
     assert(!c3_radio_jobs_released(&pool, first, false));

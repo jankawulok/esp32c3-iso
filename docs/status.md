@@ -825,3 +825,31 @@ Diagnostics OFF, normal idle guards retained. Final regression2000valid/BIS,
 lost0/0, decode_errors0, I2Sdrops/errors0; underruns1->2 early then stable.
 Four link checks passed, serial closed. Shared RX check/free qualification is
 now explicitly listed in the coexistence notes; no overlapping RX was attempted.
+
+## 2026-10-18 — Shared RX audit and stronger retirement receipt
+
+Confirmed native descriptor activity comparison in ROM and archive; also
+confirmed the checker may replenish buffers before comparing the activity.
+Added an optional passive fixed-ring observer and validated sequential BIS/ACL
+check/free samples. Final sample:910positive checks,910single cursor advances,
+bad0; trace overflow means these are samples. No live mixed-radio proof yet.
+
+Fixed a potential false retirement receipt: a native free can credit a BIS
+claim only inside its exact owning callback and token, in QUEUED/FINISHING with
+matching cursor/native_pending. Native foreign frees remain delegated. Host
+cases and a bounded clean-retirement hardware session passed.
+
+One diagnostic boot refused arbiter insertion at constructor step8 and retained
+ownership. Same image passed after reset, but exact cause remains UNKNOWN; not
+called fixed. A proposed wrong-ID extra-check test executed0trials because the
+native no-refill gate was never observed; removed it. Do not force that flag.
+Next: qualify native buffer-refill/foreign-head behavior and mixed callback
+ordering, then selectively relax start/program idle guards. Overlap remains OFF.
+
+Unlimited playback installed with ring diagnostics OFF, SHA256
+bace7c8c08032e27ecd351f5ecb93f132d25f230414f811ad18b863e43d6b14a.
+Final short check1799valid/BIS, lost0/0, decode_errors0, recovery7/2,
+I2Sdrops/errors0 and startupunderrun1 unchanged. Host gate, target build and
+four controller link checks passed. Serial closed. The callback guard validates
+component software context; interrupt/callback interleaving under actual mixed
+ACL/BIS still needs qualification, alongside buffer refill and scheduling.

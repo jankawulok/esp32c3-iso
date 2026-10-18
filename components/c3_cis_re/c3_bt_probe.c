@@ -1,3 +1,4 @@
+#include "c3_rx_ring_probe.h"
 #include "c3_bt_probe.h"
 
 #include <inttypes.h>
@@ -556,6 +557,10 @@ c3_bt_probe_start(void)
 
 #if CONFIG_C3_CIS_RE_ALLOCATOR_OBSERVER
     c3_allocator_observer_start();
+#endif
+
+#if C3_CIS_RE_RX_RING_PROBE
+    c3_rx_ring_probe_init();
 #endif
 
     s_log_task = xTaskCreateStatic(log_task, "c3_probe_log",
