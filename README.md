@@ -172,3 +172,11 @@ map. Public removal of stopped advertising frees a seven-record proposal
 excluding that ACL. A separate three-second allocator freeze kept the ACL alive;
 **simultaneous ACL/BIS remains disabled**. Both diagnostic flags default OFF.
 See [recovered identity and next gates](docs/reverse_engineering/coexistence_identity.md).
+
+### Offline coexistence planning
+
+The component now includes a read-only, one-BIG reservation calendar with exact
+snapshot identity, confirmed cancellation masks, explicit setup/tail guards,
+publication lead and controller-clock wrap checks. Geometric FIT never authorizes
+ACL activity; live admission remains disabled. See
+[calendar model and measured-input limits](docs/reverse_engineering/coexistence_calendar.md).

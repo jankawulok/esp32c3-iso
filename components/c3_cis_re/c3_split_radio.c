@@ -2,6 +2,7 @@
 #if C3_CIS_RE_SPLIT_RESERVATIONS
 #include "c3_split_reservation.h"
 #include "c3_radio_callback_probe.h"
+#include "c3_rx_param_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -172,5 +173,30 @@ void c3_split_radio_log(void)
     ESP_LOGI("c3_split_radio","groups=%" PRIu32 " starts=%" PRIu32 " releases=%" PRIu32
         " rejected=%" PRIu32 " committed=%u masks=%02x/%02x/%02x fault=%u canceled=%" PRIu32 " cancel_mask=%02x by_bis=%" PRIu32 "/%" PRIu32 " insert=%" PRIu32 "/%" PRIu32,
         s_groups,s_starts,s_releases,s_rejects,s_committed,s_accepted,s_started,s_retired,s_fault,s_cancel_count,s_canceled,s_cancel_bis[0],s_cancel_bis[1],s_insert_slot,s_insert_rc);
+}
+#endif
+
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+bool c3_split_radio_calendar_snapshot(c3_coex_calendar_snapshot_t *out)
+{
+    if(!out || xPortInIsrContext())return false;
+    c3_coex_calendar_snapshot_t s={0};
+    portENTER_CRITICAL(&s_mux);
+    uint32_t generation=s_tokens[0]>>C3_RADIO_TOKEN_BITS;
+    bool ok=s_live && s_committed && !s_fault && generation &&
+        s_parent==(uintptr_t)lld_test_env && !(s_started&s_canceled) &&
+        !(s_canceled&~s_retired) && !(s_canceled&~0x36u);
+    for(unsigned i=0;ok && i<7u;i++)
+        ok=s_tokens[i] && (s_tokens[i]>>C3_RADIO_TOKEN_BITS)==generation &&
+            (s_tokens[i]&C3_RADIO_TOKEN_MASK)==i;
+    if(ok)ok=c3_split_plan_build(s_specs,0u,2300u,2700u,&s.plan);
+    if(ok) {
+        s.generation=generation;s.payload_count=s_specs[0].payload_count;
+        s.bis_counter=s_specs[0].bis_counter;s.canceled_mask=s_canceled;
+        c3_rx_param_probe_time(&s.captured_coarse,&s.captured_fine);
+    }
+    portEXIT_CRITICAL(&s_mux);
+    if(ok)*out=s;
+    return ok;
 }
 #endif

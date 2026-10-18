@@ -378,3 +378,12 @@ of the ISO API. It adds roughly6.0KiB static storage; decode/I2S work no longer
 blocks packet-ring draining. Queue overflow or unconfirmed drain fails cleanup;
 never close the codec before a successful worker finish. Hardware qualification
 of this option is pending; host ownership/copy tests pass.
+
+### Offline coexistence calendar
+
+`c3_coex_calendar.h` provides component-owned read-only geometry helpers.
+`c3_split_radio_calendar_snapshot` (split backend only) copies one current group
+without native pointers or scheduler mutations. Query FIT is not ACL permission;
+guards, publication lead and exact snapshot identity are explicit inputs. No
+runtime caller or guard relaxation is enabled. See
+[model and limits](reverse_engineering/coexistence_calendar.md).

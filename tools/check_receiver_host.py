@@ -41,6 +41,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "coex_calendar": ["tests/test_coex_calendar.c", "c3_coex_calendar.c", "c3_split_reservation.c"],
     "split_reservation": ["tests/test_split_reservation.c", "c3_split_reservation.c"],
     "coex_identity": ["tests/test_coex_identity.c", "c3_coex_identity.c", "c3_radio_jobs.c", "c3_radio_group.c"],
     "rx_record_targets": ["tests/test_rx_record_targets.c", "c3_rx_record_re.c"],

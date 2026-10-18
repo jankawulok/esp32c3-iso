@@ -1081,3 +1081,24 @@ Final bounded worker test image SHA256
 `d0b2fb80d94a7394abdf01320c5cc6bed975077595e16a26363bf674cbea66f0`
 (run4seconds, one session), built but NOT flashed. The queue uses a power-of-two
 slot count so unsigned producer/consumer counter wrap preserves slot indexing.
+
+## 2026-10-18 — Offline ACL/BIS calendar
+
+Implemented a pure one-BIG gap model and a normal-task read-only split snapshot
+accessor. Exact generation/full payload count, confirmed cancellations, capture
+age, publication lead and coarse/fine wrap are checked. Setup/end guards merge
+occupied intervals; the next BIG's first setup is protected. Cancellations never
+propagate to the next event. No scheduler/RF mutation, live ACL admission or new
+official API. Accessor has no automatic runtime caller and is not hardware-tested.
+
+CONFIRMED in model: with both third copies canceled,1246us raw interior gaps
+become315us when adding the observed931us callback lead; largest remaining gap
+is531us. This challenges a simple exclusive-setup1ms ACL policy, not hardware
+feasibility. Guards are explicit assumptions, not measured worst-case bounds.
+See [calendar evidence](reverse_engineering/coexistence_calendar.md).
+
+Host boundary/identity/guard/lead/wrap tests and target build passed. No flash or
+RF comparison: C3 USB is absent and user has no nRF/Debian access currently.
+Decoder-worker reception qualification also remains pending. Next: read-only
+ACL timing capture and mixed start/global-state audit, followed by bounded
+hardware qualification when available; existing ACL-idle guards remain.

@@ -992,3 +992,5 @@ if(C3_CIS_RE_SPLIT_CANCEL_COPIES AND NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH)
     message(FATAL_ERROR "Copy cancellation requires deferred split publication")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_CANCEL_COPIES=$<BOOL:${C3_CIS_RE_SPLIT_CANCEL_COPIES}>)
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_calendar.c")

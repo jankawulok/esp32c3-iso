@@ -9,6 +9,9 @@ bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
 bool c3_split_radio_retire(uintptr_t parent,uint32_t token);
 bool c3_split_radio_retired(uintptr_t parent);
 void c3_split_radio_log(void);
+#include "c3_coex_calendar.h"
+/* Normal-task read-only capture; a snapshot is never ACL permission. */
+bool c3_split_radio_calendar_snapshot(c3_coex_calendar_snapshot_t *);
 #if C3_CIS_RE_SPLIT_CANCEL_COPIES
 #include "c3_radio_group.h"
 void c3_split_radio_accept(uint32_t event,uint16_t counter,uint32_t anchor_coarse,
