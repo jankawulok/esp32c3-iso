@@ -49,3 +49,7 @@ void c3_radio_callback_probe_control_log(void);
 #include "c3_radio_jobs.h"
 bool c3_radio_callback_probe_retired_specs(c3_radio_job_spec_t specs[7]);
 #endif
+
+#if C3_CIS_RE_SPLIT_DEFERRED_PUBLISH
+bool c3_radio_callback_probe_publish_slot(unsigned slot);
+#endif

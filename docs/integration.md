@@ -356,3 +356,8 @@ It defaults OFF and requires owned end/retirement and preserved global control.
 Do not combine it with `C3_CIS_RE_SPLIT_RESERVATION_PROBE`, the separate bounded
 no-radio preflight. ACL must remain idle. See
 [implementation evidence](reverse_engineering/split_reservations.md).
+
+`C3_CIS_RE_SPLIT_DEFERRED_PUBLISH=ON` additionally publishes each recurring
+radio tail from its own native start callback. It defaults OFF and requires
+split reservations. All copies remain enabled; it does not yet enable duplicate
+cancellation or ACL coexistence.

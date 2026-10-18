@@ -37,3 +37,10 @@ bool c3_radio_group_begin_adjacent(c3_radio_group_t *group, const c3_radio_jobs_
 
 /* Observed skip4 terminal only; no native retirement/reuse is implied. */
 bool c3_radio_group_skipped(c3_radio_group_t *group, c3_radio_jobs_t *pool, uint32_t token, uint32_t raw_status);
+
+/* Future copy omitted before native publication. Backend must first prove its
+ * pending reservation was removed. This cannot cancel PUBLISHING/QUEUED work
+ * or an RX claim. No EOF/native retirement is fabricated for published work.
+ * Caller serializes reservation receipt, publication and this transition. */
+bool c3_radio_group_cancel_unpublished(c3_radio_group_t *group,
+    c3_radio_jobs_t *pool,uint32_t token,bool reservation_removed);

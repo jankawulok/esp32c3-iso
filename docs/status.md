@@ -908,3 +908,75 @@ Installed unlimited experimental split image SHA256
 `37aaf6380bd15256acc4608c0317b8a0ac7e872781db72a217611e4145c2232a`.
 All copies remain enabled; baseline fallback is selected by turning the split
 option OFF.
+
+## Pending removal checkpoint (2026-10-18)
+
+CONFIRMED from ROM `r_sch_arb_remove`0x4002ff2e: mode0, when the object is not
+active, searches the pending list at `sch_arb_env+0`, then the cancellation list
+at+12; absent from both returns2. Head removal calls module+64 (relocation:
+`r_co_list_pop_front`) and rearms through IP+1716. Interior removal uses module
++28 (`r_co_list_extract`). The extract helper at0x40003b94 follows node+0.
+This extends the existing mode1 evidence; it does not remove radio queue entries.
+
+Extended the no-radio preflight with a second seven-node round. Under controller
+critical exclusion it verifies an empty/idle native list, inserts all seven,
+removes slots0/2/4/6 with mode0 and checks exact membership after each removal:
+7f->7e->7a->6a->2a. Traversal only dereferences the seven known static nodes;
+foreign nodes/cycles fail. Each return0 is paired with list/active-pointer proof.
+After80ms, the removed four produced no callbacks and surviving slots1/3/5
+started/retired normally (ready2a). Allocation scope released cleanly. No radio
+jobs exist in this cancellation round. Image SHA256
+`c2c6e62807c8e757c8e7f1a7c3a60b0af5ebc13a41cffd0f1f574cd674e4cb9b`.
+Full bounded playback/preflight session clean1,806 SDUs; no observed panic,
+assert or watchdog. Pinned IDF/controller and chip identities unchanged.
+
+Added component-owned `c3_radio_group_cancel_unpublished`: an exact generation
+may become terminal only while PREPARED, with no native_pending/RX claim and a
+confirmed reservation-removal receipt. PUBLISHING, QUEUED, stale, duplicate,
+blocked and unconfirmed attempts are rejected. Host tests exercise mixed real
+queue retirement and omitted copies. This helper is not connected to playback.
+
+Remaining implementation: defer radio publication until each child start, so
+successful reception can omit a later unprogrammed copy. Current playback still
+programs all seven entries upfront. Removing just an arbiter node would not stop
+its programmed radio activity; no live cancellation or ACL overlap is claimed.
+
+## Deferred radio publication checkpoint (2026-10-18)
+
+Added opt-in `C3_CIS_RE_SPLIT_DEFERRED_PUBLISH` (requires split reservations).
+The first BIG remains unchanged. For later BIGs, the first child prepares all
+seven component jobs but publishes only its own native radio entry. Each later
+child start publishes its own entry through the qualified native programmer,
+with independent producer/outstanding receipts. All copies and control are
+retained. An earlier PDU may still be active at the next child start; its
+metadata/deadline stays active until exact queue retirement advances it. No
+RF/PHY or native descriptor layout changes.
+
+CONFIRMED4-second receive test:401 groups,2807 starts/releases, rejected0,
+fault0, clean1,804 SDUs,402 valid/BIS, lost0/0, recovered24/11, decoder errors0.
+Image SHA256 `5e7ef34f39b6698a3d4f245ae5f61df579d43de71220726e1a7fc37a6f83f7a1`.
+Host gate passed, including tests rejecting cancellation after publication and
+mixed seven-job omission/retirement accounting. Those omission tests are pure
+component tests, not live radio cancellation.
+
+This replaces the upfront-publication restriction for the opt-in path only.
+Live copies are not canceled yet. Next: wire exact accepted unencrypted SDU
+identity to pending later-copy removal before its start callback; never cancel
+BIG control or a copy that began publication. ACL-idle guards remain.
+
+30-second deferred follow-up:3000 split groups,21000 starts/releases,
+rejected0/fault0, final masks7f/7f/7f, clean1,6004 SDUs,3001 valid/BIS,
+1 missing/BIS, recovered18/18, decoder errors0. Image SHA256
+`f303e96222f8a5c7521ad63f32cfef3935e1cae6e361d861e02b119f3ef57ec7`.
+Host gate and all four pinned link checks passed. New publication functions
+linked into IRAM. Source PCM peak0; audible quality not certified by this run.
+
+Cancellation admission must use exact current BIS/payload identity and accepted
+header/length/CRC; encrypted streams additionally require successful MIC, never
+just a copied ciphertext descriptor. Keep encrypted cancellation disabled until
+that proof is available. All live copies remain enabled in this checkpoint.
+
+Unlimited experimental deferred-publication playback built for installation,
+SHA256 `4d03f822b97ff14f21c3e3065d669016641cec9ab1fdea3aaa361fb2894c28ad`.
+Both split/deferred options remain opt-in; no-radio probe OFF. All receive
+copies are retained.

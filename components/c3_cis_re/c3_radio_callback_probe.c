@@ -584,10 +584,10 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
     }
 }
 
-bool IRAM_ATTR c3_radio_callback_probe_publish_pair_tail(void)
+static bool IRAM_ATTR publish_tail_job(unsigned job)
 {
 #if C3_CIS_RE_RX_GROUP_PAIR
-    for(unsigned job=1u;job<s_group.count;++job) {
+    if(!job || job>=s_group.count)return false;
     uint32_t token = s_group.token[job];
     uint32_t *program=s_tail_program[job-1u];
     if (!c3_radio_jobs_publication_begin(&s_pool, token)) { ++s_group_bad; return false; }
@@ -610,10 +610,38 @@ bool IRAM_ATTR c3_radio_callback_probe_publish_pair_tail(void)
     if (!c3_radio_jobs_publication_confirm(&s_pool, token, before, after)) {
         ++s_group_bad; return false;
     }
-    }
+#else
+    (void)job;
 #endif
     return true;
 }
+
+bool IRAM_ATTR c3_radio_callback_probe_publish_pair_tail(void)
+{
+#if C3_CIS_RE_RX_GROUP_PAIR
+#if C3_CIS_RE_SPLIT_DEFERRED_PUBLISH
+    if(c3_split_radio_running(s_object))return true;
+#endif
+    for(unsigned job=1u;job<s_group.count;++job)
+        if(!publish_tail_job(job))return false;
+#endif
+    return true;
+}
+#if C3_CIS_RE_SPLIT_DEFERRED_PUBLISH
+bool IRAM_ATTR c3_radio_callback_probe_publish_slot(unsigned slot)
+{
+    if(!c3_split_radio_running(s_object) || !parent_dispatch_matches(s_object) ||
+       !slot || slot>=s_group.count || !s_group.reservation_owned || s_group.blocked ||
+       !publish_tail_job(slot))return false;
+    /* A child start can precede the previous PDU EOF. Keep its deadline
+     * metadata until queue retirement advances to this newly published tail. */
+    for(unsigned i=0;i<slot;i++)if(s_pool.jobs[i].native_pending)return true;
+    s_active_job_index=(uint8_t)slot;s_current_token=s_group.token[slot];
+    c3_rx_param_probe_job_activate(s_pool.jobs[slot].spec.coarse,
+        s_pool.jobs[slot].spec.fine,s_pool.jobs[slot].spec.subevent,s_metadata[slot].event);
+    return true;
+}
+#endif
 
 void IRAM_ATTR c3_radio_callback_probe_commit(bool published)
 {

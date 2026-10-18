@@ -135,3 +135,20 @@ bool GROUP_IRAM c3_radio_group_released(c3_radio_group_t *group,
     group->prepared = false;
     return true;
 }
+
+bool GROUP_IRAM c3_radio_group_cancel_unpublished(c3_radio_group_t *group,
+    c3_radio_jobs_t *pool,uint32_t token,bool reservation_removed)
+{
+    int i=index_of(group,token);
+    if(i<0 || !pool || !reservation_removed || group->blocked ||
+       !group->reservation_owned || pool->active_count!=group->count ||
+       pool->jobs[i].token!=token || pool->jobs[i].native_pending ||
+       pool->rx_owner_token==token || pool->jobs[i].state!=C3_RADIO_JOB_PREPARED ||
+       ((group->eof_mask|group->retired_mask)&(1u<<i)))return false;
+    if(!c3_radio_jobs_discard_prepared(pool,token))return false;
+    /* Both masks are terminal accounting for this never-published job. They
+     * do not authorize release until every other exact generation retires. */
+    group->eof_mask|=(uint8_t)(1u<<i);
+    group->retired_mask|=(uint8_t)(1u<<i);
+    return true;
+}

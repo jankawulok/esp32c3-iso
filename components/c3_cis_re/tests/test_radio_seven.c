@@ -71,5 +71,30 @@ int main(void)
     specs[6].activity=255u;
     assert(!c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
     assert(!memcmp(&mapped,&before,sizeof mapped));
+    /* Sparse publication: omit only never-published third copies, retain
+     * both BIS first/middle jobs and BIG control, then release all generations. */
+    mapped=(c3_radio_jobs_t){0};mapped_group=(c3_radio_group_t){0};
+    specs[6].activity=expected_ids[6];
+    assert(c3_radio_jobs_prepare_mapped(&mapped,specs,7,0x1fcu));
+    assert(c3_radio_group_begin(&mapped_group,&mapped));
+    assert(c3_radio_group_acquire(&mapped_group,true));
+    for(unsigned i=0;i<7u;i++) {
+        uint32_t t=mapped.jobs[i].token;
+        if(i==2u || i==5u) {
+            assert(c3_radio_group_cancel_unpublished(&mapped_group,&mapped,t,true));
+            assert(!c3_radio_jobs_frame(&mapped,t,0u,&action));
+        } else {
+            assert(c3_radio_jobs_publication_begin(&mapped,t));
+            assert(c3_radio_jobs_publication_confirm(&mapped,t,
+                (c3_radio_queue_snapshot_t){15u,0u},(c3_radio_queue_snapshot_t){0u,1u}));
+            assert(!c3_radio_group_cancel_unpublished(&mapped_group,&mapped,t,true));
+            assert(c3_radio_jobs_frame(&mapped,t,0u,&action));
+            assert(c3_radio_group_eof(&mapped_group,&mapped,t,0u));
+            assert(c3_radio_group_retire(&mapped_group,&mapped,t,true));
+        }
+        assert(c3_radio_group_can_release(&mapped_group,&mapped)==(i==6u));
+    }
+    assert(mapped_group.eof_mask==127u && mapped_group.retired_mask==127u);
+    assert(c3_radio_group_released(&mapped_group,&mapped,true));
     puts("radio_seven: PASS");
 }

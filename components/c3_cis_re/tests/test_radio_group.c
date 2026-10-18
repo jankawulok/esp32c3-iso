@@ -1,6 +1,7 @@
 #include "c3_radio_group.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static void prepare(c3_radio_jobs_t *pool, c3_radio_group_t *group)
 {
@@ -103,5 +104,33 @@ int main(void)
     assert(c3_radio_group_eof(&group, &pool, token, 0u));
     assert(!c3_radio_group_retire(&group, &pool, token, false));
     assert(group.blocked && pool.jobs[0].native_pending && group.reservation_owned);
+    /* Never-published cancellation must coexist with real queue retirement. */
+    pool=(c3_radio_jobs_t){0};group=(c3_radio_group_t){0};
+    prepare(&pool,&group);token=pool.jobs[1].token;
+    c3_radio_jobs_t before_pool=pool;c3_radio_group_t before_group=group;
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,false));
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token+16u,true));
+    assert(!memcmp(&pool,&before_pool,sizeof pool) && !memcmp(&group,&before_group,sizeof group));
+    pool.rx_owner_token=token;
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));pool=before_pool;
+    pool.jobs[1].native_pending=true;
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));pool=before_pool;
+    group.blocked=true;
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));group=before_group;
+    assert(c3_radio_jobs_publication_begin(&pool,token));
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));
+    assert(pool.jobs[1].state==C3_RADIO_JOB_PUBLISHING && pool.jobs[1].native_pending);
+    assert(c3_radio_jobs_publication_confirm(&pool,token,
+        (c3_radio_queue_snapshot_t){0,0},(c3_radio_queue_snapshot_t){1,1}));
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));
+    pool=before_pool;group=before_group;
+    assert(c3_radio_group_cancel_unpublished(&group,&pool,token,true));
+    assert(!pool.jobs[1].native_pending && pool.jobs[1].state==C3_RADIO_JOB_DONE);
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));
+    assert(!c3_radio_group_can_release(&group,&pool));
+    publish(&pool,0u,0u);finish(&pool,&group,0u);
+    assert(c3_radio_group_can_release(&group,&pool));
+    assert(c3_radio_group_released(&group,&pool,true));
+    assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));
     puts("radio group ownership tests passed");
 }

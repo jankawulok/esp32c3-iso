@@ -1,6 +1,7 @@
 #include "c3_split_radio.h"
 #if C3_CIS_RE_SPLIT_RESERVATIONS
 #include "c3_split_reservation.h"
+#include "c3_radio_callback_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -45,13 +46,18 @@ static void IRAM_ATTR started(uintptr_t object)
        !(s_accepted&(1u<<i)) || s_parent!=(uintptr_t)lld_test_env ||
        *(volatile uint32_t *)(sch_arb_env+8u)!=object) {s_fault=true;++s_rejects;return;}
     s_started|=(uint8_t)(1u<<i);++s_starts;
-    /* Native RX programming stays unchanged: first opportunity prepares and
-     * publishes all seven jobs. Later starts represent only native arbiter
-     * reservations; they must not program a duplicate radio event. */
+    /* First opportunity prepares all seven jobs. The default publishes all
+     * upfront; optional deferred publication submits each tail exactly once
+     * from its own native start callback. */
     if(i==0) {
         if(*(volatile uint8_t *)(s_parent+42u)!=0u){s_fault=true;++s_rejects;return;}
         (void)c3_rx_param_start(s_parent);
     }
+#if C3_CIS_RE_SPLIT_DEFERRED_PUBLISH
+    else if(!c3_radio_callback_probe_publish_slot((unsigned)i)) {
+        s_fault=true;++s_rejects;
+    }
+#endif
 }
 static void IRAM_ATTR canceled(uintptr_t object)
 { (void)object;s_fault=true;++s_rejects; }
