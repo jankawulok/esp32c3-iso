@@ -384,7 +384,6 @@ config C3_CIS_RE_ARB_REMOVE_TRACE
 
 config C3_CIS_RE_SCHED_NOOP_TEST
     bool "Schedule three fixed no-radio arbiter callbacks during ACL"
-    depends on C3_CIS_RE_ACL_TRACE
     default n
     help
         Diagnostic Phase 6 experiment. Uses a preallocated raw 132-byte event
@@ -404,6 +403,16 @@ config C3_CIS_RE_SCHED_PAIR_TEST
         Uses two independent static arbiter objects, queued before callbacks,
         separated by 1628 microseconds. No baseband records or RF operations.
         Qualifies only independent scheduler object lifecycle.
+
+config C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+    bool "Observe ACL programmer head during 24 no-radio scheduler pairs"
+    depends on C3_CIS_RE_SCHED_PAIR_TEST
+    default n
+    help
+        Requires CMake ACL_IDENTITY_PROBE. Uses its connected ACL ID and frame
+        callback to attribute the programmer head. No programmer or RF writes;
+        queue presence is not proof of active RF reception. Stops on missing
+        callback, release failure or ring drop. Trace wrappers are unnecessary.
 
 config C3_CIS_RE_REJECT_UNSUPPORTED
     bool "Reject LL_CIS_REQ when C3 has no CIS feature support"

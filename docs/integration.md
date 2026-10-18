@@ -393,3 +393,9 @@ the existing coex identity capture (requires the coex probe implementation).
 `c3_acl_timing_classify` reports independent arbiter-pointer and radio-head
 matches. These internal helpers add no official ISO functions and grant no
 radio/retirement permission. See [audit](reverse_engineering/acl_start_ownership.md).
+
+`CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE` is a bounded diagnostic requiring the
+pair/noop options and CMake ACL identity probe. It observes programmer ownership
+while scheduling no-radio callbacks; no official ISO functionality is added.
+It deliberately does not launch playback. See
+[qualification and limits](reverse_engineering/acl_no_radio_preparation.md).

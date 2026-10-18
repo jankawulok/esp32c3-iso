@@ -1386,3 +1386,20 @@ inputs, limits and next experiment:
 [ACL calculation](reverse_engineering/acl_reservation_duration.md).
 Current installed image is ACL-only diagnostic, not audio playback. Local
 build cache has ACL identity probeON; turn itOFF before a speaker build.
+
+## 2026-10-18 — No-radio pairs alongside ACL
+
+Initial arbitrary-phase pair was canceled by native arbitration; test stopped
+and retained objects, ACL stable. Corrected placement uses fresh ACL timing,
+a250us scheduler-only gap, public interval bound and minimum5ms insertion lead.
+Quiet and loaded45second Mac connections each completed24pairs/48starts with
+all own-object releases0, no deferrals/drops or observed assert/reset/watchdog.
+Loaded test completed372GATT reads(last255bytes), with two callbacks observing
+an independently identified ACL programmer head still pending. CONFIRMED
+scheduler-callback/queued-ACL overlap; actual RF overlap and shared baseband
+preparation remain UNKNOWN. No BIS radio operation or admission relaxation.
+Full host gate/diff checkPASS; target buildsPASS(two diagnostic unused-function
+warnings). [Evidence, hashes and limits](reverse_engineering/acl_no_radio_preparation.md).
+Current flash is the loaded no-radio diagnostic8867930c720d0eecffe5380b53511c615c63041ab6acfe954b1b9cfd88ad50f3,
+not a speaker image. Serial closed. Local diagnostic Kconfig flags remainON;
+disable NOOP/PAIR/ACL_QUEUE/LARGE_GATT_READ and CMake ACL_IDENTITY before playback.

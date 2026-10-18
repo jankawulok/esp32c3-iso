@@ -25,7 +25,18 @@
 #else
 #define EVENT_SLOTS 1u
 #endif
+#if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+#if !C3_CIS_RE_ACL_IDENTITY_PROBE
+#error "ACL queue probe requires ACL identity capture"
+#endif
+#include "c3_acl_timing.h"
+#include "host/ble_gap.h"
+extern uint8_t sch_prog_env[];
+static DRAM_ATTR uint32_t s_acl_frame_callback,s_acl_id;
+#define EVENT_ATTEMPTS 24u
+#else
 #define EVENT_ATTEMPTS 3u
+#endif
 #define EVENT_SPACING_COARSE 80u  /* 25 ms at 625 HUS per coarse tick. */
 #define EVENT_DURATION_HUS 625u   /* 312.5 us; raw value from C3 HUS scale. */
 #define EVENT_FLAGS_RAW 0x6001u   /* Observed on ACL, advertising and scan. */
@@ -46,6 +57,10 @@ typedef struct {
     uint32_t callback_fine;
     uint32_t duration_hus;
     uint32_t remove_result;
+    #if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+    uint32_t queue_callback,queue_context;
+    uint8_t queue_count,queue_valid,acl_head;
+#endif
     uint8_t kind;
     uint8_t slot;
     uint8_t reserved[2];
@@ -160,6 +175,20 @@ event_start_callback(void *object)
     record.slot = object == s_event_object[0] ? 0u : 1u;
     record.kind = CALLBACK_STARTED;
     controller_time_read(&record.callback_coarse, &record.callback_fine);
+    #if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+    /* Qualified queue layout; read before releasing OUR arbiter pointer.
+     * Queue ownership is independent from arbiter active ownership. */
+    uint8_t consumer=*(volatile const uint8_t *)(sch_prog_env+256u);
+    record.queue_count=*(volatile const uint8_t *)(sch_prog_env+258u);
+    if(consumer<16u && record.queue_count && record.queue_count<=16u) {
+        const volatile uint8_t *head=sch_prog_env+16u*consumer;
+        record.queue_valid=head[12];
+        record.queue_callback=*(volatile const uint32_t *)(head+4u);
+        record.queue_context=*(volatile const uint32_t *)(head+8u);
+        record.acl_head=record.queue_valid==1u &&
+            record.queue_callback==s_acl_frame_callback && record.queue_context==s_acl_id;
+    }
+#endif
     record.remove_result = arbiter_remove_active_raw(object);
     (void)record_push_isr(&record);
 }
@@ -208,7 +237,7 @@ event_object_init(unsigned slot, uint32_t coarse, uint32_t fine)
 
 static void
 drain_records(uint32_t expected_attempt, uint32_t *seen_slots,
-              uint32_t *drops)
+              uint32_t *drops,bool *failed)
 {
     callback_record_t record;
 
@@ -220,6 +249,12 @@ drain_records(uint32_t expected_attempt, uint32_t *seen_slots,
                  record.requested_coarse, record.requested_fine,
                  record.callback_coarse, record.callback_fine,
                  record.duration_hus, record.remove_result);
+        #if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+        ESP_LOGI(TAG,"queue attempt=%" PRIu32 " slot=%u count=%u valid=%u callback=%08" PRIx32
+            " context=%" PRIu32 " ACL_head=%u (not RF-active proof)",record.attempt,record.slot,
+            record.queue_count,record.queue_valid,record.queue_callback,record.queue_context,record.acl_head);
+#endif
+        if(record.kind!=CALLBACK_STARTED || record.remove_result!=0u || *drops) *failed=true;
         if (record.attempt == expected_attempt) {
             *seen_slots |= 1u << record.slot;
         }
@@ -266,6 +301,18 @@ scheduler_test_task(void *arg)
     }
     ESP_LOGI(TAG, "ACL up; allowing two seconds for the link to settle");
     vTaskDelay(pdMS_TO_TICKS(2000u));
+#if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+    /* Probe supports one qualified ACL; find it through read-only captures. */
+    bool bound=false;
+    unsigned placement_retries=0u;
+    for(uint16_t id=0;id<10u && !bound;++id) {
+        c3_acl_timing_snapshot_t snapshot;
+        if(c3_coex_acl_timing_capture(id,&snapshot)) {
+            s_acl_frame_callback=snapshot.frame_callback;s_acl_id=id;bound=true;
+        }
+    }
+    if(!bound) { ESP_LOGE(TAG,"ACL identity unavailable; no objects inserted");vTaskDelete(NULL);return; }
+#endif
 
     for (uint32_t attempt = 1u; attempt <= EVENT_ATTEMPTS; ++attempt) {
         uint32_t coarse;
@@ -275,6 +322,7 @@ scheduler_test_task(void *arg)
         uint32_t drops = 0;
         uint32_t seen_slots = 0;
         bool insertion_failed = false;
+        bool callback_failed = false;
 
         if (!atomic_load_explicit(&s_link_up, memory_order_acquire)) {
             ESP_LOGW(TAG, "ACL ended before attempt=%" PRIu32, attempt);
@@ -284,6 +332,40 @@ scheduler_test_task(void *arg)
                               memory_order_relaxed);
         controller_time_read(&coarse, &fine);
         requested_coarse = (coarse + EVENT_SPACING_COARSE) & 0x0fffffffu;
+#if CONFIG_C3_CIS_RE_SCHED_ACL_QUEUE_PROBE
+        c3_acl_timing_snapshot_t acl;
+        struct ble_gap_conn_desc desc;
+        if(!c3_coex_acl_timing_capture((uint16_t)s_acl_id,&acl) ||
+           ble_gap_conn_find((uint16_t)s_acl_id,&desc)!=0) {
+            ESP_LOGE(TAG,"ACL placement capture failed; no insertion");break;
+        }
+        /* Place after one concrete ACL reservation, before its next interval.
+         * 250us separation does NOT claim RF switching readiness: no radio.
+         * Native callback lead can still place our preparation during ACL. */
+        uint32_t interval_hus=(uint32_t)desc.conn_itvl*2500u;
+        uint32_t offset_hus=acl.duration_hus+500u;
+        if(!interval_hus || offset_hus+PAIR_SPACING_HUS+EVENT_DURATION_HUS+500u>=interval_hus) {
+            ESP_LOGE(TAG,"ACL interval has no safe pair geometry; no insertion");break;
+        }
+        uint32_t anchor=acl.scheduled_coarse;
+        uint32_t target_fine=acl.scheduled_fine+offset_hus;
+        requested_coarse=(anchor+target_fine/625u)&0x0fffffffu;
+        fine=target_fine%625u;
+        int32_t dc=(int32_t)((requested_coarse-acl.captured_coarse)&0x0fffffffu);
+        if(dc&0x08000000)dc-=(int32_t)0x10000000;
+        int64_t lead_hus=(int64_t)dc*625+(int32_t)fine-(int32_t)acl.captured_fine;
+        if(lead_hus<10000) {
+            if(++placement_retries>96u) {
+                ESP_LOGE(TAG,"placement retry limit; no insertion");break;
+            }
+            /* Do not project a later ACL reservation from an old snapshot. */
+            ESP_LOGI(TAG,"placement lead too short; retry with fresh snapshot");
+            vTaskDelay(pdMS_TO_TICKS(7u));--attempt;continue;
+        }
+        ESP_LOGI(TAG,"placement attempt=%" PRIu32 " ACL=(%" PRIu32 ",%" PRIu32
+            ") duration=%" PRIu32 " separation_hus=500 interval_hus=%" PRIu32,
+            attempt,acl.scheduled_coarse,acl.scheduled_fine,acl.duration_hus,interval_hus);
+#endif
         /* Prepare all objects before exposing either to the scheduler. */
         for (unsigned slot = 0; slot < EVENT_SLOTS; ++slot) {
             uint32_t offset = 0;
@@ -294,7 +376,7 @@ scheduler_test_task(void *arg)
             uint32_t slot_coarse = (requested_coarse + offset / 625u + slot_fine / 625u) & 0x0fffffffu;
             event_object_init(slot, slot_coarse, slot_fine % 625u);
         }
-        uint32_t results[EVENT_SLOTS];
+        uint32_t results[EVENT_SLOTS] = {0};
         for (unsigned slot = 0; slot < EVENT_SLOTS; ++slot) {
             insert_result = arbiter_insert_raw(s_event_object[slot]);
             results[slot] = insert_result;
@@ -315,15 +397,15 @@ scheduler_test_task(void *arg)
 
         for (uint32_t elapsed = 0u; elapsed < WAIT_CALLBACK_MS; elapsed += 10u) {
             vTaskDelay(pdMS_TO_TICKS(10u));
-            drain_records(attempt, &seen_slots, &drops);
+            drain_records(attempt, &seen_slots, &drops,&callback_failed);
             if (seen_slots == (1u << EVENT_SLOTS) - 1u ||
                 !atomic_load_explicit(&s_link_up, memory_order_acquire)) {
                 break;
             }
         }
-        if (seen_slots != (1u << EVENT_SLOTS) - 1u) {
+        if (callback_failed || seen_slots != (1u << EVENT_SLOTS) - 1u) {
             ESP_LOGE(TAG,
-                     "no arbiter callback within %u ms; stopping and retaining object",
+                     "callback missing/deferred/release failure/drop within %u ms; stopping and retaining object",
                      WAIT_CALLBACK_MS);
             break;
         }
