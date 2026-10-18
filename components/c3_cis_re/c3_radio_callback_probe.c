@@ -327,7 +327,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
     }
 #if C3_CIS_RE_RX_GROUP_PAIR
 #if C3_CIS_RE_DUAL_BIS_RECOVERY
-    if(selected!=0u || activity!=C3_CIS_RE_DUAL_RECORD_BASE || !c3_rx_param_probe_dual_specs(specs) ||
+    if(selected!=0u || activity!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,0u) || !c3_rx_param_probe_dual_specs(specs) ||
        !c3_rx_param_probe_dual_backing(specs))return false;
 #else
     if (selected != 0u || activity != 1u ||

@@ -300,7 +300,8 @@ bool c3_radio_jobs_prepare_triple(c3_radio_jobs_t *pool,
 
 uint8_t JOB_IRAM c3_radio_jobs_dual_activity(unsigned base,unsigned job)
 {
-    if(job>=7u || (base!=1u && base!=2u))return 0;
+    if(job>=7u || (base!=1u && base!=2u && base!=3u))return 0;
     if(base==1u)return (uint8_t)(job+1u);
+    if(base==3u)return (uint8_t)(job==0u?1u:job+2u);
     return (uint8_t)(job==2u?8u:job>2u?job+1u:job+2u);
 }

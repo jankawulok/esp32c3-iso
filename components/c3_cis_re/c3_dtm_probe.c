@@ -475,7 +475,7 @@ void c3_dtm_probe_set_sink(c3_dtm_payload_fn sink, void *context)
 }
 
 /* Single normal-task consumer. Validate copied bytes before releasing slot. */
-#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+#if C3_CIS_RE_DUAL_RECORD_BASE >= 2
 static uint32_t s_record8_payloads; /* Normal drain task is the only writer. */
 uint32_t c3_dtm_probe_record8_payloads(void){return s_record8_payloads;}
 #endif
@@ -502,7 +502,7 @@ void c3_dtm_probe_drain(void)
             mismatches += sample->payload[i] != expected;
         }
 #endif
-#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+#if C3_CIS_RE_DUAL_RECORD_BASE >= 2
         if(sample->activity==8u && sample->payload_copied)++s_record8_payloads;
 #endif
         ++s_delivered;

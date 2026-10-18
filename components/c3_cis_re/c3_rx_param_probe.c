@@ -1091,7 +1091,7 @@ bool c3_rx_param_probe_backing_inventory(void)
     return identities;
 }
 
-#if C3_CIS_RE_DUAL_RECORD_BASE == 2
+#if C3_CIS_RE_DUAL_RECORD_BASE >= 2
 static uint8_t s_spare_before[90];
 static uintptr_t s_spare_address;
 static bool s_spare_held;
@@ -1101,14 +1101,15 @@ bool c3_rx_param_probe_spare_record(bool begin)
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return false;
     if(begin) {
         if(s_spare_held || !c3_sync_probe_retained_scan_idle() || !r_plf_funcs_p || !r_plf_funcs_p[47])return false;
-        uintptr_t address=map_offset(r_plf_funcs_p[47],0x400u+90u);
+        const unsigned spare=C3_CIS_RE_DUAL_RECORD_BASE==3?2u:1u;
+        uintptr_t address=map_offset(r_plf_funcs_p[47],0x400u+90u*spare);
         if(address<0x3fc80000u || address>0x3fce0000u-90u || (address&1u) ||
-           (*(volatile uint16_t *)(address+2u)&31u)!=1u)return false;
+           (*(volatile uint16_t *)(address+2u)&31u)!=spare)return false;
         s_spare_address=address;
         s_record8_before=c3_dtm_probe_record8_payloads();
         for(unsigned i=0;i<90u;i++)s_spare_before[i]=*(volatile uint8_t *)(address+i);
         s_spare_held=true;
-        ESP_LOGI("c3_rx_params","spare record1 snapshot captured");
+        ESP_LOGI("c3_rx_params","spare record%u snapshot captured",spare);
         return true;
     }
     if(!s_spare_held)return false;
@@ -1116,8 +1117,8 @@ bool c3_rx_param_probe_spare_record(bool begin)
     for(unsigned i=0;i<90u;i++)if(s_spare_before[i]!=*(volatile uint8_t *)(s_spare_address+i)) {
         changed++;if(first==90u)first=i;
     }
-    ESP_LOGI("c3_rx_params","spare record1 changed_bytes=%u first_offset=%u record8_payloads=%" PRIu32,
-        changed,first,c3_dtm_probe_record8_payloads()-s_record8_before);
+    ESP_LOGI("c3_rx_params","spare record%u changed_bytes=%u first_offset=%u record8_payloads=%" PRIu32,
+        C3_CIS_RE_DUAL_RECORD_BASE==3?2u:1u,changed,first,c3_dtm_probe_record8_payloads()-s_record8_before);
     if(changed)return false;
     s_spare_held=false;return true;
 }

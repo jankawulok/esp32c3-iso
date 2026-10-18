@@ -30,7 +30,8 @@ int main(void)
     c3_radio_jobs_t mapped={0},before=mapped;
     c3_radio_group_t mapped_group={0};
     const uint8_t expected_ids[7]={2,3,8,4,5,6,7};
-    assert(!c3_radio_jobs_dual_activity(0,0) && !c3_radio_jobs_dual_activity(3,0));
+    for(unsigned j=0;j<7;j++)assert(c3_radio_jobs_dual_activity(3,j)==(j==0?1:j+2));
+    assert(!c3_radio_jobs_dual_activity(0,0) && !c3_radio_jobs_dual_activity(4,0));
     assert(!c3_radio_jobs_dual_activity(2,7));
     for(unsigned i=0;i<7;i++) {
         assert(c3_radio_jobs_dual_activity(1,i)==i+1u);

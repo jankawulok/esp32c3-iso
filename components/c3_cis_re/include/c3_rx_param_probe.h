@@ -107,8 +107,8 @@ bool c3_rx_param_probe_dual_specs(c3_radio_job_spec_t [7]);
 bool c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t [7]);
 #endif
 
-#if C3_CIS_RE_DUAL_RECORD_BASE == 2
-/* Task-side read-only90-byte witness for unused record1. Capture only after
+#if C3_CIS_RE_DUAL_RECORD_BASE >= 2
+/* Task-side read-only 90-byte witness: map2 leaves record1, map3 record2. Capture only after
  * allocation freeze, compare after native radio retirement before release. */
 bool c3_rx_param_probe_spare_record(bool begin);
 #else

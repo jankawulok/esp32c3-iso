@@ -262,3 +262,9 @@ The pure backing proposal is component data, never a reservation. Current fixed
 map2,3,8,4,5,6,7 collides with the observed ACL2; the proposed1,3,4,5,6,7,8
 map has only been exercised through the host job model. See
 [identity evidence and limitations](reverse_engineering/coexistence_identity.md).
+
+
+Experimental map3 (`C3_CIS_RE_DUAL_RECORD_BASE=3`) requires first RX activity1,
+nine controller activities, dual recovery and allocation guard. It preserves
+record2 with a 90-byte witness and uses records1,3,4,5,6,7,8. Two bounded
+ACL-idle sessions passed; this option does not enable ACL/BIS coexistence.

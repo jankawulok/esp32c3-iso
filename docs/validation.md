@@ -849,3 +849,34 @@ Final refusal-only tightening: allocator-only acquisition checks lld_scan_env
 NULL both before and after freeze; raw state6 alone is insufficient. Host
 active-scan refusal test and actual RISC-V guard translation-unit build passed.
 This additional check was not flashed (both probes are OFF in playback).
+
+
+## 2026-10-18 — Explicit map preserving observed ACL record2
+
+CONFIRMED (ACL idle): optional `C3_CIS_RE_DUAL_RECORD_BASE=3` maps the seven
+jobs to 1,3,4,5,6,7,8, with RX first activity1 and nine native activities.
+Default map is unchanged. Producer images, callback identity and backing specs
+use the same selector. The read-only 90-byte witness follows unused record2;
+allocation freeze and all existing ACL-idle guards remain enabled.
+
+Two consecutive 8-second sessions on C3rev0.4, IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd passed.
+Both witnesses changed_bytes=0 and session receipts clean=1. Last steady
+snapshots:798/798 valid, lost0/0, decode_errors0 in each session. Shutdown
+summaries include2/3 and1/2 missing SDUs respectively; do not count this as a
+zero-loss full lifecycle. Record8 is now the control job: zero record8 audio
+payloads does not establish control-PDU reception. Source PCM was silent in
+this test; no audible-playback claim. No observed assert/panic/watchdog.
+Bounded image SHA256:2a38a08891bee1572bff10da74fff0f06adaf72db6c5cb7ff8cc19e1dce1679f.
+
+Host gate passed, including all three maps and invalid selectors. Target build
+passed. This proves mapping and retirement with ACL idle, not simultaneous
+ACL/BIS. Remaining blocker: replace global idle assumptions with exact ACL
+identity/ownership checks at admission, packet termination and retirement;
+prove shared RF/RMA/PTI handling before inserting overlapping radio work.
+
+Unlimited map3 regression installed: SHA256
+6f80052e6b984cf81082956fd64d14781040750df465372992ae609a44fcdeac.
+Last complete snapshot1199valid/BIS, lost0/0, decode_errors0, PCMpeak2927,
+I2Sdrops/errors0, startupunderrun1 unchanged. Serial closed. All four
+linked-controller checks passed; final target rebuild and host gate passed.

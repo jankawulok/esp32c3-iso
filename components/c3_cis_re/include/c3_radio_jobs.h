@@ -142,4 +142,6 @@ bool c3_radio_jobs_prepare_adjacent(c3_radio_jobs_t *pool, const c3_radio_job_sp
 
 /* Component mapping only, no native reservation. Base2 leaves record1 unused
  * and puts audio-copy3 on record8 so live tests exercise its RX data path. */
+/* Map selectors: 1=1..7; 2=2,3,8,4,5,6,7; 3=1,3,4,5,6,7,8.
+ * Invalid selector/job returns zero; this does not allocate native activities. */
 uint8_t c3_radio_jobs_dual_activity(unsigned base,unsigned job);

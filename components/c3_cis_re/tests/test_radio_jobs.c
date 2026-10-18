@@ -5,6 +5,14 @@
 
 int main(void)
 {
+    const uint8_t maps[3][7]={{1,2,3,4,5,6,7},{2,3,8,4,5,6,7},{1,3,4,5,6,7,8}};
+    for(unsigned m=0;m<3;m++) {
+        for(unsigned j=0;j<7;j++)assert(c3_radio_jobs_dual_activity(m+1,j)==maps[m][j]);
+        assert(c3_radio_jobs_dual_activity(m+1,7)==0);
+    }
+    assert(c3_radio_jobs_dual_activity(0,0)==0);
+    assert(c3_radio_jobs_dual_activity(4,0)==0);
+
     c3_radio_jobs_t pool = {0};
     c3_radio_job_spec_t specs[2] = {
         {.coarse=100, .fine=100, .bis_counter=7, .payload_count=UINT64_C(0x12340007), .payload_count_valid=true, .activity=1, .subevent=0, .channel=31},
