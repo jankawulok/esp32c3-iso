@@ -134,3 +134,39 @@ connected normally. This diagnostic startup warning is recorded, not counted
 as a controller failure or claimed fixed. No source packet/RF test performed.
 Next: trace the additional env+16 expansion and evaluate supported data-length
 controls before considering any shorter reservation. Preserve idle guards.
+
+## Scheduler expansion and coexistence alternatives — 2026-10-18
+
+CONFIRMED static: `r_lld_con_sched_hack` +2d8..2e0 loads env+92, adds s1,
+and writes env+16 immediately before insertion at+2e8..2ee. The preceding
++2ac..2d8 path shifts the start earlier by s1/2 using coarse625HUS/fine
+normalization. Thus this writer expands occupancy on the leading side; the
+86/154us live excess must not automatically be interpreted as trailing RF use.
+The complete s1 construction is configuration/elapsed-time dependent (+206..2aa);
+clock-uncertainty interpretation is LIKELY, not yet a confirmed complete model.
+
+Design alternatives, all UNQUALIFIED for mixed operation:
+
+- Distinguish CPU preparation lead from exclusive RF occupancy. The observed
+  931us callback lead is not independently measured radio occupancy. The calendar
+  with exclusive setup is deliberately conservative; FIT/non-FIT there is not
+  hardware feasibility. Compare start callbacks, programmer queue ownership,
+  actual RX/EOF and shared MMIO before allowing preparation during another job.
+- Match a future ACL reservation first, then select BIS receive opportunities.
+  Omitting two adjacent redundant copies of one BIS on selected events can make
+  a contiguous gap while retaining its first copy and other BIS/control jobs.
+  This trades loss resilience for control traffic and requires a new verified
+  admission policy; current cancellation is only after accepted payloads.
+- Where the peer accepts connection-parameter changes, seek a repeatable ACL
+  phase relative to BIG anchors rather than shrinking both event windows blindly.
+  Existing Mac ACL interval15ms alternates phase relative to a10ms BIG.
+  Intervals20/30ms would repeat a phase if accepted; phase placement itself is
+  not guaranteed by the interval request. No such request/test performed here.
+
+Actual hard boundaries to qualify are serialized RF use, record/packet ownership,
+retuning/start/stop latency and interrupt deadlines. A scheduler duration clamp
+alone establishes none of those boundaries. Preferred next experiment is
+source-off queued no-radio/BIS-shaped activity preparation alongside live ACL,
+with native ACL unchanged, independent records and existing retirement guards.
+An actual radio receive job must remain gated until shared-state audit and
+that bounded experiment succeed. No guard relaxation or new flash in this step.
