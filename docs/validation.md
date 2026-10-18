@@ -1265,3 +1265,51 @@ This counts removed guarded reservations, not measured RF airtime. Worst case
 remains8.25ms. No ACL was admitted. Next: improve balanced cancellation timing
 without weakening accepted-packet proof, then qualify ACL scheduling around the
 remaining reservations. Public ISO API coverage is unchanged.
+
+## 2026-10-18 — Player decode callback isolation (hardware check pending)
+
+CONFIRMED code path: `receiver_stream_frames` synchronously called LC3 decode
+from the receiver owner task, delaying the same task's next packet-ring drain.
+The borrowed-frame callback contract requires bounded/nonblocking work. LIKELY
+this contributes to the previously observed BIS1/BIS2 cancellation imbalance;
+its relative contribution versus the1ms poll phase is not measured yet.
+
+Added opt-in example option `C3_SAMPLE_DECODE_WORKER` (defaultOFF, requires LC3
+stream adapter). Frame callbacks now copy to four fixed SPSC slots and return.
+A static priority4 worker decodes/pushes PCM; receiver owner stays5, I2S6, SDU7,
+controller unchanged. Owned payload copies preserve metadata, mono/stereo and
+missing-channel PLC; no borrowed payload pointer survives the callback. No
+startup prebuffer is added. Occupied/full slots cannot be overwritten. Overflow
+requests receiver retirement and fails output cleanup;100ms drain timeout keeps
+codec/output state retained. Successful finish drains all copied jobs before
+I2S/codec close. No new controller callback, ISR signal, heap or ISO API change.
+
+Target symbols: slots1952 bytes, stack4096, static task storage96, plus small
+state/counters. Additional static storage is approximately6.0KiB. Worker callback
+stats are advisory; only queue drain/retirement authorizes codec shutdown.
+
+CONFIRMED host tests compile the real worker with a host thread/notification
+substitute: mono200-byte and stereo100-byte copying survive overwrite of the
+borrowed source; metadata/PLC, active-start refusal, clean drain/restart and
+full-queue rejection/fault receipts pass. Full receiver host gate and target
+build passed. These do not validate FreeRTOS scheduling, decoder stack, audible
+output, cancellation balance or RF performance on hardware.
+
+Hardware blocker: `/dev/cu.usbmodem1101` disappeared; only Bluetooth/debug
+serial ports are visible. No new image was flashed. Device last known firmware
+remains cancellation-enabled `168da6f3931355e0f4da3a99b50d17d640d1652425f7ee79cb6eb80a0ce4ed5f`.
+Next experiment when reconnected: bounded4-second reception with worker enabled,
+compare BIS cancellation counts, SDU loss/recovery, decode queue receipts and
+I2S underruns; investigate any instability before a longer/unlimited run.
+IDF/controller/chip pins unchanged. This is application callback isolation;
+ACL/BIS coexistence remains unproven and ACL-idle guards remain.
+
+With the decoder worker enabled, the player delivers at most one frame/pair per
+owner service pass, avoiding a four-pair callback burst into the fixed queue.
+The owner still polls at1ms; backlog/overflow qualification remains a hardware
+gate rather than an assumed scheduling guarantee.
+
+Final bounded worker test image SHA256
+`d0b2fb80d94a7394abdf01320c5cc6bed975077595e16a26363bf674cbea66f0`
+(run4seconds, one session), built but NOT flashed. The queue uses a power-of-two
+slot count so unsigned producer/consumer counter wrap preserves slot indexing.

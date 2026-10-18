@@ -17,6 +17,7 @@
 #include "c3_bis_acquisition_drain.h"
 #include "c3_bis_acquisition.h"
 #include "c3_bis_frame_sink.h"
+#include "decode_worker.h"
 #if C3_CIS_RE_NATIVE_BACKEND
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
 #include "c3_native_iso_probe.h"
@@ -2612,6 +2613,13 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
 }
 #if C3_SAMPLE_STREAM_ADAPTER
 static int64_t receiver_stream_next_progress_us;
+static void receiver_stream_decode(const c3_bis_receiver_frame_t *frames,uint8_t channels)
+{
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    if(channels==2u){rx_decode_pair(frames);return;}
+#endif
+    if(channels==1u)rx_decode_frame(frames);
+}
 static esp_err_t receiver_stream_output(const c3_bis_profile_t *profile,uint8_t channels,void *context)
 {
     (void)context;
@@ -2631,6 +2639,9 @@ static esp_err_t receiver_stream_output(const c3_bis_profile_t *profile,uint8_t 
 #if C3_CIS_RE_I2S_PLAYBACK
     if(c3_bis_pcm_output_begin(profile->sample_rate_hz,rx_audio_channels)!=ESP_OK)return ESP_FAIL;
 #endif
+#if C3_SAMPLE_DECODE_WORKER
+    if(!sample_decode_begin(receiver_stream_decode))return ESP_ERR_INVALID_STATE;
+#endif
     /* From partial RX open onward, keep automatic advertising suppressed. */
     dtm_test_active=true;
     receiver_stream_next_progress_us=esp_timer_get_time()+2000000;
@@ -2643,11 +2654,15 @@ static void receiver_stream_frames(const c3_bis_receiver_frame_t *frames,uint8_t
     if(channels==2u) {
         /* Pair dispatch already happened; update application diagnostics only. */
         rx_application_frame(&frames[0],NULL);rx_application_frame(&frames[1],NULL);
-        rx_decode_pair(frames);return;
-    }
+    } else
 #endif
-    if(channels!=1u){(void)c3_bis_receiver_request_retire();return;}
-    ++rx_sdu_consumed;rx_decode_frame(frames);
+    if(channels==1u)++rx_sdu_consumed;
+    else {(void)c3_bis_receiver_request_retire();return;}
+#if C3_SAMPLE_DECODE_WORKER
+    if(!sample_decode_offer(frames,channels))(void)c3_bis_receiver_request_retire();
+#else
+    receiver_stream_decode(frames,channels);
+#endif
 }
 static void receiver_stream_poll(void *context)
 {
@@ -2663,6 +2678,9 @@ static bool receiver_stream_finish(bool radio_clean,void *context)
 {
     (void)context;
     if(!radio_clean)return false;
+#if C3_SAMPLE_DECODE_WORKER
+    if(!sample_decode_finish())return false;
+#endif
 #if C3_CIS_RE_I2S_PLAYBACK
     if(c3_bis_pcm_output_end()!=ESP_OK)return false;
 #endif
@@ -2818,7 +2836,11 @@ static bool receiver_application_initialize(void *context)
 #endif
 #if C3_CIS_RE_I2S_PLAYBACK
     vTaskPrioritySet(NULL,5);
+#if C3_SAMPLE_DECODE_WORKER
+    ESP_LOGI(TAG,"Playback priorities owner=5 decode=4 I2S=6 SDU=7; BLE controller unchanged");
+#else
     ESP_LOGI(TAG,"Playback priorities owner/decode=5 I2S=6 SDU=7; BLE controller unchanged");
+#endif
 #endif
 #if C3_CIS_RE_APP_RESTART_PROBE
     extern void c3_bis_application_restart_probe_start(void);
@@ -2862,6 +2884,9 @@ static bool receiver_service_entry(void *context)
 #endif
             .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
             .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
+#if C3_SAMPLE_DECODE_WORKER
+            .delivery_budget=1u, /* Return to packet draining between frame offers. */
+#endif
 #if C3_CIS_RE_DUAL_BIS_BACKEND
             .dual_storage=&rx_dual_router,
 #endif

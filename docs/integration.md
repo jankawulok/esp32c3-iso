@@ -368,3 +368,13 @@ is pending and has never been programmed. Requires deferred publication; default
 OFF. BIG control and every still-needed/already-published copy remain. Failed
 ownership proof never authorizes reuse. Cancellation is opportunistic, not a
 fixed reservation reduction or ACL coexistence guarantee.
+
+### Optional player decoder worker
+
+`C3_SAMPLE_DECODE_WORKER=ON` in `examples/bis_player` copies borrowed frame views
+into a fixed four-slot queue and decodes at priority4. Receiver owner remains5.
+It requires the LC3 stream adapter and defaultsOFF. This is player code, not part
+of the ISO API. It adds roughly6.0KiB static storage; decode/I2S work no longer
+blocks packet-ring draining. Queue overflow or unconfirmed drain fails cleanup;
+never close the codec before a successful worker finish. Hardware qualification
+of this option is pending; host ownership/copy tests pass.

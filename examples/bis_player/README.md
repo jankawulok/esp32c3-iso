@@ -54,3 +54,11 @@ That source interval was silent. A subsequent continuous check decoded nonzero
 PCM with zero missing/decode errors and advancing I2S consumption. These are
 short checks, not long-run or broad broadcaster qualification. The frontend does
 not implement official opaque BAP sink entry points, BASS or concurrent ACL.
+
+## Experimental decoder task
+
+`-DC3_SAMPLE_DECODE_WORKER=ON` moves LC3 decoding out of the stream callback into
+a static task using four owned frame slots. It requires the stream adapter;
+defaultOFF. Host tests and target build pass; hardware qualification is pending.
+Run `python3 tools/check_sample_decode.py` from the repository root for the
+borrowed-buffer/PLC/drain/overflow checks.

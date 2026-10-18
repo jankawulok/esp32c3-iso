@@ -6,7 +6,7 @@ set(c3_app_codec "")
 if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     set(c3_app_codec esp_audio_codec)
 endif()
-idf_component_register(SRCS "main.c" "native_bis_app.c" INCLUDE_DIRS "." REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash)
+idf_component_register(SRCS "main.c" "native_bis_app.c" "decode_worker.c" INCLUDE_DIRS "." REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash)
 
 set(C3_SAMPLE_BIS_INDEX "1" CACHE STRING "Single selected BIS for the ISO speaker example")
 if(NOT C3_SAMPLE_BIS_INDEX MATCHES "^[12]$")
@@ -39,3 +39,9 @@ if(C3_SAMPLE_BAP_FRONTEND AND (NOT C3_SAMPLE_STREAM_ADAPTER OR NOT C3_CIS_RE_BAP
     message(FATAL_ERROR "BAP frontend requires C3_SAMPLE_STREAM_ADAPTER and C3_CIS_RE_BAP_RX_CONTRACT")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_SAMPLE_BAP_FRONTEND=$<BOOL:${C3_SAMPLE_BAP_FRONTEND}>)
+
+option(C3_SAMPLE_DECODE_WORKER "Copy frames to a static lower-priority LC3 worker" OFF)
+if(C3_SAMPLE_DECODE_WORKER AND (NOT C3_SAMPLE_STREAM_ADAPTER OR C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+    message(FATAL_ERROR "Decode worker requires the LC3 stream adapter")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_SAMPLE_DECODE_WORKER=$<BOOL:${C3_SAMPLE_DECODE_WORKER}>)
