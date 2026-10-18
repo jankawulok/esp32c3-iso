@@ -6,6 +6,9 @@
 #include "esp_private/cache_utils.h"
 #include <stdint.h>
 #include <stdatomic.h>
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+#include "c3_activity_guard.h"
+#endif
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW
 #include "c3_coex_identity.h"
 #include "c3_activity_guard.h"
@@ -13,6 +16,9 @@
 static c3_coex_identity_t shadow_identity;
 static uint16_t shadow_handle;
 static atomic_uint shadow_result;
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+static bool shadow_radio;
+#endif
 #endif
 
 /* Pinned C3 ROM4002b944 returns an integer boolean and consumes no arguments.
@@ -36,13 +42,21 @@ static bool callsite_valid(void)
 }
 bool c3_rx_admission_arm(void)
 {
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    bool radio=c3_activity_guard_acl_radio_owned();
+#else
+    bool radio=false;
+#endif
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        !spi_flash_cache_enabled() || atomic_load_explicit(&armed,memory_order_acquire) ||
-       !callsite_valid() || !c3_sync_probe_retained_scan_idle())return false;
+       !callsite_valid() || (!radio && !c3_sync_probe_retained_scan_idle()))return false;
     TaskHandle_t task=xTaskGetHandle("btController");
     if(!task || task==xTaskGetCurrentTaskHandle())return false;
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    if(radio && !c3_activity_guard_claim_acl_radio())return false;
+#endif
     controller=task;begin=xTaskGetTickCount();
-    atomic_store_explicit(&armed,1u,memory_order_release);
+    atomic_store_explicit(&armed,radio?3u:1u,memory_order_release);
     return true;
 }
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW
@@ -59,7 +73,13 @@ bool c3_rx_admission_arm_acl_shadow(uint16_t handle)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        !spi_flash_cache_enabled() || atomic_load_explicit(&armed,memory_order_acquire) ||
-       !callsite_valid() || !c3_activity_guard_acl_probe_owned())return false;
+       !callsite_valid())return false;
+    bool scope_owned=c3_activity_guard_acl_probe_owned();
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    shadow_radio=c3_activity_guard_acl_radio_owned() && c3_activity_guard_acl_radio_ready();
+    scope_owned=scope_owned || shadow_radio;
+#endif
+    if(!scope_owned)return false;
     c3_coex_identity_t snapshot;
     if(!c3_coex_identity_capture(handle,&snapshot) || !shadow_candidate(&snapshot,handle))return false;
     TaskHandle_t task=xTaskGetHandle("btController");
@@ -81,6 +101,17 @@ static unsigned filter(unsigned stock,uintptr_t caller)
     /* Consume even if this matching invocation cannot be admitted. */
     unsigned mode=atomic_exchange_explicit(&armed,0u,memory_order_acq_rel);
     if(!mode)return stock;
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    if(mode==3u) {
+        /* Actual admission policy; callers still need the independent
+         * handoff/start/program guards. Wrong/stale scope always stays busy. */
+        if(stock || !spi_flash_cache_enabled() || xPortInIsrContext() ||
+           xTaskGetCurrentTaskHandle()!=controller ||
+           (TickType_t)(xTaskGetTickCount()-begin)>pdMS_TO_TICKS(100u) ||
+           !c3_activity_guard_acl_radio_ready())return 0u;
+        return 1u;
+    }
+#endif
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW
     if(mode==2u) {
         unsigned result=1u|(stock?4u:0u);
@@ -88,9 +119,11 @@ static unsigned filter(unsigned stock,uintptr_t caller)
         if(spi_flash_cache_enabled() && !xPortInIsrContext() &&
            xTaskGetCurrentTaskHandle()==controller &&
            (TickType_t)(xTaskGetTickCount()-begin)<=pdMS_TO_TICKS(100u) &&
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+           (!shadow_radio || c3_activity_guard_acl_radio_ready()) &&
+#endif
            c3_coex_identity_capture(shadow_handle,&fresh) && shadow_candidate(&fresh,shadow_handle) &&
-           fresh.manager==shadow_identity.manager && fresh.link_env==shadow_identity.link_env &&
-           fresh.record==shadow_identity.record && fresh.count==shadow_identity.count)result|=2u;
+           c3_coex_same_acl(&shadow_identity,&fresh,shadow_handle))result|=2u;
         atomic_store_explicit(&shadow_result,result,memory_order_release);
         return 0u; /* Reject even if stock unexpectedly says idle. No constructor. */
     }

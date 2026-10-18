@@ -26,6 +26,8 @@
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW
 #include "c3_rx_admission.h"
 #include "c3_bis_rx_loop.h"
+#include "host/ble_gap.h"
+#include "host/ble_hs.h"
 #endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 /* Two fresh identity snapshots add bounded task-only stack usage. */
@@ -282,11 +284,27 @@ static uint16_t s_freeze_handle=NO_CONNECTION_HANDLE;
 static unsigned s_freeze_wait, s_freeze_remaining;
 static uint8_t s_freeze_state;
 static bool s_freeze_held;
+static bool freeze_probe_acquire(uint16_t handle)
+{
+#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+    return c3_activity_guard_acquire_acl_radio(handle);
+#else
+    return c3_activity_guard_acquire_acl_probe(handle);
+#endif
+}
+static bool freeze_probe_release(void)
+{
+#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+    return c3_activity_guard_abort_acl_unstarted();
+#else
+    return c3_activity_guard_release_acl_probe();
+#endif
+}
 static void freeze_probe_step(uint16_t handle)
 {
     if(s_freeze_state==4u)return;
     if(handle!=s_freeze_handle) {
-        if(s_freeze_held && !c3_activity_guard_release_acl_probe()) {
+        if(s_freeze_held && !freeze_probe_release()) {
             s_freeze_state=4u;return; /* Retain ambiguous guard ownership. */
         }
         s_freeze_held=false;s_freeze_handle=handle;s_freeze_wait=0u;s_freeze_state=0u;
@@ -294,13 +312,31 @@ static void freeze_probe_step(uint16_t handle)
     if(handle==NO_CONNECTION_HANDLE)return;
     if(s_freeze_held) {
         if(--s_freeze_remaining==0u) {
-            if(c3_activity_guard_release_acl_probe()) {
+            if(freeze_probe_release()) {
                 s_freeze_held=false;s_freeze_state=2u;
             } else s_freeze_state=4u;
         }
     } else if(!s_freeze_state && ++s_freeze_wait>=10u) {
-        if(c3_activity_guard_acquire_acl_probe(handle)) {
+        if(freeze_probe_acquire(handle)) {
             s_freeze_held=true;s_freeze_remaining=30u;s_freeze_state=1u;
+#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+            /* Set0 was publicly removed on ACL connection. Try configuration
+             * only, never start advertising. Native allocator must reject it
+             * before initializing any of the protected free backing records. */
+            /* Non-connectable avoids NimBLE's one-ACL host-capacity rejection
+             * before the HCI command. This trial must reach the native guard. */
+            const struct ble_gap_ext_adv_params p={
+                .legacy_pdu=1,.itvl_min=0xa0,.itvl_max=0xa0,.channel_map=7,
+                .own_addr_type=BLE_OWN_ADDR_PUBLIC,.primary_phy=BLE_HCI_LE_PHY_1M,
+                .secondary_phy=BLE_HCI_LE_PHY_1M,.tx_power=127};
+            int allocation=ble_gap_ext_adv_configure(0,&p,NULL,NULL,NULL);
+            bool still_ready=c3_activity_guard_acl_radio_ready();
+            ESP_LOGI(TAG,"ACL scope competing allocation rc=%d expected=%d ready=%u",
+                allocation,BLE_HS_HCI_ERR(BLE_ERR_MEM_CAPACITY),still_ready);
+            if(allocation!=BLE_HS_HCI_ERR(BLE_ERR_MEM_CAPACITY) || !still_ready) {
+                s_freeze_state=4u;return;
+            }
+#endif
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW
             int listener=c3_bis_rx_host_listen_start();
             c3_bis_rx_start_t receipt={0};

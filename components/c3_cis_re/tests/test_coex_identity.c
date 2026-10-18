@@ -79,5 +79,12 @@ int main(void)
     refused(fixture(2),2,8,C3_COEX_PLAN_ARGUMENT);
     assert(c3_coex_backing_plan(NULL,2,7,&plan)==C3_COEX_PLAN_ARGUMENT);
     assert(c3_coex_backing_plan(&s,2,7,NULL)==C3_COEX_PLAN_ARGUMENT);
+    s=fixture(2); original=s;
+    s.event_counter=65535;s.phy=3;s.window=40;
+    assert(c3_coex_same_acl(&s,&original,2)); /* Mutable observations may move. */
+    s.access_address=1;assert(!c3_coex_same_acl(&s,&original,2));s=original;
+    s.crc_init=1;assert(!c3_coex_same_acl(&s,&original,2));s=original;
+    s.link_env+=4;assert(!c3_coex_same_acl(&s,&original,2));
+    assert(!c3_coex_same_acl(NULL,&original,2));
     puts("coex_identity: PASS (read-only proposal, no admission)");
 }

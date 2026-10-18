@@ -3,6 +3,8 @@
 #include "esp_cpu.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/task.h"
+#include "host/ble_gap.h"
 #include <stddef.h>
 
 /* ROM getter4001c8f2..920 indexes this ten-pointer table by a0; nonnull
@@ -12,6 +14,15 @@ extern uintptr_t lld_con_env[];
 extern uintptr_t *r_plf_funcs_p;
 extern uint8_t sch_arb_env[], sch_prog_env[];
 static portMUX_TYPE s_snapshot_mux = portMUX_INITIALIZER_UNLOCKED;
+
+bool c3_coex_acl_barrier(uint16_t handle)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return false;
+    TaskHandle_t controller=xTaskGetHandle("btController");
+    if(!controller || controller==xTaskGetCurrentTaskHandle())return false;
+    int8_t rssi;
+    return ble_gap_conn_rssi(handle,&rssi)==0;
+}
 
 static bool internal(uintptr_t address, unsigned size)
 {
@@ -70,6 +81,12 @@ bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *out)
         s.record = (uint32_t)record;
         s.control = *(volatile const uint16_t *)(record + 0u);
         s.record_id = *(volatile const uint16_t *)(record + 2u);
+        /* Ninety-byte records are only halfword aligned. Never issue an
+         * unaligned word load to assemble access address/24-bit CRC. */
+        s.access_address=*(volatile const uint16_t *)(record+12u) |
+            ((uint32_t)*(volatile const uint16_t *)(record+14u)<<16);
+        s.crc_init=*(volatile const uint16_t *)(record+16u) |
+            ((uint32_t)(*(volatile const uint16_t *)(record+18u)&255u)<<16);
         s.phy = *(volatile const uint16_t *)(record + 4u);
         s.window = *(volatile const uint16_t *)(record + 26u);
         s.flags |= C3_COEX_ID_RECORD;

@@ -1,6 +1,17 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+/* Serialized owner task. These freeze allocation but do not schedule radio.
+ * Once claimed for admission, only a fresh owned RX retirement may release it.
+ * Ready is task-only and rechecks immutable ACL identity, including AA/CRC. */
+bool c3_activity_guard_acquire_acl_radio(uint16_t handle);
+bool c3_activity_guard_acl_radio_active(void);
+bool c3_activity_guard_acl_radio_owned(void);
+bool c3_activity_guard_acl_radio_ready(void);
+bool c3_activity_guard_claim_acl_radio(void);
+bool c3_activity_guard_abort_acl_unstarted(void);
+#endif
 #if C3_CIS_RE_ACTIVITY_ALLOC_GUARD
 /* Conservative internal experiment: deny NEW allocations through native IP+1196
  * while BIS backing is owned. No native busy-state value is invented. Does not

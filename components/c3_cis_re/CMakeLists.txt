@@ -912,6 +912,23 @@ if(C3_CIS_RE_RX_PINNED_HELPERS)
     endif()
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_PINNED_HELPERS=$<BOOL:${C3_CIS_RE_RX_PINNED_HELPERS}>)
+option(C3_CIS_RE_ACL_RADIO_SCOPE "Identity-bound ACL radio lease and admission policy" OFF)
+if(C3_CIS_RE_ACL_RADIO_SCOPE)
+    if(NOT C3_CIS_RE_RX_PINNED_HELPERS OR NOT C3_CIS_RE_RX_OWNED_RETIREMENT OR
+       NOT C3_CIS_RE_RX_SCAN_ADMISSION OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR
+       NOT C3_CIS_RE_DUAL_RECORD_BASE STREQUAL "3" OR NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
+        message(FATAL_ERROR "ACL radio scope requires pinned helpers, owned retirement/admission, allocator guard and map3")
+    endif()
+    if(NOT C3_CIS_RE_ACL_IDENTITY_PROBE)
+        target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_probe.c" "c3_coex_identity.c")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_RADIO_SCOPE=$<BOOL:${C3_CIS_RE_ACL_RADIO_SCOPE}>)
+option(C3_CIS_RE_ACL_RADIO_SCOPE_PROBE "Exercise an unstarted radio scope with reject-only HCI shadow" OFF)
+if(C3_CIS_RE_ACL_RADIO_SCOPE_PROBE AND (NOT C3_CIS_RE_ACL_RADIO_SCOPE OR NOT C3_CIS_RE_ACL_ADMISSION_SHADOW))
+    message(FATAL_ERROR "Radio scope probe requires radio scope and reject-only HCI shadow")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_RADIO_SCOPE_PROBE=$<BOOL:${C3_CIS_RE_ACL_RADIO_SCOPE_PROBE}>)
 
 if(C3_CIS_RE_DUAL_RECORD_BASE GREATER_EQUAL 2)
     if(NOT C3_CIS_RE_DUAL_BIS_RECOVERY OR NOT C3_CIS_RE_ACTIVITY_ALLOC_GUARD OR

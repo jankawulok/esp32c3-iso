@@ -140,3 +140,32 @@ already recovered byte142==id. It refuses its own pointer and unidentified
 active objects. This is disposal of the completed BIS owner, not permission to
 operate on another native object. Native remove return0 is still insufficient.
 The unrelated-active-ACL branch remains UNKNOWN until actual overlap is tested.
+
+## 2026-10-18: identity-bound radio lease
+
+CONFIRMED on the pinned C3 v0.4/controller build: the new scope can freeze
+allocation while an existing ACL continues. AA is read as two halfwords at
+record+12/+14 and CRC init as record+16 plus the low byte at+18. Records have
+90-byte stride; do not assume word alignment. The immutable binding also
+checks the recovered link/manager/record pointers and native self ID. Changing
+AA, CRC or link pointer invalidates host-model admission; advancing counters
+and changing PHY/window do not invalidate that identity.
+
+The native allocator wrapper's in-flight interval ends before the caller
+publishes manager state. Acquisition now freezes allocation, completes a public
+`ble_gap_conn_rssi` command, then takes the final identity snapshot. This is a
+controller command-dispatch publication barrier; its scope is the audited
+controller path, not proof about all possible native tasks or allocators.
+No RSSI interpretation or new undocumented ABI is used.
+
+CONFIRMED: non-connectable extended-advertising configuration under the scope
+returned host-mapped HCI memory-capacity error519, incremented the allocator
+blocked count to1, left the binding ready, and did not start advertising.
+The reject-only RX shadow then returned status12 and constructed no RX owner.
+Scope release succeeded while the ACL counter advanced. Actual concurrent
+BIS construction/programming and shared RX descriptor ownership remain UNKNOWN.
+
+A first connectable-configuration trial returned host ENOMEM6 with blocked0.
+DISPROVEN as native-allocation evidence: NimBLE ble_gap.c checks spare host ACL
+capacity before sending that command. The corrected non-connectable trial
+avoids that host check. No controller instability was observed in either run.

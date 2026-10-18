@@ -37,6 +37,18 @@ static void shadow_arm(void)
 }
 #endif
 static uintptr_t caller(void){return (uintptr_t)f_hci_le_enh_rx_test_cmd_handler+28;}
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+static bool radio_owned,radio_ready=true,radio_claimed;
+bool c3_activity_guard_acl_radio_owned(void){return radio_owned;}
+bool c3_activity_guard_acl_radio_ready(void){return radio_ready;}
+bool c3_activity_guard_claim_acl_radio(void)
+{if(!radio_ready || radio_claimed)return false;radio_claimed=true;return true;}
+static void radio_arm(void)
+{
+    current=(TaskHandle_t)1;radio_owned=radio_ready=true;radio_claimed=false;
+    idle=false;cache=true;isr=false;assert(c3_rx_admission_arm());current=(TaskHandle_t)2;
+}
+#endif
 static void arm(void){current=(TaskHandle_t)1;idle=cache=true;isr=false;assert(c3_rx_admission_arm());current=(TaskHandle_t)2;}
 int main(void)
 {
@@ -75,6 +87,16 @@ int main(void)
     assert(!c3_rx_admission_arm_acl_shadow(2));probe_owned=true;
     wrong_map=true;assert(!c3_rx_admission_arm_acl_shadow(2));wrong_map=false;
     assert(!c3_rx_admission_arm_acl_shadow(1));
+#endif
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    radio_arm();assert(filter(0,caller())==1 && radio_claimed);
+    assert(filter(0,caller())==0);
+    radio_arm();radio_ready=false;assert(filter(0,caller())==0);
+    radio_arm();assert(filter(1,caller())==0); /* Contradictory native idle. */
+    radio_arm();ticks+=101;assert(filter(0,caller())==0);
+    radio_arm();current=(TaskHandle_t)3;assert(filter(0,caller())==0);
+    current=(TaskHandle_t)1;radio_ready=false;radio_claimed=false;assert(!c3_rx_admission_arm());
+    radio_owned=false;
 #endif
     puts("scoped RX admission: PASS (no radio)");
 }

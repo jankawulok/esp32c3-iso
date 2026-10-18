@@ -510,3 +510,22 @@ whose native counters/queue fields legitimately advance. Recover and validate
 a coexistence admission/ownership snapshot before relaxing those guards; do not
 turn the idle witness off and assume memory separation. Reservation remains9ms
 per10ms, so collision/timing qualification is still separate work.
+
+### Next shared-RX qualification (2026-10-18 code audit)
+
+The owned drain in c3_radio_callback_probe.c uses the native descriptor checker
+with an explicit activity ID, then the native free function. The checker tap in
+c3_dtm_probe.c retains the native result and captures component metadata only
+inside the matching owned callback. Global cursor is p_lld_env+216, extent10,
+descriptor stride20. The component claim tracks token, cursor and activity;
+retirement observes the cursor advancing exactly once. Pool-size preparation
+only reads p_ble_util_buf_env+440 and sets component copy limits.
+
+These checks are necessary but not hardware proof of safe mixed ACL/BIS drain.
+Before overlap, verify the native checker rejects a foreign activity at the
+shared ring head without advancing it; then verify native ACL callbacks retain
+check/free ownership while component tokens are pending. The free wrapper always
+calls native free and only observes a component receipt when a claim exists:
+therefore a component claim must never span an unrelated native descriptor free.
+Keep the startup/program idle guards until this ordering is qualified. Do not
+replace native check/free with fabricated descriptor layouts or global resets.

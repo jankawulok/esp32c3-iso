@@ -1,10 +1,12 @@
 #include "c3_rx_owner.h"
 #include "c3_radio_callback_probe.h"
+#include "c3_activity_guard.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include <stdint.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 
 /* Recovered module table offsets and call sites; see static_receive_owner.md.
  * Symbol addresses validate table identity, never infer a C allocator ABI. */
@@ -33,6 +35,9 @@ static DRAM_ATTR uint32_t s_stop_control_before, s_stop_control_after;
 #endif
 static DRAM_ATTR bool s_in_use;
 static DRAM_ATTR uint32_t s_acquired, s_released, s_rejected;
+static DRAM_ATTR atomic_uint s_generation;
+uint32_t c3_rx_owner_generation(void)
+{ return atomic_load_explicit(&s_generation,memory_order_acquire); }
 static DRAM_ATTR uint32_t s_constructed, s_constructor_bad, s_constructor_step;
 static DRAM_ATTR uint32_t s_cleaned, s_cleanup_bad;
 static DRAM_ATTR portMUX_TYPE s_install_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -196,8 +201,14 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     }
     s_constructor_step=2u;
     const volatile uint8_t *input = (const volatile uint8_t *)request;
-    if (input[0] != 0u || input[1] != 19u || input[4] != 2u)
+    if (input[0] != 0u || input[1] != 19u || input[4] != 2u) {
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+        /* Do not delegate an unexpected test profile to native global DTM
+         * setup while an identity-bound ACL lease exists. */
+        if(c3_activity_guard_acl_radio_active())return 18u;
+#endif
         return raw_call1(s_constructor, request);
+    }
     if (s_in_use || lld_test_env != NULL) return 12u;
     if(!c3_rx_owner_helpers_qualified()) { ++s_constructor_bad;return 12u; }
     if (!r_plf_funcs_p || !r_ip_funcs_p || !r_modules_funcs_p) {
@@ -253,6 +264,7 @@ static uintptr_t IRAM_ATTR replacement_constructor(uintptr_t request)
     object[39] = input[1];
     s_in_use = true;
     ++s_acquired;
+    atomic_fetch_add_explicit(&s_generation,1u,memory_order_release);
     lld_test_env = (uint8_t *)s_storage;
     /* Default retains native test setup; opt-in normal mode omits it. */
 #if !C3_CIS_RE_RX_CONSTRUCTOR_NORMAL_MODE
@@ -312,6 +324,7 @@ static uintptr_t IRAM_ATTR owner_alloc(uintptr_t size, uintptr_t type)
         }
         s_in_use = true;
         ++s_acquired;
+        atomic_fetch_add_explicit(&s_generation,1u,memory_order_release);
         /* Native constructor immediately clears all44 bytes. */
         return (uintptr_t)s_storage;
     }

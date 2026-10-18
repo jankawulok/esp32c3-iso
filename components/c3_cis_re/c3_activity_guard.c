@@ -1,13 +1,19 @@
 #include "c3_activity_guard.h"
 #include "c3_sync_probe.h"
-#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE
 #include "c3_coex_identity.h"
+#endif
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+#include "c3_radio_jobs.h"
+#include "c3_rx_owner.h"
+#include "c3_radio_callback_probe.h"
 #endif
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdatomic.h>
 
 /* ROM4002c5a8 and archive callers: a0 points to one writable output byte;
@@ -21,6 +27,85 @@ extern uintptr_t *r_ip_funcs_p;
 static DRAM_ATTR atomic_uint active_count,blocked,in_flight;
 static DRAM_ATTR _Atomic(TaskHandle_t) owner;
 static DRAM_ATTR atomic_bool acl_probe;
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE
+extern uint8_t *lld_test_env,*lld_scan_env;
+#endif
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+static DRAM_ATTR atomic_bool acl_radio,radio_claimed;
+static c3_coex_identity_t radio_binding;
+static uint16_t radio_handle;
+static uint32_t radio_generation;
+static bool radio_candidate(const c3_coex_identity_t *s,uint16_t handle)
+{
+    c3_coex_backing_plan_t plan;
+    if(!c3_coex_freeze_candidate(s,handle) ||
+       c3_coex_backing_plan(s,handle,7u,&plan)!=C3_COEX_PLAN_OK)return false;
+    for(unsigned i=0;i<7u;i++)
+        if(plan.activity[i]!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i))return false;
+    return true;
+}
+bool c3_activity_guard_acquire_acl_radio(uint16_t handle)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || lld_test_env || lld_scan_env ||
+       !c3_sync_probe_activity_released() || !c3_rx_owner_idle() ||
+       atomic_load_explicit(&active_count,memory_order_acquire))return false;
+#ifdef ESP_PLATFORM
+    uintptr_t ip=(uintptr_t)r_ip_funcs_p;
+    if(ip<0x3fc80000u || ip>0x3fce0000u-1200u || (ip&3u) ||
+       r_ip_funcs_p[1196u/4u]!=(uintptr_t)__wrap_r_llm_activity_free_get)return false;
+#endif
+    c3_coex_identity_t before,after;
+    uint32_t generation=c3_rx_owner_generation();
+    if(!c3_coex_identity_capture(handle,&before) || !radio_candidate(&before,handle))return false;
+    unsigned expected=0;
+    if(!atomic_compare_exchange_strong_explicit(&active_count,&expected,before.count,
+        memory_order_seq_cst,memory_order_seq_cst))return false;
+    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) ||
+       !c3_coex_acl_barrier(handle) || lld_test_env || lld_scan_env ||
+       !c3_sync_probe_activity_released() || !c3_rx_owner_idle() ||
+       c3_rx_owner_generation()!=generation || !c3_coex_identity_capture(handle,&after) ||
+       !c3_coex_same_acl(&before,&after,handle)) {
+        atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return false;
+    }
+    radio_binding=after;radio_handle=handle;radio_generation=generation;
+    owner=xTaskGetCurrentTaskHandle();radio_claimed=false;
+    atomic_store_explicit(&acl_radio,true,memory_order_release);return true;
+}
+bool c3_activity_guard_acl_radio_owned(void)
+{
+    return !xPortInIsrContext() && xTaskGetCurrentTaskHandle() && acl_radio &&
+        owner==xTaskGetCurrentTaskHandle() && atomic_load_explicit(&active_count,memory_order_acquire);
+}
+bool IRAM_ATTR c3_activity_guard_acl_radio_active(void)
+{
+    return atomic_load_explicit(&acl_radio,memory_order_acquire) &&
+        atomic_load_explicit(&active_count,memory_order_acquire)!=0u;
+}
+bool c3_activity_guard_acl_radio_ready(void)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !acl_radio ||
+       !atomic_load_explicit(&active_count,memory_order_acquire) || lld_test_env || lld_scan_env ||
+       !c3_sync_probe_activity_released() || !c3_rx_owner_idle() ||
+       c3_rx_owner_generation()!=radio_generation)return false;
+    c3_coex_identity_t fresh;
+    return c3_coex_identity_capture(radio_handle,&fresh) &&
+        c3_coex_same_acl(&radio_binding,&fresh,radio_handle);
+}
+bool c3_activity_guard_claim_acl_radio(void)
+{
+    if(!c3_activity_guard_acl_radio_owned() || !c3_activity_guard_acl_radio_ready())return false;
+    bool expected=false;
+    return atomic_compare_exchange_strong_explicit(&radio_claimed,&expected,true,
+        memory_order_acq_rel,memory_order_acquire);
+}
+bool c3_activity_guard_abort_acl_unstarted(void)
+{
+    if(!c3_activity_guard_acl_radio_owned() || radio_claimed || lld_test_env ||
+       !c3_rx_owner_idle() || c3_rx_owner_generation()!=radio_generation)return false;
+    owner=NULL;acl_radio=false;
+    atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return true;
+}
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 extern uint8_t *lld_test_env, *lld_scan_env;
 bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
@@ -99,6 +184,14 @@ bool c3_activity_guard_release(bool retired)
     if(!retired || acl_probe || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        owner!=xTaskGetCurrentTaskHandle() ||
        !atomic_load_explicit(&active_count,memory_order_acquire))return false;
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    if(acl_radio) {
+        /* A preceding stream's stop receipt cannot release this lease. */
+        if(!radio_claimed || c3_rx_owner_generation()!=radio_generation+1u ||
+           lld_test_env || !c3_rx_owner_idle() || !c3_radio_callback_probe_stop_retired())return false;
+        acl_radio=false;radio_claimed=false;
+    }
+#endif
     /* A different fixed task may acquire after count becomes0. Clear owner
      * first so that task's new ownership cannot be overwritten by this release. */
     owner=NULL;
@@ -123,6 +216,12 @@ unsigned IRAM_ATTR __wrap_r_llm_activity_free_get(uint8_t *id)
 }
 void c3_activity_guard_log(void)
 {
+#if C3_CIS_RE_ACL_RADIO_SCOPE
+    ESP_LOGI("c3_activity_guard","ACL radio scope=%u claimed=%u generation=%" PRIu32 "/%" PRIu32,
+        (unsigned)atomic_load_explicit(&acl_radio,memory_order_acquire),
+        (unsigned)atomic_load_explicit(&radio_claimed,memory_order_acquire),
+        radio_generation,c3_rx_owner_generation());
+#endif
     ESP_LOGI("c3_activity_guard","active_count=%u allocations_blocked=%u",
         atomic_load_explicit(&active_count,memory_order_acquire),
         atomic_load_explicit(&blocked,memory_order_relaxed));

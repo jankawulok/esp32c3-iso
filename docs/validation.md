@@ -987,3 +987,43 @@ I2Sdrops/errors0, startupunderrun1 unchanged. Host gate, target build, four
 controller link checks passed. Serial closed; shadow/identity/freeze diagnostics
 OFF. Next: promote the checked identity/map allocator scope into scoped radio
 admission and qualify start/program sharing before a bounded actual overlap.
+
+## 2026-10-18 — ACL radio lease and competing allocation
+
+C3 v0.4, IDF fff9895c82d744c7237be8847347bdd1b07c6643 (dirty runtime),
+controller51d9dfd; Debian MT7925 peer. Diagnostic app SHA256
+9c2e837fb0fc6620e68baf4dc293440f59e6f7761afc51ae9a5e029bb09dd730.
+Initial4s two-BIS session retired clean1: valid402/401, lost1/2,
+decode_errors0. This short startup run is not a loss-rate benchmark.
+
+Live ACL handle/nativeID2, counter5..386. Identity-bound allocator scope held
+for approximately3s: configured activities9, owner generation1/1, claimed0.
+Competing non-connectable advertising configuration returned519 as expected,
+ready1, allocations_blocked1. Advertising was never started. Reject-only RX
+shadow: armed1, verdict3, started0, submit0, confirmed1, result810c0000,
+listener0/0. Scope returned to0, existing ACL continued until explicit peer
+disconnect (NimBLE531). No observed assert, panic or watchdog. Logger minimum
+free stack592bytes. Capture and firmware remain outside the repository.
+
+An earlier connectable trial (SHA256
+ba6c26b13aa0c0d315a0578b8d2bd7afa04b9e81550e327a0234c3f4568d10f9)
+returned NimBLE ENOMEM6 before HCI: single host ACL capacity was exhausted.
+Blocked0, binding ready1; diagnostic retained ownership as designed, ACL kept
+advancing. Source analysis identified the host capacity check; corrected trial
+above reached the native allocator. This was a test-design failure, not native
+allocator or RF instability.
+
+Full host gate passed, including immutable identity changes, barrier failure,
+state publication during the barrier, stale-generation stop receipts, wrong
+owner/ISR, one-use admission, expiry and contradictory stock results. Native
+work is mocked in these tests. Hardware result qualifies the unstarted scope
+and reject-only shadow only; actual ACL/BIS radio overlap remains untested.
+
+Final unlimited image SHA256
+961309b014e51504db965506b568d6e839e9a479759b57bbddd9e8c64e094540
+built and flashed with radio-scope support ON but all ACL diagnostics OFF;
+normal idle guards remain. Four linked-controller checks passed. Short playback
+capture:2000valid/BIS, lost0/0, recovery4/2, decode_errors0, PCMpeak1963,
+SDUinput/outputdrops0, I2Sdrops/errors0. I2S underruns rose1->2 early in this
+capture and stayed2 through its end; do not characterize this as zero-underrun
+playback. No observed panic/assert/watchdog. Serial closed.

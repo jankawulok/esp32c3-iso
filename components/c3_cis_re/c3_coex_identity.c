@@ -38,3 +38,13 @@ bool c3_coex_freeze_candidate(const c3_coex_identity_t *s, uint16_t handle)
         if (i!=handle && s->states[i]) return false;
     return true;
 }
+
+bool c3_coex_same_acl(const c3_coex_identity_t *a,
+    const c3_coex_identity_t *b,uint16_t handle)
+{
+    return a && b && c3_coex_freeze_candidate(a,handle) &&
+        c3_coex_freeze_candidate(b,handle) && a->count==b->count &&
+        a->manager==b->manager && a->link_env==b->link_env &&
+        a->record==b->record && a->access_address==b->access_address &&
+        a->crc_init==b->crc_init;
+}

@@ -20,3 +20,9 @@ with tempfile.TemporaryDirectory(prefix='c3-admission-') as d:
         str(r/'tests/test_rx_admission.c'),str(r/'c3_coex_identity.c'),
         str(r/'c3_radio_jobs.c'),'-o',shadow],check=True)
     subprocess.run([shadow],check=True)
+    radio=str(Path(d)/'radio')
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
+        '-DC3_CIS_RE_RX_SCAN_ADMISSION=1','-DC3_CIS_RE_ACL_RADIO_SCOPE=1',
+        *['-I'+str(r/p) for p in ('tests/controller_poll_stubs','tests/host','include')],
+        str(r/'tests/test_rx_admission.c'),'-o',radio],check=True)
+    subprocess.run([radio],check=True)

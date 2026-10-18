@@ -307,3 +307,24 @@ before constructor/start work, and retains native helper calls. Rejects are
 reported in the normal-task owner summary. Owner logs also inventory twelve
 runtime helper targets; no callbacks log. See the constructor reconstruction
 notes for the runtime-patched RTP distinction and the scope of the finding.
+
+`C3_CIS_RE_ACL_RADIO_SCOPE=ON` adds an internal identity-bound radio lease;
+normal receiver startup still requires ACL idle. Acquisition freezes the pinned
+native allocator, completes a public HCI RSSI roundtrip, then rechecks the ACL
+identity and the seven-record map. The roundtrip drains controller command
+publication after an allocator return; it does not prove unrelated allocator
+routes are covered. Binding includes manager/link/record addresses, native ID,
+access address and CRC init. Event counters, PHY and window may advance.
+
+An unstarted lease can be aborted by its owner. Once claimed for admission it
+requires the next RX owner generation, idle RX owner and a real retired-stop
+receipt to release; a previous playback receipt is insufficient. The one-use
+admission path rechecks the binding in controller task context. It is not an
+ISR validator and does not bypass the remaining start/program idle guards.
+
+`C3_CIS_RE_ACL_RADIO_SCOPE_PROBE=ON` is diagnostic only and requires the
+reject-only admission shadow. With one live ACL it attempts non-connectable
+advertising configuration (never starts it), requires controller memory-capacity
+rejection, runs the reject-only RX shadow, then aborts the unstarted lease.
+Unexpected receipts stop the probe and retain ownership. Disable this, identity,
+allocator-freeze and shadow diagnostics for ordinary playback.

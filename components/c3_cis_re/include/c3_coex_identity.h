@@ -5,6 +5,7 @@
 /* Component-owned recording format, never a native controller ABI/layout. */
 typedef struct {
     uint32_t manager, link_env, record;
+    uint32_t access_address, crc_init;
     uint32_t arbiter_pending, arbiter_active, arbiter_secondary;
     uint32_t queue_callback, queue_context, capture_cycles;
     uint16_t link_mask, record_id, control, phy, window, event_counter;
@@ -20,6 +21,9 @@ typedef struct {
 /* Normal-task read-only diagnostic. Critical-section snapshot is not a
  * reservation or admission authorization. No native pointer is retained. */
 bool c3_coex_identity_capture(uint16_t handle, c3_coex_identity_t *snapshot);
+/* Owner-task HCI read-only roundtrip, never from btController itself. After
+ * allocator freeze, completes the controller turn before final state capture. */
+bool c3_coex_acl_barrier(uint16_t handle);
 
 /* Proposed backing only. Does not reserve manager state, authorize radio use,
  * establish scheduler quiescence, or relax any current ACL-idle guard. */
@@ -37,3 +41,6 @@ c3_coex_plan_result_t c3_coex_backing_plan(const c3_coex_identity_t *snapshot,
 /* Exact observed manager shape for an allocator-only experiment: stopped scan0,
  * one established ACL raw state9, no other activity. Not radio admission. */
 bool c3_coex_freeze_candidate(const c3_coex_identity_t *snapshot, uint16_t handle);
+/* Immutable ACL binding; counters, PHY and scheduler positions may advance. */
+bool c3_coex_same_acl(const c3_coex_identity_t *before,
+    const c3_coex_identity_t *after,uint16_t handle);

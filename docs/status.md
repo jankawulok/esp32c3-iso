@@ -800,3 +800,28 @@ I2Sdrops/errors0, startupunderrun1 unchanged. Host gate, target build, four
 controller link checks passed. Serial closed; shadow/identity/freeze diagnostics
 OFF. Next: promote the checked identity/map allocator scope into scoped radio
 admission and qualify start/program sharing before a bounded actual overlap.
+
+## 2026-10-18 — ACL-bound radio lease qualified without RX overlap
+
+Implemented a fixed identity-bound allocator scope with HCI publication barrier,
+AA/CRC binding, one-use admission and owner-generation-bound retirement. Host
+models cover stale identity/generation, wrong owner, barrier publication races,
+timeout and contradictory admission. Full host gate passed.
+
+Live C3/MT7925 test passed: competing configuration rejected by the native
+allocator (519, blocked1), ACL counter5..386, reject-only RX shadow status12,
+no RX construction, unstarted scope released. No observed native instability.
+The first trial hit NimBLE's host connection-capacity check; corrected using
+non-connectable configuration without starting advertising. See validation.md.
+
+Actual simultaneous ACL/BIS remains disabled. Next: audit shared RX descriptor
+ownership and supply an immutable ISR scope validator before selectively
+qualifying constructor/start/program paths. Do not remove the idle guards as a
+batch; the new normal-task readiness check is not valid after RX acquisition.
+
+Unlimited playback rebuilt/flashed, SHA256
+961309b014e51504db965506b568d6e839e9a479759b57bbddd9e8c64e094540.
+Diagnostics OFF, normal idle guards retained. Final regression2000valid/BIS,
+lost0/0, decode_errors0, I2Sdrops/errors0; underruns1->2 early then stable.
+Four link checks passed, serial closed. Shared RX check/free qualification is
+now explicitly listed in the coexistence notes; no overlapping RX was attempted.
