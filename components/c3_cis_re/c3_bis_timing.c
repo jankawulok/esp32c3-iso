@@ -1,4 +1,9 @@
 #include "c3_bis_timing.h"
+#if defined(ESP_PLATFORM) && defined(__riscv)
+#include "esp_attr.h"
+#else
+#define IRAM_ATTR
+#endif
 bool c3_bis_timing_build(const c3_biginfo_t *info, uint32_t presentation_delay_us,
                          c3_bis_timing_t *out)
 {
@@ -56,5 +61,18 @@ bool c3_bis_timestamp_next(c3_bis_timestamp_clock_t *clock,
     next.last_anchor_hus=anchor;
     *timestamp=(uint32_t)(next.extended_anchor_hus/2u+timing->big_sync_delay_us);
     *clock=next;
+    return true;
+}
+
+bool IRAM_ATTR c3_bis_anchor_skip(uint32_t ac,uint32_t af,uint32_t nc,uint32_t nf,
+    uint32_t minimum,uint32_t *skip)
+{
+    if(!skip || ac>0x0fffffffu || nc>0x0fffffffu || af>624u || nf>624u ||
+       !minimum || minimum>20000u)return false;
+    uint32_t delta=(ac-nc)&0x0fffffffu;
+    if(delta==0x08000000u)return false;
+    int64_t slots=delta<0x08000000u?delta:(int64_t)delta-INT64_C(0x10000000);
+    int64_t margin=slots*625+(int64_t)af-(int64_t)nf;
+    *skip=margin>(int64_t)minimum?0u:(uint32_t)(((int64_t)minimum-margin)/20000+1);
     return true;
 }

@@ -10,6 +10,7 @@
 #include "c3_dtm_probe.h"
 #include "c3_rx_param_probe.h"
 #include "c3_bis_channel.h"
+#include "c3_bis_timing.h"
 #include "c3_sync_probe.h"
 #include "c3_program_re.h"
 #include "c3_rx_deadline.h"
@@ -1893,6 +1894,62 @@ void IRAM_ATTR c3_rx_param_probe_owner_observation(uint32_t out[5])
 
 /* ROM constructor 4002a172/17e installs IP+508 at object+24 before
  * arbiter submission. Hook only that live test object and expected callback. */
+#if C3_CIS_RE_RX_INSERT_PROBE
+/* Native insert returns a raw status; no success is inferred without the
+ * existing ownership/queue receipts. Task-only logging after stop/refusal. */
+extern const uint8_t rwip_prog_delay;
+typedef struct {
+    uint32_t planned[2],before[2],after[2],result,duration,flags;
+    uint32_t pending,active,secondary,delay;
+} insert_trace_t;
+static DRAM_ATTR insert_trace_t s_insert_trace[8];
+static DRAM_ATTR atomic_uint s_insert_trace_count,s_insert_trace_ready;
+void c3_rx_param_probe_insert_log(void)
+{
+    unsigned ready=atomic_load_explicit(&s_insert_trace_ready,memory_order_acquire);
+    for(unsigned i=0;i<8u;i++)if(ready&(1u<<i)) {
+        const insert_trace_t *r=&s_insert_trace[i];
+        uint32_t delta=(r->planned[0]-r->before[0])&0x0fffffffu;
+        int64_t slots=delta<0x08000000u?delta:(int64_t)delta-INT64_C(0x10000000);
+        int64_t margin=slots*625+(int64_t)r->planned[1]-r->before[1];
+        ESP_LOGI("c3_insert","sample=%u result=%" PRIu32 " margin_hus=%" PRId64
+            " planned=%" PRIu32 ",%" PRIu32 " before=%" PRIu32 ",%" PRIu32
+            " after=%" PRIu32 ",%" PRIu32 " delay=%" PRIu32 " duration=%" PRIu32 " flags=%04" PRIx32,
+            i,r->result,margin,r->planned[0],r->planned[1],r->before[0],r->before[1],
+            r->after[0],r->after[1],r->delay,r->duration,r->flags);
+        ESP_LOGI("c3_insert","scheduler pending/active/secondary=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32,
+            r->pending,r->active,r->secondary);
+    }
+}
+#endif
+static uintptr_t IRAM_ATTR observed_insert(uintptr_t candidate)
+{
+#if C3_CIS_RE_RX_INSERT_PROBE
+    unsigned index=8u;
+    if(candidate && candidate==(uintptr_t)lld_test_env && !(candidate&3u) &&
+       candidate>=0x3fc80000u && candidate<=0x3fce0000u-44u)
+        index=atomic_fetch_add_explicit(&s_insert_trace_count,1u,memory_order_relaxed);
+    if(index<8u) {
+        insert_trace_t *r=&s_insert_trace[index];
+        r->planned[0]=*(volatile uint32_t *)(candidate+4u);
+        r->planned[1]=*(volatile uint32_t *)(candidate+8u);
+        r->duration=*(volatile uint32_t *)(candidate+16u);
+        r->flags=*(volatile uint16_t *)(candidate+20u);
+        r->pending=*(volatile uint32_t *)(sch_arb_env+0u);
+        r->active=*(volatile uint32_t *)(sch_arb_env+8u);
+        r->secondary=*(volatile uint32_t *)(sch_arb_env+16u);
+        r->delay=rwip_prog_delay;
+        controller_time(&r->before[0],&r->before[1]);
+        uintptr_t result=__real_r_sch_arb_insert(candidate);
+        controller_time(&r->after[0],&r->after[1]);
+        r->result=(uint32_t)result;
+        atomic_fetch_or_explicit(&s_insert_trace_ready,1u<<index,memory_order_release);
+        return result;
+    }
+#endif
+    return __real_r_sch_arb_insert(candidate);
+}
+
 IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
 {
 #if C3_CIS_RE_PERIODIC_CHAIN_RESERVE
@@ -1925,7 +1982,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
                 ++s_reservation_changes;
             } else {
                 ++s_reservation_bad;
-                return __real_r_sch_arb_insert(candidate);
+                return observed_insert(candidate);
             }
 #endif
             uint32_t now, fine;
@@ -1934,7 +1991,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
             if (!atomic_load_explicit(&s_bis_configured, memory_order_acquire) ||
                 !c3_sync_probe_activity_released()) {
                 ++s_bis_guard_failures;
-                return __real_r_sch_arb_insert(candidate);
+                return observed_insert(candidate);
             }
             bool retry_third = false;
 #if C3_CIS_RE_BIS_FIRST_THIRD
@@ -1991,12 +2048,15 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
                 /* Coarse equality alone discarded up to312.5us of usable
                  * lead. Retain the same1250us requirement using both fields.
                  * Signed64 arithmetic also covers28-bit coarse wrap. */
-                uint32_t delta=(s_bis_coarse-now)&0x0fffffffu;
-                int64_t ticks=delta<0x08000000u ? (int64_t)delta :
-                    (int64_t)delta-INT64_C(0x10000000);
-                int64_t margin=ticks*625+(int64_t)s_bis_fine-(int64_t)fine;
-                too_late=margin<=2500;
-                if(too_late)skip=(uint32_t)((2500-margin)/20000+1);
+                /* Startup must not use the recurring1250us floor: native
+                 * delay3*625+1000HUS already requires1437.5us. Initial
+                 * bootstrap can safely skip an extra10ms anchor. Recurring
+                 * control-to-anchor timing remains separately qualified. */
+                uint32_t minimum=s_insertions==0u?5000u:2500u;
+                if(!c3_bis_anchor_skip(s_bis_coarse,s_bis_fine,now,fine,minimum,&skip)) {
+                    ++s_bis_guard_failures;return 1u;
+                }
+                too_late=skip!=0u;
             }
             if (!retry_third && too_late) {
                 s_bis_coarse = (s_bis_coarse + skip * 32u) & 0x0fffffffu;
@@ -2011,12 +2071,12 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
 #if C3_CIS_RE_BIG_CONTROL_RX_PROBE
             /* Consume only at the event boundary, before either audio/control
              * channel is computed. A skipped instant stops this experiment. */
-            if(!consume_map(s_bis_counter)) return __real_r_sch_arb_insert(candidate);
+            if(!consume_map(s_bis_counter)) return observed_insert(candidate);
 #endif
             if (!c3_bis_channel_event(&s_bis_channels, s_bis_info.channel_map,
                                       s_bis_aa, s_bis_counter, &s_bis_channel)) {
                 ++s_bis_guard_failures;
-                return __real_r_sch_arb_insert(candidate);
+                return observed_insert(candidate);
             }
             /* BN1/IRC=NSE/PTO0: later subevents repeat the same payload.
              * Keep BIG anchor/counter unchanged, advance only channel/time. */
@@ -2031,7 +2091,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
             for (unsigned i = 0; i < s_bis_info.nse; ++i) {
                 if (i && !c3_bis_channel_next(&s_bis_channels, &s_bis_channel)) {
                     ++s_bis_guard_failures;
-                    return __real_r_sch_arb_insert(candidate);
+                    return observed_insert(candidate);
                 }
                 uint32_t offset_hus = 2u * i * s_bis_info.sub_interval_us;
                 bis_opportunity_t *op = &s_bis_opportunities[i];
@@ -2055,7 +2115,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
                     if(op->fine>=625u){op->fine-=625u;op->coarse=(op->coarse+1u)&0x0fffffffu;}
                     c3_bis_channel_t right;
                     if(!c3_bis_channel_event(&right,s_bis_info.channel_map,s_bis2_aa,s_bis_counter,&op->channel)){
-                        ++s_bis_guard_failures;return __real_r_sch_arb_insert(candidate);
+                        ++s_bis_guard_failures;return observed_insert(candidate);
                     }
                 }
 #endif
@@ -2067,7 +2127,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
             if (!c3_bis_channel_event(&control_channel, s_bis_info.channel_map,
                                      s_control_aa, s_bis_counter, &channel)) {
                 ++s_bis_guard_failures;
-                return __real_r_sch_arb_insert(candidate);
+                return observed_insert(candidate);
             }
             uint32_t offset=2u*s_control_offset_us;
             bis_opportunity_t *control=&s_bis_opportunities[CONTROL_SLOT];
@@ -2081,10 +2141,10 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
             for(unsigned bis=0;bis<2u;bis++) {
                 c3_bis_channel_t state;uint8_t ch;
                 if(!c3_bis_channel_event(&state,s_bis_info.channel_map,bis?s_bis2_aa:s_bis_aa,s_bis_counter,&ch)) {
-                    ++s_bis_guard_failures;return __real_r_sch_arb_insert(candidate);
+                    ++s_bis_guard_failures;return observed_insert(candidate);
                 }
                 for(unsigned copy=0;copy<3u;copy++) {
-                    if(copy && !c3_bis_channel_next(&state,&ch)){++s_bis_guard_failures;return __real_r_sch_arb_insert(candidate);}
+                    if(copy && !c3_bis_channel_next(&state,&ch)){++s_bis_guard_failures;return observed_insert(candidate);}
                     uint32_t off=2u*(bis*s_bis_info.bis_spacing_us+copy*s_bis_info.sub_interval_us);
                     bis_opportunity_t *op=&s_bis_opportunities[bis*3u+copy];
                     op->coarse=(s_bis_coarse+off/625u)&0x0fffffffu;op->fine=s_bis_fine+off%625u;
@@ -2131,7 +2191,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
         }
 #endif
     }
-    return __real_r_sch_arb_insert(candidate);
+    return observed_insert(candidate);
 }
 
 void c3_rx_param_probe_log(void)

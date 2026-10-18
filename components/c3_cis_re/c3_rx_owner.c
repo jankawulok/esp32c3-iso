@@ -451,6 +451,10 @@ static bool helper_snapshot(uintptr_t out[13])
 
 void c3_rx_owner_log(void)
 {
+#if C3_CIS_RE_RX_INSERT_PROBE
+    extern void c3_rx_param_probe_insert_log(void);
+    c3_rx_param_probe_insert_log();
+#endif
 #if C3_CIS_RE_RX_PINNED_HELPERS
     ESP_LOGI("c3_rx_owner","pinned helper checks=%" PRIu32 " rejected=%" PRIu32,
         s_helpers_checked,s_helpers_rejected);

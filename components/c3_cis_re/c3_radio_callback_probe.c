@@ -5,6 +5,8 @@
 #include "c3_rx_param_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 #include <inttypes.h>
 #include <stdatomic.h>
 
@@ -20,6 +22,7 @@ static DRAM_ATTR uintptr_t s_native_callback;
 static DRAM_ATTR uint32_t s_current_token;
 static DRAM_ATTR uint32_t s_rx, s_eof, s_skip, s_released, s_rejected;
 static DRAM_ATTR uint32_t s_claimed, s_retired, s_retire_bad;
+static portMUX_TYPE s_free_mux=portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR bool s_remove_ok;
 static DRAM_ATTR bool s_dispatch_cleared;
 static DRAM_ATTR uint32_t s_remove_transition, s_remove_no_transition;
@@ -153,6 +156,8 @@ bool IRAM_ATTR c3_radio_callback_probe_metadata(uintptr_t activity,
     return true;
 }
 
+static void owned_rxdesc_free(void);
+
 static void IRAM_ATTR drain_rx(uintptr_t activity)
 {
     /* Same check/free sequence as native DTM RX ISR, with our job identity.
@@ -163,9 +168,7 @@ static void IRAM_ATTR drain_rx(uintptr_t activity)
             "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
             "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
         if (!av0) return;
-        __asm__ volatile("call __wrap_r_lld_rxdesc_free" : : :
-            "ra", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
-            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+        owned_rxdesc_free();
         ++s_drained;
         if (s_pool.rx_owner_token) return;
     }
@@ -631,12 +634,8 @@ uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object, uintptr_t mode)
 
 void IRAM_ATTR __wrap_r_lld_rxdesc_free(void)
 {
-    uint32_t token = s_pool.rx_owner_token;
-    uint8_t before = 0, after = 0;
-    /* A native ACL free must never consume a pending component claim just
-     * because the shared cursor happens to match. Preserve native free itself. */
-    bool observed = token && cursor_read(&before) &&
-        c3_radio_jobs_rx_free_owned(&s_pool,token,s_current_token,s_in_callback,before);
+    /* Every native caller retains native free behavior. A foreign free never
+     * changes component claim/receipt state, even while a BIS claim is pending. */
 #if C3_CIS_RE_RX_RING_PROBE
     c3_rx_ring_sample_t ring_before=c3_rx_ring_probe_sample();
 #endif
@@ -645,11 +644,25 @@ void IRAM_ATTR __wrap_r_lld_rxdesc_free(void)
 #if C3_CIS_RE_RX_RING_PROBE
     c3_rx_ring_probe_record(1u,0u,0u,ring_before);
 #endif
-    if (token) {
-        if (observed && cursor_read(&after) && c3_radio_jobs_rx_retired(&s_pool, token, after))
+}
+
+static void IRAM_ATTR owned_rxdesc_free(void)
+{
+    /* Receipt lives at the owned drain call site, not the global native hook.
+     * Serialize its snapshot/free/receipt so another IRQ cannot lend it a
+     * cursor advancement. Native list critical sections support nesting. */
+    portENTER_CRITICAL(&s_free_mux);
+    uint32_t token=s_pool.rx_owner_token;
+    uint8_t before=0,after=0;
+    bool observed=token && cursor_read(&before) &&
+        c3_radio_jobs_rx_free_owned(&s_pool,token,s_current_token,s_in_callback,before);
+    __wrap_r_lld_rxdesc_free();
+    if(token) {
+        if(observed && cursor_read(&after) && c3_radio_jobs_rx_retired(&s_pool,token,after))
             ++s_retired;
         else ++s_retire_bad;
     }
+    portEXIT_CRITICAL(&s_free_mux);
 }
 
 /* Error-only component state; no controller helpers or allocation. */

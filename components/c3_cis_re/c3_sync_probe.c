@@ -930,6 +930,9 @@ uintptr_t IRAM_ATTR __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     uintptr_t result = __real_r_lld_rxdesc_check_hack(activity_raw);
 #if C3_CIS_RE_RX_RING_PROBE
     c3_rx_ring_probe_record(0u,activity_raw,result,ring_before);
+#if C3_CIS_RE_RX_RING_RECHECK
+    c3_rx_ring_probe_recheck(activity_raw,result);
+#endif
 #endif
     publish(1, (uint32_t)activity_raw, (uint32_t)result);
     if (result != 0 && activity_raw == 1 &&

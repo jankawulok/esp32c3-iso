@@ -2,6 +2,25 @@
 #include <assert.h>
 int main(void)
 {
+    uint32_t skip=99u;
+    /*5000HUS=2.5ms. Equality skips; just above does not. */
+    assert(c3_bis_anchor_skip(108,1,100,0,5000,&skip) && skip==0u);
+    assert(c3_bis_anchor_skip(108,0,100,0,5000,&skip) && skip==1u);
+    /* Former startup floor admitted3000HUS although its1437.5us native
+     * reference left only62.5us. Startup skips; recurring behavior retained. */
+    assert(c3_bis_anchor_skip(104,500,100,0,2500,&skip) && skip==0u);
+    assert(c3_bis_anchor_skip(104,500,100,0,5000,&skip) && skip==1u);
+    assert(c3_bis_anchor_skip(99,624,100,0,5000,&skip) && skip==1u);
+    assert(c3_bis_anchor_skip(68,0,100,0,5000,&skip) && skip==2u);
+    assert(c3_bis_anchor_skip(4,1,0x0ffffffcu,0,5000,&skip) && skip==0u);
+    assert(c3_bis_anchor_skip(0x0ffffffcu,0,4,0,5000,&skip) && skip==1u);
+    skip=99u;
+    assert(!c3_bis_anchor_skip(0x08000000u,0,0,0,5000,&skip) && skip==99u);
+    assert(!c3_bis_anchor_skip(0,625,0,0,5000,&skip) && skip==99u);
+    assert(!c3_bis_anchor_skip(0,0,0,0,0,&skip) && skip==99u);
+    assert(!c3_bis_anchor_skip(0x10000000u,0,0,0,5000,&skip) && skip==99u);
+    assert(!c3_bis_anchor_skip(0,0,0,0,5000,NULL));
+
     c3_biginfo_t info={.num_bis=1,.phy=1,.bn=1,.nse=3,.irc=3,.iso_interval=8,
         .sdu_interval_us=10000,.max_pdu=155,.max_sdu=155,.sub_interval_us=814};
     c3_bis_timing_t timing;

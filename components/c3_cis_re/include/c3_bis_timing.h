@@ -23,3 +23,9 @@ typedef struct {
 } c3_bis_timestamp_clock_t;
 bool c3_bis_timestamp_next(c3_bis_timestamp_clock_t *clock,
     const c3_bis_timing_t *timing, uint64_t big_anchor_hus, uint32_t *timestamp);
+
+/* Component10ms anchor planner, not native ABI. Skip whole ISO intervals until
+ * lead is strictly above minimum_hus. Coarse wraps at28bits, fine0..624 HUS.
+ * Reject ambiguous half-wrap and malformed input without changing output. */
+bool c3_bis_anchor_skip(uint32_t anchor_coarse,uint32_t anchor_fine,
+    uint32_t now_coarse,uint32_t now_fine,uint32_t minimum_hus,uint32_t *skip);

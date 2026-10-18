@@ -571,3 +571,39 @@ claim and increments the existing bad-retirement counter. Host cases verify
 foreign callback, wrong cursor/token, null pool and EOF FINISHING behavior.
 This closes a potential false receipt; it is not evidence that such a collision
 occurred in playback and does not enable ACL/BIS overlap.
+
+## 2026-10-18 — Native refill closure and live foreign-ID check
+
+CONFIRMED: IP+256 relocation names `r_ble_util_buf_rx_alloc_in_isr`.
+ROM4000322e..2a8 and the relocation-bearing archive body enter the existing
+OSI critical section, pop module+64 (`r_co_list_pop_front`) from
+`p_ble_util_buf_env+8`, leave the critical section, and return the node's
+halfword+4 EMI offset after mapping validation. A null list returns0. No heap
+allocator is called in this inspected path. This is the controller's existing
+fixed RX pool, not a proposed new allocator or proof about unrelated helpers.
+
+The earlier no-refill-only test was unnecessarily restrictive for a normal
+native checker invocation. New default-OFF `RX_RING_RECHECK` verifies the
+installed allocator/list-pop/mapper targets, then makes at most one extra native
+check per activity in ISR context under a nested supported critical section.
+It supplies a different activity ID, never frees or writes a descriptor and
+allows native fixed-pool refill to retain its usual behavior. Ten dedicated
+result slots publish records independently of the lossy passive trace ring.
+Unexpected result or head change disables further trials. This is an active
+native-function diagnostic, not a purely passive probe.
+
+CONFIRMED hardware: activity0 scan, audio activities1/3/4/5/6/7, and ACL2 all
+returned0 for a foreign ID; consumer, producer, head/status/tag fields stayed
+unchanged in each trial. Both diagnostic images completed BIS retirement and
+then maintained the Debian ACL. Control activity8 had no eligible received
+packet and is not covered. These are sequential role tests, not simultaneous
+ACL/BIS proof; refill pointer/list behavior under actual mixed load remains
+separate qualification.
+
+BIS claim retirement now happens solely in `owned_rxdesc_free`, called by the
+owned drain. Snapshot/native-free/receipt is serialized in a short critical
+section. The global native free wrapper only delegates and optionally observes;
+it cannot retire or otherwise alter a component claim. This strengthens the
+previous callback-context guard against a foreign free while a claim is pending.
+Full mixed-interrupt timing is still UNKNOWN; no startup/program idle guard was
+removed by this change.

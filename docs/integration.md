@@ -334,3 +334,16 @@ periodic-sync tracing and wrapped job retirement. It uses a fixed64-record
 ring, read-only descriptor snapshots and task-side summaries. Overflow drops
 observations without changing controller behavior. Disable it for playback;
 it is a diagnostic rather than a packet/loss counter. It adds no public ISO API.
+
+`C3_CIS_RE_RX_RING_RECHECK=ON` additionally runs a bounded native foreign-ID
+check after an eligible positive native check. It requires the ring probe,
+qualified fixed-pool helper targets and ISR context. This may execute normal
+native buffer-refill logic; it is not read-only controller observation. Dedicated
+fixed result slots avoid losing these trial receipts to passive ring overflow.
+Disable both options for ordinary playback.
+
+`C3_CIS_RE_RX_INSERT_PROBE=ON` captures the first eight native insertion
+receipts, actual lead time, raw status, scheduler pointers and programming delay.
+It requires the reconstructed constructor/RX parameter path. Logging occurs in
+the task-side owner summary after stop or refusal. Normal startup now requires
+2.5ms lead for the first two-BIS anchor; recurring timing is unchanged.

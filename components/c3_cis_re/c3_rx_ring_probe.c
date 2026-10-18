@@ -15,6 +15,20 @@ extern uintptr_t *r_plf_funcs_p;
  * activity tag at+12 bits15:11. Observation only; no native writes/calls
  * in callbacks. Mapping is cached once by a qualified task-side helper. */
 static DRAM_ATTR uintptr_t s_base;
+#if C3_CIS_RE_RX_RING_RECHECK
+extern uintptr_t *r_ip_funcs_p,*r_modules_funcs_p;
+extern const uint8_t r_ble_util_buf_rx_alloc_in_isr[],r_co_list_pop_front[];
+extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t activity);
+static DRAM_ATTR bool s_recheck_ready,s_recheck_fault;
+static DRAM_ATTR uint32_t s_rechecked;
+static DRAM_ATTR atomic_uint s_recheck_published;
+typedef struct {
+    c3_rx_ring_sample_t before,after;
+    uint32_t result,wrong;
+} recheck_t;
+static DRAM_ATTR recheck_t s_rechecks[10];
+static uint32_t s_recheck_logged;
+#endif
 typedef struct {
     c3_rx_ring_sample_t before,after;
     uint8_t kind,argument,result;
@@ -36,6 +50,13 @@ void c3_rx_ring_probe_init(void)
     __asm__ volatile("jalr a5" : "+r"(a0), "+r"(fn) : :
         "ra","a1","a2","a3","a4","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     if(internal(a0,200u) && !(a0&1u))s_base=a0;
+#if C3_CIS_RE_RX_RING_RECHECK
+    s_recheck_ready=s_base && internal((uintptr_t)r_ip_funcs_p,260u) &&
+        internal((uintptr_t)r_modules_funcs_p,68u) &&
+        r_ip_funcs_p[64]==(uintptr_t)r_ble_util_buf_rx_alloc_in_isr &&
+        r_modules_funcs_p[16]==(uintptr_t)r_co_list_pop_front;
+    ESP_LOGI("c3_rx_ring","bounded native recheck ready=%u",s_recheck_ready);
+#endif
     ESP_LOGI("c3_rx_ring","passive descriptor probe base=%08" PRIxPTR,s_base);
 }
 c3_rx_ring_sample_t IRAM_ATTR c3_rx_ring_probe_sample(void)
@@ -45,6 +66,7 @@ c3_rx_ring_sample_t IRAM_ATTR c3_rx_ring_probe_sample(void)
     if(!base || !internal(env,258u))return s;
     s.cursor=*(volatile uint8_t *)(env+216u);
     s.refill=*(volatile uint8_t *)(env+257u);
+    s.producer=*(volatile uint8_t *)(env+217u);
     if(s.cursor>=10u)return s;
     uintptr_t d=base+20u*s.cursor;
     s.head=*(volatile uint16_t *)(d+0u);
@@ -64,8 +86,44 @@ void IRAM_ATTR c3_rx_ring_probe_record(unsigned kind,uintptr_t argument,uintptr_
     else atomic_fetch_add_explicit(&s_dropped,1u,memory_order_relaxed);
     portEXIT_CRITICAL(&s_mux);
 }
+#if C3_CIS_RE_RX_RING_RECHECK
+void IRAM_ATTR c3_rx_ring_probe_recheck(uintptr_t activity,uintptr_t result)
+{
+    if(!result || activity>=10u || !s_recheck_ready || s_recheck_fault ||
+       !xPortInIsrContext())return;
+    portENTER_CRITICAL(&s_mux);
+    c3_rx_ring_sample_t before=c3_rx_ring_probe_sample();
+    if(!before.valid || !(before.head&0x8000u) || (before.status&0x8000u) ||
+       (before.tag>>11)!=activity || (s_rechecked&(1u<<activity))) {
+        portEXIT_CRITICAL(&s_mux);return;
+    }
+    /* Pinned native refill uses the fixed RX list, not a heap allocator.
+     * Let native code service that list normally. Do not force env+257 or
+     * free anything. Only one extra check per activity, with IRQs serialized. */
+    s_rechecked|=1u<<activity;
+    recheck_t *r=&s_rechecks[activity];r->before=before;r->wrong=(activity+1u)%10u;
+    r->result=(uint32_t)__real_r_lld_rxdesc_check_hack(r->wrong);
+    r->after=c3_rx_ring_probe_sample();
+    if(r->result || !r->after.valid || before.cursor!=r->after.cursor ||
+       before.head!=r->after.head || before.status!=r->after.status || before.tag!=r->after.tag)
+        s_recheck_fault=true;
+    atomic_fetch_or_explicit(&s_recheck_published,1u<<activity,memory_order_release);
+    portEXIT_CRITICAL(&s_mux);
+}
+#endif
 void c3_rx_ring_probe_log(void)
 {
+#if C3_CIS_RE_RX_RING_RECHECK
+    unsigned ready=atomic_load_explicit(&s_recheck_published,memory_order_acquire);
+    for(unsigned i=0;i<10u;i++)if((ready&~s_recheck_logged)&(1u<<i)) {
+        const recheck_t *r=&s_rechecks[i];
+        ESP_LOGI("c3_rx_ring","recheck activity=%u wrong=%" PRIu32 " result=%" PRIu32
+            " cursor=%u/%u producer=%u/%u head=%04x/%04x status=%04x/%04x tag=%04x/%04x",
+            i,r->wrong,r->result,r->before.cursor,r->after.cursor,r->before.producer,r->after.producer,
+            r->before.head,r->after.head,r->before.status,r->after.status,r->before.tag,r->after.tag);
+    }
+    s_recheck_logged=ready;
+#endif
     for(unsigned i=0;i<CAPACITY;i++) {
         record_t r;
         portENTER_CRITICAL(&s_mux);

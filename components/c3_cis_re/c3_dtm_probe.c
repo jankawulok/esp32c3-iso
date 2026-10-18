@@ -285,6 +285,9 @@ __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
     uintptr_t result = __real_r_lld_rxdesc_check_hack(consumer_activity);
 #if C3_CIS_RE_RX_RING_PROBE
     c3_rx_ring_probe_record(0u,consumer_activity,result,ring_before);
+#if C3_CIS_RE_RX_RING_RECHECK
+    c3_rx_ring_probe_recheck(consumer_activity,result);
+#endif
 #endif
     unsigned head = atomic_load_explicit(&s_head, memory_order_relaxed);
     bool owned_activity = activity_raw == 0u;

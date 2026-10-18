@@ -509,3 +509,29 @@ c3_radio_jobs_program_image builds32 raw bytes, not a controller C structure. Wo
 CONFIRMED packer+9e..c4 consumes byte24 and writes(1024+90*activity)>>1 to hardware queue slot+8. Queue mapper input0/stride16 differs from radio backing0x400/stride90. Programmer time writes are queue fields, not evidence that radio-record+8 is time. Software queue stores contextword16 separately. Evidence20261001_c3_program_descriptor_audit.dis and20260930_rxend_r_lld_test_evt_start_cbk.dis.
 
 Builder is task-side/no submission. Duration1..32767HUS selects directly stored halfword path; larger durations have separate encoding intentionally unsupported here. Backing reservation, submission synchronization, lead time and native release remain unqualified for custom radio jobs. Historical static-only blockers elsewhere describe earlier checkpoints; paired scheduler acceptance does not qualify independent radio backing.
+
+## 2026-10-18 — Measured insertion reference and startup floor
+
+CONFIRMED with the optional fixed eight-record insertion trace: live
+`rwip_prog_delay=3`. ROM4002fcca..fcea adds that many625-HUS coarse slots
+and1000HUS to the current timestamp before comparing the requested time.
+The required reference is therefore2875HUS (1437.5us) ahead of current time.
+This exceeds the old two-BIS planner floor2500HUS (1250us).
+
+Corrected the initial two-BIS insertion floor to5000HUS (2500us); skip whole
+10ms BIG events and advance the existing event/payload counters together.
+The pure anchor helper validates28-bit coarse/fine inputs, wrap direction and
+ambiguous half-wrap transactionally. Tests include threshold equality,
+negative lead, full interval skips and both wrap directions.
+
+Measured successful first insertion after the change: margin9478HUS. Next
+seven insertions:2999..3018HUS, native returns0, duration18000HUS, flags2001,
+no scheduler pending/active/secondary pointers at the sampled entry. Thus
+recurring lead is only about62..72us beyond the native reference on these
+samples. The recurring planner floor remains2500HUS to avoid silently changing
+late-control cadence; tighter scheduling/shorter reservation still needs work.
+
+LIKELY: the old startup floor could admit a timestamp that native insertion
+rejects. UNKNOWN: the exact earlier step8 failure, which predated this trace;
+this measurement proves a policy mismatch, not retrospective causation or
+exhaustive startup stability. Trace is defaultOFF and logs only from tasks.

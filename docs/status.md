@@ -853,3 +853,28 @@ I2Sdrops/errors0 and startupunderrun1 unchanged. Host gate, target build and
 four controller link checks passed. Serial closed. The callback guard validates
 component software context; interrupt/callback interleaving under actual mixed
 ACL/BIS still needs qualification, alongside buffer refill and scheduling.
+
+## 2026-10-18 — Startup timing mismatch corrected; foreign-ID behavior tested
+
+CONFIRMED native programming reference is1437.5us with live delay3; old startup
+floor1250us was too short. Initial two-BIS startup now requires2500us and skips
+whole events coherently. Host wrap/threshold/error tests and bounded hardware
+passed. Prior step8 refusal's exact cause remains UNKNOWN. Recurring floor is
+unchanged, with measured actual insertion lead around1500us: still tight.
+
+CONFIRMED eight live foreign-ID native checker trials (scan, six audio jobs,
+ACL) returnfalse without changing sampled consumer/producer/head/status/tag.
+Native refill closure uses the existing fixed pool, not heap. Diagnostics are
+bounded/defaultOFF; control activity8 is not covered. Sequential roles only.
+
+Moved BIS claim retirement out of the global native-free hook into its owned
+drain call site with a serialized snapshot/free/receipt. Foreign native frees
+cannot consume BIS receipts. Bounded cleanup clean1; host and target checks
+passed. Next: publish an ISR-safe ACL identity scope and qualify start/program
+and mixed callback scheduling. Actual ACL/BIS overlap remains disabled.
+
+Unlimited image installed, SHA256
+2f22f282c8a655d94abe380dbceae87f597241682f9c6db0eb22aeff5873335b;
+all new diagnostics OFF. Short check1799valid/BIS, lost0/0, decode_errors0,
+recovery23/17, I2Sdrops/errors0, startupunderrun1 unchanged; source PCM silent
+in capture. Four link checks passed; serial closed.

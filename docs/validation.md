@@ -1072,3 +1072,50 @@ and four controller link checks passed; free-context predicate is in IRAM.
 Short regression1799valid/BIS, lost0/0, recovery7/2, decode_errors0,
 PCMpeak1094, SDUinput/outputdrops0, I2Sdrops/errors0; startupunderrun1 remained1.
 No observed panic/assert/watchdog. Serial closed. No overlapping ACL/BIS RX.
+
+## 2026-10-18 — Insertion floor, native recheck and owned drain
+
+C3v0.4, pinned IDF fff9895c82d744c7237be8847347bdd1b07c6643/controller51d9dfd,
+same controller archive/ROM identities as above. Fixed insertion trace image
+393595b6c32002c363c03f22f138cd206e328bcdac6c733c0f511aed84c8b078
+completed clean1: live programming delay3, first lead16193HUS, next seven
+3001..3022HUS, result0. Native reference adds3*625+1000=2875HUS. The previous
+startup floor2500HUS was below that reference. This does not retrospectively
+identify the exact earlier constructor refusal.
+
+First bounded native-recheck image
+b40d7fb02be4aa3006b8645c9cbf1ca00b08f8b88c5f97557dda71a77aa7d2a2:
+installed fixed-pool/list-pop/mapper targets qualified. Eight trials on IDs
+0/1/3/4/5/6/7/2 returned0 for a different ID; all sampled consumer, producer,
+head/status/tag fields unchanged. BIS retirement clean1 and subsequent ACL
+continued; no observed panic/assert/watchdog. IRQ only, at most one call per
+activity, no descriptor free/store or forced native flag. Normal native refill
+is allowed; this is not a side-effect-free API claim.
+
+Combined startup5000HUS floor + owned-drain-only retirement + diagnostics image
+1e7012e2bd3a011fb14b96bf94b6ae405d35d1ef2ae28d6df90c5e27e9db224a:
+first insertion margin9478HUS, next seven2999..3018HUS, raw result0. Native
+retirement checks1/rejected0, retired stop completed1/bad0, cleanup clean1.
+Before stop398valid/BIS, lost0/0, decode_errors0. Post-stop totals402/401 valid,
+lost2/3 and I2Sunderruns25 include verbose insertion receipts while the radio
+has stopped; these are not steady playback statistics. Subsequent ACL2 counter
+2..289, peer disconnect531. Eight foreign-ID receipts again result0 and unchanged
+sampled fields; passive926positive checks/926frees/moved926/bad0/dropped4580.
+Control activity8 received no eligible packet; it is not trial-covered. No
+simultaneous ACL/BIS RX was attempted. No observed assert/panic/watchdog.
+
+Full host gate passed after correcting the timing helper's target-only IRAM
+attribute for native-host fixtures. Tests cover equality, old-vs-startup floor,
+negative lead, multiple event skips,28-bit wrap, invalid fine/coarse/minimum and
+ambiguous half-wrap with output preservation. A duplicate forward-declaration
+IRAM section attribute was corrected before flashing the owned-drain image.
+Target build and four linked controller checks passed. Recheck, timing helper,
+owned drain and insertion observer were verified in IRAM in their target builds.
+
+Unlimited image SHA256
+2f22f282c8a655d94abe380dbceae87f597241682f9c6db0eb22aeff5873335b
+built/flashed with insertion/ring/recheck and ACL diagnostics OFF. Final short
+regression1799valid/BIS, lost0/0, recovery23/17, decode_errors0, SDUdrops0/0,
+I2Sdrops/errors0, startupunderrun1 unchanged. PCMpeak0 in this capture (source
+silence); this is not an audible-content test. No observed panic/assert/watchdog.
+Four linked-controller checks passed. Serial closed.
