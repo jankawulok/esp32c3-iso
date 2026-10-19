@@ -1013,3 +1013,10 @@ if(C3_CIS_RE_RX_SPARSE_BACKING_PLAN AND NOT C3_CIS_RE_DUAL_BIS_RECOVERY)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SPARSE_BACKING_PLAN=$<BOOL:${C3_CIS_RE_RX_SPARSE_BACKING_PLAN}>)
 target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_backing_plan.c")
+
+option(C3_CIS_RE_ACL_BACKING_STAGE_PROBE "Reversible free-record staging during allocator-only ACL probe; no RF" OFF)
+if(C3_CIS_RE_ACL_BACKING_STAGE_PROBE AND (NOT C3_CIS_RE_ACL_BACKING_OBSERVER OR
+   NOT C3_CIS_RE_RX_PINNED_HELPERS))
+    message(FATAL_ERROR "Backing staging requires backing observer and pinned helpers")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BACKING_STAGE_PROBE=$<BOOL:${C3_CIS_RE_ACL_BACKING_STAGE_PROBE}>)

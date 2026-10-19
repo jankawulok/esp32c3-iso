@@ -1484,3 +1484,39 @@ ACL/backing/no-radio diagnosticsOFF. Sparse integration is experimentalON only
 in local cache, defaultOFF remains. No simultaneous ACL/BIS RF qualification
 or admission relaxation. Next: bounded native backing staging alongside ACL
 under independently qualified record/packet ownership; retain existing guards.
+
+## 2026-10-19 — Native backing staging alongside live ACL qualified
+
+Default-off ACL_BACKING_STAGE_PROBE saves seven complete free records, prepares
+only recovered constructor/start fields in RAM, stages14qualified halfword
+offsets under the allocator freeze, holds3seconds, verifies/restores all fields
+before release. No radio publication, MMIO stores or admission relaxation.
+First preflight correctly refused freed advertising source0(format0000/raw28=1400).
+Fixed the preparation assumption by reconstructing a component-owned projection,
+not changing native source0 or weakening the sparse planner. Added full manager
+and ACL-pointer revalidation immediately before stores; failed receipts retain
+allocation exclusion and stop the diagnostic.
+
+Two successful boot cycles:45second Mac ACL tests with330/398255byteGATT reads,
+complete staged/restored receipts1/1 and stable observations. Final diagnostic
+SHA256c3be7cd26db9733a8cda190aae78e372d28f2364bad16674638400e44eddd928.
+Sampler/logger free1588/960bytes; intentionaldisconnect531, no observed assert,
+watchdog, panic or unexpected reset. Full host gate and diagnostic buildsPASS.
+Two existing unused-player-function warnings in diagnostic configuration.
+
+ROM RX filter confirmed: descriptor+12>>11 is compared to requested activity,
+mismatchreturns0. Shared hardware-descriptor ingestion still has effects; this
+is not a pure query or proof of mixed IRQ/EOF retirement. ACL+BIS RF remains
+UNKNOWN/disabled: map2/free-source constructor lease and mixed packet/deadline
+ownership must be integrated before one bounded receive event. No demonstrated
+hardware blocker. [Detailed evidence and limits](reverse_engineering/acl_backing_staging.md).
+
+Playback restored after the diagnostic: image
+`466b4900d431771d38e23fa1fa642a44d863ce7caf80d45c8c2ea5b65e6829ff`,
+unlimited two-BIS player, all ACL identity/freeze/observer/staging diagnosticsOFF,
+large-GATT diagnosticOFF; sparse backing remains experimentalON, decoder workerOFF.
+Target default-off buildPASS without compiler warnings. At18seconds of reception:
+1798valid/BIS, lost0/0, decode_errors0, I2S drops/errors0, one startup underrun,
+scheduler fault0. PCM peak0: broadcaster supplied silence; this is packet-path
+regression evidence, not an audible-quality test. Serial closed; no source firmware
+or Debian configuration changes. Logs/artifacts remain outside Git.

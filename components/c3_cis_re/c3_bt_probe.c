@@ -327,6 +327,9 @@ static void freeze_probe_step(uint16_t handle)
 {
     if(s_freeze_state==4u)return;
     if(handle!=s_freeze_handle) {
+        #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+        if(s_freeze_held){s_freeze_state=4u;return;}
+#endif
         if(s_freeze_held && !freeze_probe_release()) {
             s_freeze_state=4u;return; /* Retain ambiguous guard ownership. */
         }
@@ -338,6 +341,11 @@ static void freeze_probe_step(uint16_t handle)
             bool observed=true;
 #if C3_CIS_RE_ACL_BACKING_OBSERVER
             observed=backing_observe(handle,true);
+#endif
+            #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+            bool restored=c3_coex_backing_stage(handle,true);
+            ESP_LOGI(TAG,"ACL backing stage restored=%u (no RF)",restored);
+            if(!restored){s_freeze_state=4u;return;}
 #endif
             if(freeze_probe_release()) {
                 s_freeze_held=false;s_freeze_state=observed?2u:3u;
@@ -352,6 +360,11 @@ static void freeze_probe_step(uint16_t handle)
                 else s_freeze_state=4u;
                 return;
             }
+#endif
+#if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+            bool staged=c3_coex_backing_stage(handle,false);
+            ESP_LOGI(TAG,"ACL backing stage staged=%u (no RF)",staged);
+            if(!staged){s_freeze_state=4u;return;}
 #endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
             /* Set0 was publicly removed on ACL connection. Try configuration

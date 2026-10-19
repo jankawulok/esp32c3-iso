@@ -414,9 +414,14 @@ layout logging is diagnostic only; map2 live scope remains gated. See
 during the existing allocator-only freeze. It requires ACL_ALLOC_FREEZE_PROBE
 and refuses shadow/radio-scope probe combinations. A successful observation
 provides no record-write or radio authority. Disable it for speaker builds.
-[Runtime qualification pending](reverse_engineering/acl_backing_observation.md).
+[Live qualification and limits](reverse_engineering/acl_backing_observation.md).
 
 `C3_CIS_RE_RX_SPARSE_BACKING_PLAN` is an experimental, default-off dual-recovery
 backend option. It builds sparse record values in RAM before native stores;
-it adds no ISO API or ACL coexistence permission. Keep itOFF until the pending
-hardware comparison. [Resource/validation limits](reverse_engineering/sparse_bis_backing_plan.md).
+it adds no ISO API or ACL coexistence permission. The bounded hardware comparison passed; it remains experimental and defaultOFF. [Resource/validation limits](reverse_engineering/sparse_bis_backing_plan.md).
+
+`C3_CIS_RE_ACL_BACKING_STAGE_PROBE` is a default-off no-radio diagnostic requiring
+the observer/plain allocator probe. It stages/restores seven nonoverlapping free
+records while ACL runs; errors retain the allocation guard. It exposes no ISO
+API and grants no radio admission. Disable it for playback. See
+[qualified experiment and remaining boundary](reverse_engineering/acl_backing_staging.md).

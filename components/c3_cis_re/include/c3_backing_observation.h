@@ -19,3 +19,7 @@ bool c3_backing_observation_same(const c3_backing_observation_t *,
  * probe scope may call this; it is not a replacement for that scope. */
 bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
     c3_backing_observation_t *out);
+
+/* Diagnostic-only, default-off: save/stage then verify/restore free records.
+ * Caller must retain allocator probe on any false receipt. Never publishes RF. */
+bool c3_coex_backing_stage(uint16_t handle, bool restore);
