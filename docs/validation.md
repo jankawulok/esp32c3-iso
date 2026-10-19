@@ -1782,3 +1782,33 @@ Normal player restored and verified after diagnostic: image SHA256
 Short observation reached2601valid frames per BIS,loss0/0,decode_errors0,
 input/output drops0,scheduler fault0,I2S drops/errors0,one underrun counter.
 Serial capture closed. This is a short regression only.
+
+
+## 2026-10-19 — rolling trace and queue completion separation
+
+Rolling64-record trace now samples across the full bounded diagnostic and freezes
+on valid queued-BIS/foreign-arbiter disagreement. Flags distinguish valid queue,
+published and EOF states; task draining stops producers first. Fixed DRAM2560B;
+no allocation,callback logging,guard reduction or new global-stop permission.
+Native sch_prog.o end-handler+1e..cc confirms queue-head callback dispatch and
+retirement without an arbiter identity test. Experimental frame/end admission
+now checks queue identity; deadline bit26 still requires queue+arbiter identity.
+All native removal/retirement receipts and fault retention remain enforced.
+
+Two20s conservative hardware runs:
+- Recorder qualification:1993valid+8PLC,errors/drops/stale0;18708 transitions,
+  no sampled disagreement;Mac147 reads/28s,connected at end.
+- Queue-completion change:2000valid,PLC0,errors/drops/stale0;18694 transitions,
+  no sampled disagreement;Mac149 reads/28s,connected at end. Selected
+  subevents1/3=1334/666;no unscheduled gaps. Backing/lease release confirmed.
+  I2S drops/errors0,underrun counter2. These are bounded results,not a causal
+  comparison of loss rates or evidence of production coexistence.
+
+Diagnostic build/host gatePASS. Reduced-guard failure remains unresolved; no
+ownership mismatch was observed at sampled boundaries,and freeze-on-mismatch
+branch was not exercised. Change remains default-off diagnostic only; normal
+ISO backend still requires ACL idle. Evidence/hashes in ownership investigation.
+
+Normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
+restored after both tests. Short observation reached1398valid/BIS,loss0/0,
+decode_errors0,scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed.

@@ -51,47 +51,66 @@ static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
 }
 static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
 { return *(volatile const uint32_t *)(p+n); }
-/* Bounded first-window trace. Interrupt masking serializes task/timer/controller
- * producers on unicore C3. Freeze at capacity; no overwrite or live UART drain. */
+/* Rolling recent history. Masking serializes producers and task stop on C3.
+ * Freeze on observed ownership disagreement; this grants no radio permission. */
 #define TRANSITION_DEPTH 64u
-static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1; }
+static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1,flags; }
     transitions[TRANSITION_DEPTH];
 static DRAM_ATTR unsigned transition_count;
+static DRAM_ATTR bool transition_stopped,transition_disagreement;
 void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1)
 {
     UBaseType_t level=portSET_INTERRUPT_MASK_FROM_ISR();
-    if(atomic_load(&used) && transition_count<TRANSITION_DEPTH) {
-        unsigned n=transition_count++,q=Q8(256);
+    if(atomic_load(&used) && !transition_stopped) {
+        unsigned n=transition_count%TRANSITION_DEPTH,q=Q8(256),count=Q8(258);
         transitions[n].kind=kind;
         time_read(&transitions[n].c,&transitions[n].f);
         transitions[n].active=load32(sch_arb_env,8);
-        transitions[n].queue=q|((uint32_t)Q8(257)<<8)|((uint32_t)Q8(258)<<16);
+        transitions[n].queue=q|((uint32_t)Q8(257)<<8)|((uint32_t)count<<16);
         transitions[n].callback=q<16u?load32(sch_prog_env+16u*q,4):0;
         transitions[n].token=q<16u?load32(sch_prog_env+16u*q,8):0;
+        bool valid=q<16u && count>0u && count<=16u && Q8(16u*q+12u);
+        bool published_now=atomic_load(&published),eof_now=atomic_load(&eof);
+        transitions[n].flags=(valid?1u:0u)|(published_now?2u:0u)|(eof_now?4u:0u);
         transitions[n].arg0=arg0;transitions[n].arg1=arg1;
+        ++transition_count;
+        if(valid && published_now && !eof_now &&
+           transitions[n].callback==program[0] && transitions[n].token==TOKEN &&
+           transitions[n].active!=(uintptr_t)object) {
+            transition_disagreement=true;transition_stopped=true;
+        }
     }
     portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
 }
 void c3_acl_bis_transition_drain(void)
 {
-    /* Caller must have stopped the experiment; used may remain true on fault. */
-    unsigned count=transition_count;
-    for(unsigned n=0;n<count;++n)
+    /* Stop producers before reading: failure can retain used/controller state. */
+    UBaseType_t level=portSET_INTERRUPT_MASK_FROM_ISR();
+    transition_stopped=true;
+    unsigned end=transition_count,begin=end>TRANSITION_DEPTH?end-TRANSITION_DEPTH:0u;
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
+    ESP_LOGI("c3_acl_order","total=%u retained=%u disagreement=%u",end,end-begin,transition_disagreement);
+    for(unsigned n=begin;n<end;++n) {
+        unsigned i=n%TRANSITION_DEPTH;
         ESP_LOGI("c3_acl_order","n=%u kind=%" PRIu32 " time=%" PRIu32 ",%" PRIu32
             " active=%08" PRIx32 " queue=%06" PRIx32 " callback=%08" PRIx32
-            " token=%08" PRIx32 " args=%08" PRIx32 "/%08" PRIx32,
-            n,transitions[n].kind,transitions[n].c,transitions[n].f,
-            transitions[n].active,transitions[n].queue,transitions[n].callback,
-            transitions[n].token,transitions[n].arg0,transitions[n].arg1);
+            " token=%08" PRIx32 " args=%08" PRIx32 "/%08" PRIx32 " flags=%02" PRIx32,
+            n,transitions[i].kind,transitions[i].c,transitions[i].f,
+            transitions[i].active,transitions[i].queue,transitions[i].callback,
+            transitions[i].token,transitions[i].arg0,transitions[i].arg1,transitions[i].flags);
+    }
 }
-static bool IRAM_ATTR head_owned(void)
+static bool IRAM_ATTR queue_owned(void)
 {
     unsigned i=Q8(256),n=Q8(258);
-    if(!atomic_load(&published) || i>=16u || !n || n>16u ||
-       load32(sch_arb_env,8)!=(uintptr_t)object)return false;
+    if(!atomic_load(&published) || i>=16u || !n || n>16u)return false;
     const volatile uint8_t *p=sch_prog_env+16u*i;
     return p[12] && load32((const uint8_t *)p,4)==program[0] && load32((const uint8_t *)p,8)==TOKEN;
 }
+/* Global stop still requires arbiter identity as well as queue identity.
+ * Completion is dispatched by the native queue head; see end handler evidence. */
+static bool IRAM_ATTR head_owned(void)
+{ return queue_owned() && load32(sch_arb_env,8)==(uintptr_t)object; }
 static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
 {
     register uintptr_t a0 __asm__("a0")=arg;
@@ -139,7 +158,7 @@ static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
     portENTER_CRITICAL_SAFE(&mux);
     frame_observed[0]=status;frame_observed[1]=token;
     uint32_t fc,ff;time_read(&fc,&ff);frame_observed[2]=fc;frame_observed[3]=ff;
-    if(token!=TOKEN || !head_owned()){atomic_store(&fault,true);goto out;}
+    if(token!=TOKEN || !queue_owned()){atomic_store(&fault,true);goto out;}
     if(status==2u){drain_rx();goto out;}
     if(status>1u){atomic_store(&fault,true);goto out;}
     drain_rx();
@@ -192,7 +211,7 @@ static void IRAM_ATTR canceled(void *arg)
 unsigned IRAM_ATTR c3_acl_bis_single_end_before(void)
 {
     c3_acl_bis_transition(8u,0,0);
-    if(!head_owned())return 0u;
+    if(!queue_owned())return 0u;
     queue_slot=Q8(256);queue_count=Q8(258);queue_producer=Q8(257);
     return 1u;
 }

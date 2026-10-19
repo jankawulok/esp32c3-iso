@@ -11,7 +11,9 @@ Our combined check can then refuse the BIS deadline or EOF processing.
 The failed reduced-guard run's retained snapshot is consistent with this chain.
 It does **not** prove which descriptor was the hardware's current event, whether
 the last deadline was refused, or that this is the sole cause of FSMERR2.
-No ownership check, abort gate or guard was weakened in this investigation.
+The initial investigation changed observations only. The follow-up below separates
+queue-dispatched completion from global-stop ownership; abort gates and timing
+guards remain unchanged. The failed-guard cause is still unproven.
 
 ### Questions answered
 
@@ -22,7 +24,7 @@ No ownership check, abort gate or guard was weakened in this investigation.
 | Are programming/setup times the same as radio anchor times? | No. Scheduler callback lead is explicit in native instructions. |
 | Is arbiter-active identity a radio-retirement receipt? | No. It tracks a different lifecycle. |
 | Does the old crash log contain more evidence? | Yes: retained arbiter identity and two queued descriptors. |
-| Was the exact refused-deadline chain observed? | No. Old snapshot lacked this path's last decision/head identity. New recorder is build-checked only. |
+| Was the exact refused-deadline chain observed? | No. Old snapshot lacked this path's last decision/head identity. Retained error fields remain build-qualified; ordered transition tracing passed bounded conservative live runs. |
 | Does H4 suggest useful design directions? | Yes: distinct timing stages, referenced-record ownership and ISO-associated coexistence controls; no layout/address transplant justified. |
 
 ## Artifact/evidence identity
@@ -281,3 +283,88 @@ Normal player restored and verified after diagnostic: image SHA256
 Short observation reached2601valid frames per BIS,loss0/0,decode_errors0,
 input/output drops0,scheduler fault0,I2S drops/errors0,one underrun counter.
 Serial capture closed. This is a short regression only.
+
+
+## Follow-up — rolling history and disagreement freeze
+
+The diagnostic recorder now overwrites its oldest entry after64 observations,
+retaining recent transitions through the entire bounded run. It freezes if a
+nonempty, bounded queue has a valid head matching our published callback/token,
+EOF is not observed, and arbiter-active differs from our object. This is an
+observation trigger, not proof of a bug or hardware ownership and not permission
+to abort. Existing deadline/frame/retirement predicates remain unchanged.
+
+Each record adds component flags: bit0 queue head valid with bounded/nonempty
+count; bit1 our state published; bit2 EOF observed. Buffer storage is2560bytes.
+Total count and chronological sequence numbers distinguish overwrite from a
+complete trace. Logging first stops producers under interrupt masking, making
+task draining safe even if failed retirement keeps the experiment marked used.
+The buffer and stop state remain one-session-per-boot diagnostic state. A reset
+still loses the rolling history; the RTC last-state fault snapshot is separate.
+The prior first-window description applies to commit8dd3e10 only.
+
+Diagnostic firmware build passes; transition recorder and ACL wrappers remain
+IRAM-resident. Radio qualification of the rolling version is recorded below.
+
+
+### Rolling-recorder live check
+
+20s conservative run with image
+`19e9b84df52eb3fb6a1678d27b6da75bedd8b6fb85128769af290e85d924e25d`:
+2001 selected opportunities,1993 receptions,8 selected misses/PLC,no unscheduled
+gaps; clock1993accepted/0rejected,correction-1174HUS. Radio/worker clean;
+decode errors/drops/stale0; I2S drops/errors0,underruns2. Mac147 reads of255bytes
+and stayed connected. Recorder sampled18708 transitions,retained64,disagreement0.
+This exercises overwrite/drain through the run; the freeze branch itself was
+not triggered or hardware-qualified. No ownership-disagreement event observed
+at sampled boundaries; no claim of continuous hardware attribution.
+Serial SHA256 `6de619669fd9d1d0007412349d08256da4144e9cb850d5682442a2624f03e810`;
+central SHA256 `5c73452fb6b1efdec2638e9baa3b9a4580035c21c9739470f03fad75fa87f073`.
+
+## Queue completion separated from global stop permission
+
+Further exact instruction check of pinned `sch_prog.o`:
+`r_sch_prog_end_isr_handler+0x1e` reads consumer at sch_prog_env+256;
++0x28..0x42 maps exchange memory via PLF+188 and reads consumer-indexed16-byte
+record state bits3..5; +0x36/+0x62 validate nonempty count and queue-entry+12;
++0x8e..0xa2 load callback/token from this queue entry and invoke callback;
++0xa4..0xcc clear validity,decrement count and advance consumer. No arbiter
+active identity test occurs in this handler. Evidence is original instructions
+and relocations, not inferred decompiler signatures. Input member remains the
+hash-pinned `sch_prog.o` listed above. This correlates software head with its
+indexed exchange-memory record; it does not identify a separate hardware-current
+register usable for arbitrary global abort.
+
+Accordingly, experimental BIS frame dispatch and native-end wrapper admission
+now validate queue ownership alone (published,bounded/nonempty queue,valid head,
+matching callback/token). Global bit26 deadline writes still require BOTH queue
+and arbiter identity. A foreign callback/token cannot authorize our completion.
+Frame EOF removal remains mode1,which cannot clear a foreign active pointer;
+existing removal-result,EOF,producer/count/validity and bit26 retirement checks
+remain. No force reuse or controller error suppression. A refused deadline still
+sets fault and prevents reuse: this is not a claimed fix for the reduced-guard
+crash. It removes an unsupported requirement from queue-dispatched completion,
+while retaining conservative global-stop permission.
+
+Native hardware state semantics and the failing250us ordering remain unresolved.
+The change stays confined to the default-off ACL/BIS diagnostic; normal official
+ISO backend capability is unchanged. Conservative live recheck follows.
+
+
+### Queue-completion conservative live recheck
+
+Image `6cd5848c9f7d73135cac79e5485c75015993840fa6e892ff8f52cc52a99effbe`:
+20s,2000selected/2000received,PLC0,unscheduled0,clock2000/0,correction-1111HUS.
+Selected opportunities1/3=1334/666 (not duplicate recovery across both copies
+within one event). Radio/worker/backing/lease clean; decoder errors/drops/stale0.
+Mac149 reads of255bytes,connected at end. I2S drops/errors0,underruns2;PCM queue
+2000pushed/2000consumed. Recorder18694 transitions,retained64,disagreement0.
+No claim that the new completion rule was exercised under foreign-arbiter
+handover: that condition did not occur in the sampled run. Diagnostic build and
+host gatePASS. Normal global-stop permission is unchanged.
+Serial SHA256 `40c050864d4887995fdff8e731fd67ebbdd7dffbc1c6d5dc6c6ddd7b04e3ae0f`;
+central SHA256 `01fa17b170948dfd77b8f1b35e84ad1a596a29608adceb72478934b51bc69f26`.
+
+Normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
+restored after both tests. Short observation reached1398valid/BIS,loss0/0,
+decode_errors0,scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed.
