@@ -327,7 +327,7 @@ static void freeze_probe_step(uint16_t handle)
 {
     if(s_freeze_state==4u)return;
     if(handle!=s_freeze_handle) {
-        #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+#if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
         if(s_freeze_held){s_freeze_state=4u;return;}
 #endif
         if(s_freeze_held && !freeze_probe_release()) {
@@ -342,7 +342,7 @@ static void freeze_probe_step(uint16_t handle)
 #if C3_CIS_RE_ACL_BACKING_OBSERVER
             observed=backing_observe(handle,true);
 #endif
-            #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+#if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
             bool restored=c3_coex_backing_stage(handle,true);
             ESP_LOGI(TAG,"ACL backing stage restored=%u (no RF)",restored);
             if(!restored){s_freeze_state=4u;return;}
@@ -363,7 +363,8 @@ static void freeze_probe_step(uint16_t handle)
 #endif
 #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
             bool staged=c3_coex_backing_stage(handle,false);
-            ESP_LOGI(TAG,"ACL backing stage staged=%u (no RF)",staged);
+            ESP_LOGI(TAG,"ACL backing stage staged=%u template0=%u (no RF)",staged,
+                (unsigned)C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE);
             if(!staged){s_freeze_state=4u;return;}
 #endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
@@ -522,6 +523,11 @@ log_task(void *arg)
                      (unsigned)dropped);
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
             if (logged_records % 10u == 0u) {
+#if C3_CIS_RE_RX_RING_PROBE
+                /* Identity diagnostics do not run the playback trace drainer.
+                 * Compile-time selection keeps this ring single-consumer. */
+                c3_rx_ring_probe_log();
+#endif
                 const c3_coex_identity_t *s = &record.identity;
                 const c3_acl_timing_snapshot_t *t=&record.timing;
                 ESP_LOGI(TAG,"ACL duration hus=%" PRIu32 " stored_min=%" PRIu32 " ECO_calc=%" PRIu32

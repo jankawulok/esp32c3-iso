@@ -1020,3 +1020,9 @@ if(C3_CIS_RE_ACL_BACKING_STAGE_PROBE AND (NOT C3_CIS_RE_ACL_BACKING_OBSERVER OR
     message(FATAL_ERROR "Backing staging requires backing observer and pinned helpers")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BACKING_STAGE_PROBE=$<BOOL:${C3_CIS_RE_ACL_BACKING_STAGE_PROBE}>)
+
+option(C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE "Also stage/restore free template0 during no-radio ACL backing test" OFF)
+if(C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE AND NOT C3_CIS_RE_ACL_BACKING_STAGE_PROBE)
+    message(FATAL_ERROR "Template staging requires backing staging")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE=$<BOOL:${C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE}>)

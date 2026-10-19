@@ -1258,7 +1258,7 @@ void c3_sync_probe_drain(void)
     int64_t now = esp_timer_get_time();
     if (now < next_log) return;
     next_log = now + 1000000;
-#if C3_CIS_RE_RX_RING_PROBE
+#if C3_CIS_RE_RX_RING_PROBE && !C3_CIS_RE_ACL_IDENTITY_PROBE
     c3_rx_ring_probe_log();
 #endif
 #if C3_CIS_RE_SPLIT_RESERVATIONS

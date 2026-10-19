@@ -425,3 +425,10 @@ the observer/plain allocator probe. It stages/restores seven nonoverlapping free
 records while ACL runs; errors retain the allocation guard. It exposes no ISO
 API and grants no radio admission. Disable it for playback. See
 [qualified experiment and remaining boundary](reverse_engineering/acl_backing_staging.md).
+
+`C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE` optionally extends backing staging to FREE
+activity0. It requires BACKING_STAGE_PROBE, never schedules RF, preserves raw28,
+and retains the allocation guard on failed verification. Disable for playback.
+With ACL_IDENTITY_PROBE the ACL logger is the sole RX-ring diagnostic consumer;
+otherwise the playback logger retains that role. See
+[template and ring qualification](reverse_engineering/acl_template_and_ring.md).

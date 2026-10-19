@@ -1289,3 +1289,35 @@ Target default-off buildPASS without compiler warnings. At18seconds of reception
 scheduler fault0. PCM peak0: broadcaster supplied silence; this is packet-path
 regression evidence, not an audible-quality test. Serial closed; no source firmware
 or Debian configuration changes. Logs/artifacts remain outside Git.
+
+## 2026-10-19 — Free template0 and live ACL descriptor filtering
+
+Added default-off ACL_TEMPLATE_STAGE_PROBE: under the existing allocation
+freeze, stage/restore constructor fields in FREE source0 as well as seven
+nonoverlapping backing records. Whole-record readback preserves identities,
+raw28 and opaque fields. Reused the tested instruction-derived constructor
+builder instead of duplicated constants. No RF or admission changes.
+
+Two45second Mac ACL runs passed, with400/395reads of255bytes and successful
+3second staging/restoration. Second image
+`507f20d91fbf316706e2353b4baff3272b6ce388291828048ed47978978d252a`.
+Sampler/logger free1500/968bytes; intentionaldisconnect531; no observed asserts,
+watchdogs, panics or unexpected resets. Full host gate and diagnostic buildsPASS.
+
+Fixed ring-log consumer selection for ACL diagnostics. Native wrong-ID recheck
+on ACL activity1 with requested2 returned0, preserving cursor/head/status/tag
+and producer. Captured1472checks/frees had bad0, but7762trace records overflowed
+the64-entry diagnostic ring: incomplete trace, not a packet-loss measurement.
+Rechecks preceded staging; ACL traffic continued during staging. Native RX
+constructor preserves raw28; zero-check is an extra component guard. Actual
+mixed-radio constructor lease/publication/EOF integration remains unfinished;
+no hardware blocker demonstrated. [Evidence and next integration boundary](reverse_engineering/acl_template_and_ring.md).
+
+Normal player restored afterward, all ACL/template/ring/recheck diagnosticsOFF,
+large-GATT diagnosticOFF; sparse backing remains experimentalON and decoder
+workerOFF. Image `f7d941ebd9741134c3ea243a6cb9d297ae037ab075170391b829243e5935af95`.
+Default-off target buildPASS without compiler warnings; full host gatePASS.
+Short live regression:1600valid/BIS, lost0/0, decode_errors0, scheduler fault0,
+I2S drops/errors0, one startup underrun; PCM peak24810(nonzero). This is bounded
+packet/decode/output evidence, not an audio-quality or mixed-ACL qualification.
+Serial closed, continuous receiver left running; no nRF/Debian changes.

@@ -205,7 +205,7 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
 static const uint8_t stage_ids[7]={2,3,8,4,5,6,7};
 static struct {
     c3_backing_observation_t binding;
-    uint16_t saved[7][45], expected[7][45], source[45];
+    uint16_t saved[7][45], expected[7][45], source[45], source_expected[45];
     bool held;
 } stage;
 /* Free native activity records are halfword aligned. Save the complete record
@@ -221,7 +221,7 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     c3_rx_backing_request_t requests[7];
     c3_rx_backing_patch_t patches[7];
     if(!restore) {
-        for(unsigned k=0;k<45u;++k)stage.source[k]=((volatile const uint16_t *)fresh.source)[k];
+        for(unsigned k=0;k<45u;++k)stage.source[k]=stage.source_expected[k]=((volatile const uint16_t *)fresh.source)[k];
         for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k)source.words[k]=stage.source[c3_rx_backing_offsets[k]/2u];
         /* Source0 is freed advertising, NOT a constructed RX template.
          * Reconstruct only the existing constructor's qualified fourteen-word
@@ -230,13 +230,17 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
          * no claim that this projection alone is ready for RF publication. */
         c3_start_values_t values;
         if(!c3_start_values_query(&values))return false;
-        source.words[0]=(uint16_t)(29u|(values.antenna_bit7<<7)|(values.antenna_bit6<<6));
-        source.words[1]=0x1004u;
-        source.words[2]=0x4129u;source.words[3]=0x7176u;
-        source.words[4]=0x5555u;source.words[5]=0x0055u;
+        uint8_t projection[C3_RX_RECORD_BYTES];
+        /* Reuse the already tested instruction-derived constructor builder;
+         * raw channel0 is a scratch input only, never an RF submission. */
+        if(!c3_rx_record_re_dtm_plan((const uint8_t *)stage.source,0u,
+            values.antenna_bit7,values.antenna_bit6,projection))return false;
+        for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
+            unsigned offset=c3_rx_backing_offsets[k];
+            source.words[k]=(uint16_t)(projection[offset]|((uint16_t)projection[offset+1u]<<8));
+        }
+        /* The separately audited start setter replaces indexed+24 low8. */
         source.words[7]=(uint16_t)((source.words[7]&0xff00u)|values.power_index);
-        source.words[8]=0x8026u;source.words[9]=255u;source.words[10]=0u;
-        source.words[11]=source.words[12]=source.words[13]=0u;
         source.raw28=0u;
         for(unsigned j=0;j<7u;++j)requests[j]=(c3_rx_backing_request_t){
             .access_address=0x61f370e9u+j*0x10000u,.crc_init=0x9d2301u+j,.channel=(uint8_t)(j+1u)};
@@ -250,6 +254,11 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     uint8_t states[20];uint32_t manager;
     unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
     valid=count==fresh.before.count && manager==fresh.before.manager;
+#if C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE
+    /* This variant writes template0, so retained scan state6 is insufficient:
+     * require the observed FREE state0 plus the allocator exclusion. */
+    if(valid)valid=states[0]==0u;
+#endif
     /* Allocation exclusion does not prevent an ACL disconnect. Recheck the
      * entire manager shape and ACL pointer before touching free backing. */
     for(unsigned i=0;i<count && valid;++i)valid=states[i]==fresh.after.states[i];
@@ -263,11 +272,19 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
         }
     }
     for(unsigned k=0;k<45u && valid;++k)
-        valid=((volatile const uint16_t *)fresh.source)[k]==stage.source[k];
+        valid=((volatile const uint16_t *)fresh.source)[k]==stage.source_expected[k];
     if(valid) {
         /* Mark ownership before the first write. Failure thereafter retains
          * both the receipt and the allocator guard; never blindly overwrite. */
         if(!restore){stage.binding=fresh;stage.held=true;}
+#if C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE
+        for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
+            unsigned index=c3_rx_backing_offsets[k]/2u;
+            uint16_t value=restore?stage.source[index]:source.words[k];
+            ((volatile uint16_t *)fresh.source)[index]=value;
+            stage.source_expected[index]=value;
+        }
+#endif
         for(unsigned j=0;j<7u;++j) {
             volatile uint16_t *record=(volatile uint16_t *)fresh.targets[j].address;
             for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
@@ -279,6 +296,8 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
         for(unsigned j=0;j<7u;++j)
             for(unsigned k=0;k<45u;++k)
                 if(((volatile const uint16_t *)fresh.targets[j].address)[k]!=stage.expected[j][k])valid=false;
+        for(unsigned k=0;k<45u;++k)
+            if(((volatile const uint16_t *)fresh.source)[k]!=stage.source_expected[k])valid=false;
         if(valid && restore)stage.held=false;
     }
     portEXIT_CRITICAL(&s_snapshot_mux);

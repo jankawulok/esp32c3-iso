@@ -89,3 +89,8 @@ observed FREE source0 plus nonoverlapping map2 without borrowing the read-only
 probe as radio authority. Strict radio lease still requires source state6 and
 firmware gate/map3; normal dual-backing still refuses any live ACL. These are
 concrete integration prerequisites, not evidence of a hardware limitation.
+
+An optional later experiment also stages FREE template0, reusing the existing
+pure constructor builder. The original target-only option still preserves its
+source. See [template/ring qualification](acl_template_and_ring.md) for the
+separate gate, complete-record restoration checks and runtime limits.
