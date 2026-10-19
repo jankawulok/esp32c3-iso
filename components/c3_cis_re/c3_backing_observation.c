@@ -8,7 +8,7 @@ bool c3_backing_observation_validate(const c3_backing_observation_t *s,uint16_t 
     const uint8_t *activities,unsigned jobs,uint16_t *out)
 {
     if(!s || !activities || !out || !jobs || jobs>7u || s->count!=jobs ||
-       !c3_coex_same_acl(&s->before,&s->after,handle) ||
+       !c3_coex_probe_same_acl(&s->before,&s->after,handle) ||
        !record_address(s->before.record) || !record_address(s->source) ||
        (s->source_identity&31u) || overlaps(s->source,s->before.record))return false;
     c3_coex_backing_plan_t before,after;
@@ -28,7 +28,7 @@ bool c3_backing_observation_same(const c3_backing_observation_t *a,
     uint16_t am,bm;
     if(!c3_backing_observation_validate(a,handle,activities,jobs,&am) ||
        !c3_backing_observation_validate(b,handle,activities,jobs,&bm) || am!=bm ||
-       !c3_coex_same_acl(&a->after,&b->before,handle) || a->source!=b->source ||
+       !c3_coex_probe_same_acl(&a->after,&b->before,handle) || a->source!=b->source ||
        a->source_identity!=b->source_identity)return false;
     for(unsigned i=0;i<jobs;++i)
         if(a->targets[i].address!=b->targets[i].address ||

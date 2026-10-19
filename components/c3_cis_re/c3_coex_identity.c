@@ -68,3 +68,20 @@ bool c3_coex_same_acl(const c3_coex_identity_t *a,
         a->record==b->record && a->access_address==b->access_address &&
         a->crc_init==b->crc_init;
 }
+
+bool c3_coex_probe_candidate(const c3_coex_identity_t *s,uint16_t handle)
+{
+    if(!s)return false;
+    if(s->states[0]==6u)return c3_coex_freeze_candidate(s,handle);
+    if(s->states[0]!=0u)return false;
+    /* Predicate reuse on a COMPONENT COPY, never a native state write. */
+    c3_coex_identity_t copy=*s;copy.states[0]=6u;
+    return c3_coex_freeze_candidate(&copy,handle);
+}
+bool c3_coex_probe_same_acl(const c3_coex_identity_t *a,const c3_coex_identity_t *b,uint16_t handle)
+{
+    return c3_coex_probe_candidate(a,handle) && c3_coex_probe_candidate(b,handle) &&
+        a->states[0]==b->states[0] && a->count==b->count && a->manager==b->manager &&
+        a->link_env==b->link_env && a->record==b->record &&
+        a->access_address==b->access_address && a->crc_init==b->crc_init;
+}

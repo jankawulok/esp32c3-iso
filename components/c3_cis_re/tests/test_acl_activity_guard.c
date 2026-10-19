@@ -4,7 +4,8 @@
 #include "../c3_activity_guard.c"
 void poll_test_log(const char *fmt,...){(void)fmt;}
 static TaskHandle_t current=(TaskHandle_t)1;
-static bool isr,bad_second,extra_activity;
+static bool isr,bad_second,extra_activity,barrier_fail;
+static uint8_t template_state=6;
 static unsigned captures,native_calls;
 uint8_t *lld_test_env, *lld_scan_env;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return current;}
@@ -17,11 +18,12 @@ bool c3_coex_identity_capture(uint16_t handle,c3_coex_identity_t *s)
 {
     *s=(c3_coex_identity_t){.count=9,.flags=7,.manager=0x3fcb0000,
         .link_env=0x3fcb1000,.record=0x3fcb2000,.link_id=2,.record_id=0x802,.link_mask=4};
-    s->states[0]=6;s->states[2]=9;
+    s->states[0]=template_state;s->states[2]=9;
     if(extra_activity)s->states[1]=1;
     if(bad_second && ++captures==2)s->link_env+=4;
     return handle==2;
 }
+bool c3_coex_acl_barrier(uint16_t handle){return handle==2 && !barrier_fail;}
 int main(void)
 {
     uint8_t id=99;
@@ -47,5 +49,10 @@ int main(void)
     isr=true;assert(!c3_activity_guard_acquire_acl_probe(2));isr=false;
     current=NULL;assert(!c3_activity_guard_acquire_acl_probe(2));current=(TaskHandle_t)1;
     assert(c3_activity_guard_acquire_acl_probe(2) && c3_activity_guard_release_acl_probe());
+    template_state=0;
+    assert(c3_activity_guard_acquire_acl_probe(2) && c3_activity_guard_release_acl_probe());
+    barrier_fail=true;assert(!c3_activity_guard_acquire_acl_probe(2));barrier_fail=false;
+    assert(!atomic_load(&active_count));
+    template_state=1;assert(!c3_activity_guard_acquire_acl_probe(2));
     puts("ACL-only allocation freeze: PASS (no RX admission)");
 }

@@ -77,3 +77,51 @@ when a broadcast source is available, compare the sparse path with the old
 playback path, including packet recovery, foreign-record canaries, native
 retirement and callback stack/time. Do not enable mixed ACL/RF or remove idle
 guards based on RAM-plan success. Official ISO API coverage is unchanged.
+
+## Hardware comparison — 2026-10-19
+
+C3rev0.4, nRF USB broadcaster at+8dBm, two BIS48k100/10ms/2M,
+BN1/NSE3 with1198us subevent spacing. Same default writer versus sparse writer;
+ACL idle in both. All ACL/no-radio/backing diagnostic options disabled for
+reception, decode workerOFF in both to avoid mixing that pending experiment.
+
+| 30second bounded run | Existing writer | Sparse writer |
+|---|---:|---:|
+| Valid frames per BIS |3001/3001|3001/3001|
+| Last steady-playback loss per BIS |0/0|0/0|
+| Missing per BIS after bounded stop |1/1|2/2|
+| Decoder errors |0|0|
+| Groups |3000|3000|
+| Native starts/releases |18353/18353|17098/17098|
+| Confirmed canceled jobs |2647|3902|
+| Scheduler faults/rejected |0/0|0/0|
+| Clean stop receipt |1|1|
+| I2S drops/errors |0/0|0/0|
+
+Baseline imaged12706b3889588d8fccad2d7212c8890e69433a259ecacfb382df64977fe771b;
+sparse image12f2f06ab27becce33676f3427122295c1dbcde9cbc93453c15e4880a8bab1af.
+Both built/flashed/hash-verified. Steady underrun counters stayed2; each reported11
+at stopped logging. Do not treat the stopped counter or final missing SDUs as
+steady-playback rates. These short trials do not prove statistical equivalence.
+
+A second sparse acquisition with unlimited receiver setting(image
+652f9e8de8eec32aa6f23ea26e73a44be900ea4ec8ab793a4ed1b931e775a25b) showed
+2399valid/BIS,0missing/decoder errors at the24second progress sample, no I2S
+queue drops/errors and stable startup-underrun counter1. Later-copy recovery
+15/29, split fault0. Serial capture then ended normally; receiver remains active.
+No observed assert/panic/watchdog/reset across these runs. Controller callback
+stack high-water and worst-case builder latency remain unmeasured.
+
+Source caveat: temporary USB test feeding initially used an incorrect CRC span,
+then briefly competed with an active Mac sender near the end of the first sparse
+run. Feeder was stopped and stream sequence resynchronized; those source intervals
+are excluded from audio-quality claims. A later single bounded tone feed used
+the actual firmware CRC span(sequence+200payload bytes, excluding magic). nRF
+reported historical CRC/stale/overflow counters and occasional further USB drops;
+these do not establish C3 RF loss. Comparison here qualifies packet delivery,
+retirement and initial playback functionality, NOT pristine source audio or a
+controlled latency/quality benchmark. nRF firmware itself was not changed.
+
+Sparse option remains defaultOFF for other projects; current local/installed
+speaker is explicitly experimentalON, run_seconds0, decode workerOFF. All native
+ACL-idle/backing checks remain. Mixed ACL/BIS radio operation is still unqualified.

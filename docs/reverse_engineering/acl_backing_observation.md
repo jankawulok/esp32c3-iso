@@ -85,3 +85,28 @@ analyzed before adding record staging. Only after that bounded qualification
 should selected native-record writes be considered under a stronger proven
 ownership scope. No BIS transmitter is needed for this read-only check; actual
 mixed ACL/BIS RF remains dependent on a broadcast source.
+
+## Live qualification and free-template correction — 2026-10-19
+
+C3rev0.4 returned on usbmodem1101, same board serial3C:84:27:AF:3D:E8.
+First diagnostic safely refused because activity0 was FREE(raw0) after public
+advertising-set removal; the old stopped-scan-only predicate required raw6.
+Read-only layout2 was compatible(mask1fc); layout1/3 collided with ACL1.
+No record writes or controller instability occurred on that refusal.
+
+Added separate `c3_coex_probe_candidate`/`c3_coex_probe_same_acl` predicates for
+allocator-only observation: template0 may be raw0 OR6, but must stay the same
+across snapshots. Native state is never normalized/written: predicate reuse
+uses a component-owned copy only. Strict radio-scope predicates still require6.
+Plain probe acquisition now also performs the existing read-only RSSI HCI
+barrier after freezing allocation and before final capture, and checks immutable
+AA/CRC as well as the prior binding. Tests cover free/stopped templates,
+refusing a template transition, barrier failure and unchanged radio gate.
+
+Corrected image8eb4df22934a595183799a454b9c95894fa372aaec739322e1e3585e53610a7a
+built/flashed/hash-verified. Mac ACL45seconds,390GATT reads(last255bytes),
+intentional disconnect(reason531). Both source/target observations valid,
+separated3seconds; freeze state1 then2 and active_count0. Probe sampler/logger
+minimum free stack1920/960bytes. No observed assert/panic/watchdog/reset or
+unexpected disconnect. This qualifies the bounded READ-ONLY map2 backing check,
+not template construction, native stores or simultaneous ACL/BIS RF.

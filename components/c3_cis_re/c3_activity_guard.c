@@ -119,15 +119,14 @@ bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
 #endif
     c3_coex_identity_t before,after;
     if(!c3_coex_identity_capture(handle,&before) ||
-       !c3_coex_freeze_candidate(&before,handle))return false;
+       !c3_coex_probe_candidate(&before,handle))return false;
     unsigned expected=0u;
     if(!atomic_compare_exchange_strong_explicit(&active_count,&expected,before.count,
         memory_order_seq_cst,memory_order_seq_cst))return false;
-    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) || lld_test_env || lld_scan_env ||
+    if(atomic_load_explicit(&in_flight,memory_order_seq_cst) ||
+       !c3_coex_acl_barrier(handle) || lld_test_env || lld_scan_env ||
        !c3_coex_identity_capture(handle,&after) ||
-       !c3_coex_freeze_candidate(&after,handle) || before.count!=after.count ||
-       before.manager!=after.manager || before.link_env!=after.link_env ||
-       before.record!=after.record) {
+       !c3_coex_probe_same_acl(&before,&after,handle)) {
         atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return false;
     }
     owner=xTaskGetCurrentTaskHandle(); acl_probe=true;

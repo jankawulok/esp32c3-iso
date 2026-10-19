@@ -1230,3 +1230,26 @@ experimentalON/defaultOFF target builds and diffPASS, no new compiler warnings.
 IRAM builder/DRAM offset-table placement confirmed in target object. No C3 USB:
 no flash or runtime/timing/stack qualification. Sparse option restoredOFF;
 prior backing/ACL diagnostics stillON. [Evidence, hashes and next step](reverse_engineering/sparse_bis_backing_plan.md).
+
+## 2026-10-19 — Hardware returned: backing observer and sparse writer
+
+C3rev0.4/nRF present; Debian SSH/Bluetooth adapter reachable. First Mac diagnostic
+safely refused the old template0=6 assumption: public advertising removal left
+free state0. Added separate read-only probe predicates accepting0/6 without
+changing strict radio scope, and an HCI RSSI barrier before final freeze capture.
+Host gate/buildPASS. Corrected live checkPASS: two valid mapped-backing snapshots
+across3seconds, clean freeze release,45second Mac ACL and390largeGATT reads;
+no observed asserts/resets/watchdogs. [Observer evidence](reverse_engineering/acl_backing_observation.md).
+
+Existing and sparse writers each completed30seconds of two-BIS48k100 reception:
+3001valid/BIS,0steady losses/decoder errors, scheduler fault0 and clean stop1.
+Final tail missing1/1 baseline vs2/2 sparse; do not count as steady loss rate.
+Second sparse acquisition reached2399valid/BIS with0missing at24seconds.
+Source USB-feeding interference limits audio-quality conclusions; nRF firmware
+unchanged. [Counts, hashes and source caveat](reverse_engineering/sparse_bis_backing_plan.md).
+Current C3 image652f9e8de8eec32aa6f23ea26e73a44be900ea4ec8ab793a4ed1b931e775a25b
+is unlimited sparse playback, decoder workerOFF; serial capture closed.
+ACL/backing/no-radio diagnosticsOFF. Sparse integration is experimentalON only
+in local cache, defaultOFF remains. No simultaneous ACL/BIS RF qualification
+or admission relaxation. Next: bounded native backing staging alongside ACL
+under independently qualified record/packet ownership; retain existing guards.

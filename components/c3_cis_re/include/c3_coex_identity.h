@@ -51,3 +51,8 @@ bool c3_coex_freeze_candidate(const c3_coex_identity_t *snapshot, uint16_t handl
 /* Immutable ACL binding; counters, PHY and scheduler positions may advance. */
 bool c3_coex_same_acl(const c3_coex_identity_t *before,
     const c3_coex_identity_t *after,uint16_t handle);
+
+/* Read-only allocator probe additionally accepts template0 raw state0 (free).
+ * Radio lease predicates above retain their stricter stopped-scan state6. */
+bool c3_coex_probe_candidate(const c3_coex_identity_t *,uint16_t handle);
+bool c3_coex_probe_same_acl(const c3_coex_identity_t *,const c3_coex_identity_t *,uint16_t handle);

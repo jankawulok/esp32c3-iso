@@ -25,6 +25,11 @@ int main(void)
     b.before.event_counter=65535;b.after.event_counter=0;
     b.before.phy=3;b.after.phy=1;b.after.arbiter_active=123;
     assert(c3_backing_observation_same(&a,&b,1,ids,7));
+    b=a;b.before.states[0]=b.after.states[0]=0;
+    assert(c3_backing_observation_validate(&b,1,ids,7,&mask));
+    assert(!c3_coex_freeze_candidate(&b.before,1)); /* Radio gate unchanged. */
+    assert(!c3_backing_observation_same(&a,&b,1,ids,7));
+    b.after.states[0]=6;refused(b);
     b=a;b.after.access_address++;refused(b);
     b=a;b.after.states[8]=1;refused(b);
     b=a;b.targets[0].state=1;refused(b);
