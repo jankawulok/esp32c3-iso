@@ -166,6 +166,12 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
 {
     if(!info || !cached || atomic_exchange(&used,true) ||
        !c3_activity_guard_acquire_acl_constructor(handle))return false;
+    /* Rearm only after the preceding call proved retirement, quiesced its
+     * timer, restored our stores and released the lease. Failure keeps used. */
+    atomic_store(&published,false);atomic_store(&eof,false);
+    atomic_store(&retired,false);atomic_store(&fault,false);
+    memset(object,0,sizeof object);memset(program,0,sizeof program);
+    removal=packets=good=deadline_calls=deadline_writes=0;copied=0;
     static const uint8_t ids[7]={2,3,8,4,5,6,7};
     c3_backing_observation_t observation;
     if(!c3_coex_backing_observe(handle,ids,7u,&observation))return false;
@@ -242,7 +248,11 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
         insert,atomic_load(&published),atomic_load(&eof),atomic_load(&retired),atomic_load(&fault),packets,good,copied,deadline_calls,deadline_writes);
     if(copied)ESP_LOG_BUFFER_HEX("c3_acl_bis_single",payload,copied<16u?copied:16u);
     if(insert || !c3_activity_guard_retire_acl_single())return false;
-    gptimer_set_alarm_action(timer,NULL);gptimer_stop(timer);gptimer_disable(timer);gptimer_del_timer(timer);timer=NULL;
+    if(gptimer_set_alarm_action(timer,NULL)!=ESP_OK || gptimer_stop(timer)!=ESP_OK ||
+       gptimer_disable(timer)!=ESP_OK || gptimer_del_timer(timer)!=ESP_OK) {
+        atomic_store(&fault,true);return false;
+    }
+    timer=NULL;
     portENTER_CRITICAL(&mux);
     /* Two packet-bearing runs observed only this opaque tail transition.
      * Preserve it as the sparse player does; do not invent a clearing store.
@@ -267,5 +277,6 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
     }
     bool released=c3_activity_guard_abort_acl_unstarted();
     ESP_LOGI("c3_acl_bis_single","backing_restored=%u lease_released=%u",valid,released);
+    if(released)atomic_store_explicit(&used,false,memory_order_release);
     return released && good>0;
 }

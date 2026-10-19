@@ -793,8 +793,17 @@ static void single_bis_task(void *arg)
     uint16_t handle=atomic_load(&single_acl_handle);
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGI(TAG,"Single BIS/ACL saved anchor age_us=%" PRId64,esp_timer_get_time()-saved_us);
-    bool result=esp_timer_get_time()-saved_us<15000000 && c3_acl_bis_single_run(handle,&info,&plan);
-    ESP_LOGI(TAG,"Single BIS/ACL result=%u handle=%u still_connected=%u",result,handle,atomic_load(&single_acl_handle)==handle);
+    unsigned passed=0;
+    for(unsigned attempt=0;attempt<16u;++attempt) {
+        bool result=atomic_load(&single_acl_handle)==handle &&
+            esp_timer_get_time()-saved_us<15000000 && c3_acl_bis_single_run(handle,&info,&plan);
+        ESP_LOGI(TAG,"Single BIS/ACL attempt=%u result=%u handle=%u still_connected=%u",
+            attempt+1u,result,handle,atomic_load(&single_acl_handle)==handle);
+        if(!result)break; /* Never retry after an ambiguous receipt or miss. */
+        ++passed;vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGI(TAG,"BIS/ACL bounded sequence passed=%u requested=16 still_connected=%u",
+        passed,atomic_load(&single_acl_handle)==handle);
 done:
     for(;;)vTaskSuspend(NULL);
 }

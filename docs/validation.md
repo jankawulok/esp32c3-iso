@@ -1623,3 +1623,32 @@ Bounded22second playback capture:2000valid packets/BIS, loss0/0,
 decode_errors0, scheduler fault0, I2S drops/errors0. I2S reported2startup
 underruns, unchanged across later progress reports. Serial closed; normal
 continuous playback left running. Logs/images remain outside Git.
+
+## 2026-10-19 — Sixteen BIS receive opportunities during live ACL
+
+**CONFIRMED (bounded):** extended the one-event diagnostic to16 spaced attempts.
+Rearm is allowed only after native queue retirement, checked timer teardown,
+backing restoration and lease release. Each attempt takes a fresh ACL timing
+snapshot and selects a guarded gap; any failed receipt or missed packet stops
+the sequence. Added modeled ownership rearm test; both map variantsPASS. Full
+receiver host gatePASS; experimental and default-off normal buildsPASS (normal
+has no compiler warnings; diagnostic retains the unused player-entry warning).
+
+Diagnostic SHA256 `698a3ec1d22faed5f901bbf30a3413dc39faeaacb86d4822f2a2a4e94b7fa19a`:
+16/16 valid100-byte BIS packets; all inserts, deadlines, EOF/queue retirement,
+restoration and lease releases passed, fault0. Opaque86 remained0100 after the
+first observed0000->0100 transition; never written by the experiment. Mac
+completed423GATT reads of255bytes over45seconds, still connected at end.
+Periodic logger minimum free stack592bytes. No observed assert/watchdog or
+unexpected reset. Same pinned IDF/controller and ESP32-C3rev0.4.
+
+This is **not continuous audio coexistence**: the task intentionally skips ISO
+events and creates/deletes its diagnostic timer between opportunities. No heap
+allocation or logging occurs in callbacks/ISRs. Next: persistent preallocated
+receiver resources, clock tracking and SDU delivery across selected ACL gaps.
+[Full experiment](reverse_engineering/acl_bis_single.md).
+
+Normal player restored with all ACL diagnosticsOFF; image
+`38c45ea39eba0f075351874006a705b1ddb7f85bf70ef1d7eff214f8086a82b7`.
+16second capture:1398valid/BIS, loss0/0, decode_errors0, scheduler fault0,
+I2S drops/errors0, one startup underrun. Serial closed; playback left running.

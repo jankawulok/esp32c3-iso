@@ -110,6 +110,15 @@ int main(void)
 #endif
     assert(c3_activity_guard_abort_acl_unstarted());
     assert(!constructor_only && !acl_radio && !atomic_load(&active_count));
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    single_retired=false;
+    assert(c3_activity_guard_acquire_acl_constructor(acl_id));
+    assert(c3_activity_guard_claim_acl_single());
+    assert(!c3_activity_guard_retire_acl_single()); /* Previous receipt reset. */
+    single_retired=true;
+    assert(c3_activity_guard_retire_acl_single());
+    assert(c3_activity_guard_abort_acl_unstarted());
+#endif
     publish_after_allocator=true;
     assert(!c3_activity_guard_acquire_acl_constructor(acl_id));
     publish_after_allocator=published=false;

@@ -32,7 +32,9 @@ records. EOF removes the owned arbiter object. The enclosing native end wrapper
 then checks queue retirement, producer/count changes and the cleared end bit.
 Only a matching retirement receipt permits restoring backing and releasing the
 allocation lease. Ambiguous ownership or retirement retains state for analysis;
-there is no forced reuse or retry in the same boot.
+there is no forced reuse. The bounded sequence rearms only after retirement,
+checked timer teardown, restoration and lease release. It stops on any failed
+receipt or packet miss.
 
 ## Evidence and limits
 
@@ -97,3 +99,29 @@ Next implementation boundary: repeat a bounded sequence with fresh per-event
 ownership and no stale-anchor accumulation, then combine the packet path with
 SDU delivery/clock tracking. The current experiment receives one opportunity
 only and intentionally does not decode or play it.
+
+## Bounded sequence extension
+
+The same fixed arbiter/programmer and packet storage can now be reused after a
+clean release. Publication/EOF/retirement flags, counts and images are reset
+only on the next successful lease acquisition. The timer is disarmed, stopped,
+disabled and deleted with checked return values before allowing rearm. Timer
+allocation occurs in the diagnostic task between opportunities; this is not the
+allocation-free continuous packet path planned for production. No callback or
+ISR allocates or logs.
+
+Host ownership tests additionally reacquire the constructor lease and verify
+that an earlier modeled receipt cannot release the next claimed event after
+its receipt was reset. Actual hardware validation uses16 attempts separated by
+at least20ms task delay plus placement/logging overhead. This intentionally
+skips many10ms ISO events and is not continuous SDU/audio reception.
+
+Diagnostic SHA256 `698a3ec1d22faed5f901bbf30a3413dc39faeaacb86d4822f2a2a4e94b7fa19a`:
+16/16 attempts copied100bytes with clear native error bits. All16 had
+`insert=0 published=1 EOF=1 retired=1 fault=0`, deadline1/1, backing restored and
+lease released. All selected first subevent; observed channels were
+0,3,6,11,18,20,22,23,26,30,33. Opaque86 transitioned0000->0100 on the first RX
+and remained0100 thereafter, preserved without writes. Mac completed423GATT reads of255bytes over45seconds and stayed connected.
+IDF/controller pins and chiprev0.4 unchanged. No observed assert, watchdog or
+unexpected reset. This is bounded repeated RF evidence, not a guarantee of
+all-event coexistence or sustained playback.
