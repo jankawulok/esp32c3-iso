@@ -409,3 +409,9 @@ off for playback. See [write-set audit](reverse_engineering/bis_start_write_set.
 ACL/free-state snapshot. It grants no reservation or radio permission. Known
 layout logging is diagnostic only; map2 live scope remains gated. See
 [backing order](reverse_engineering/acl_backing_order.md).
+
+`C3_CIS_RE_ACL_BACKING_OBSERVER` adds two task-side, read-only backing observations
+during the existing allocator-only freeze. It requires ACL_ALLOC_FREEZE_PROBE
+and refuses shadow/radio-scope probe combinations. A successful observation
+provides no record-write or radio authority. Disable it for speaker builds.
+[Runtime qualification pending](reverse_engineering/acl_backing_observation.md).

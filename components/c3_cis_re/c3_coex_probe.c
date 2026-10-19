@@ -158,3 +158,42 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
     if(!capture(handle,&s.identity,&s) || !c3_acl_timing_classify(&s,handle,&flags))return false;
     *out=s;return true;
 }
+
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
+#include "c3_backing_observation.h"
+#include "c3_activity_guard.h"
+bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
+    c3_backing_observation_t *out)
+{
+    if(!out || !activities || !jobs || jobs>7u || !c3_activity_guard_acl_probe_owned())return false;
+    c3_backing_observation_t s={0};c3_coex_backing_plan_t plan;
+    if(!c3_coex_identity_capture(handle,&s.before) ||
+       c3_coex_backing_ordered(&s.before,handle,activities,jobs,&plan)!=C3_COEX_PLAN_OK)return false;
+    uintptr_t mapper=r_plf_funcs_p[188u/4u];
+    s.source=map_record(mapper,0x400u);
+    if(!internal(s.source,90u) || (s.source&1u))return false;
+    s.count=(uint8_t)jobs;
+    for(unsigned i=0;i<jobs;++i) {
+        uintptr_t address=map_record(mapper,0x400u+90u*plan.activity[i]);
+        if(!internal(address,90u) || (address&1u))return false;
+        s.targets[i].address=address;s.targets[i].activity=plan.activity[i];
+    }
+    uint8_t states[20];uint32_t manager=0;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
+    bool valid=count==s.before.count && manager==s.before.manager;
+    if(valid) {
+        s.source_identity=*(volatile const uint16_t *)(s.source+2u);
+        for(unsigned i=0;i<jobs;++i) {
+            s.targets[i].state=states[s.targets[i].activity];
+            s.targets[i].native_identity=*(volatile const uint16_t *)(s.targets[i].address+2u);
+        }
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    uint16_t mask;
+    if(!valid || !c3_activity_guard_acl_probe_owned() ||
+       !c3_coex_identity_capture(handle,&s.after) ||
+       !c3_backing_observation_validate(&s,handle,activities,jobs,&mask))return false;
+    *out=s;return true;
+}
+#endif

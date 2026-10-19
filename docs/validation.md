@@ -1435,3 +1435,17 @@ No C3 serial port today: no flash or hardware result. Last installed firmware
 remains the scratch-query diagnostic, not playback. New build54e8ecbf35bb6bcd733ab3d4fbd1977fff59cd15362703c45625aa9393179e7a
 is unflashed. Next: live read-only layout verdict and bounded unstarted backing
 scope when hardware is available. [Evidence/limits](reverse_engineering/acl_backing_order.md).
+
+## 2026-10-19 — Bounded backing observer prepared
+
+Added default-off read-only map2 backing observer under the existing allocator-only
+ACL freeze. Two snapshots across the3second scope validate mapped source/target
+IDs, address nonaliasing and immutable ACL binding. No record/MMIO/programmer
+writes or radio-admission gate changes. Host tests reject ACL/source/target
+aliases, invalid/busy/stale identities and changed backing while accepting
+moving ACL counters. Full host gate and observer-enabled target buildPASS;
+diffPASS, no new incremental build warnings/errors. Hardware remains UNKNOWN:
+C3 USB absent, no flash. New diagnostic image11eb6a1a3f86a1e19f241f5b78747dc3b50db0a1cf0e2d8b0452e891035f2e46
+is ready for a Mac ACL read-only check. Local CMake ACL_BACKING_OBSERVER and
+ACL_ALLOC_FREEZE_PROBE are nowON; disable both along with prior diagnostics
+before playback builds. [Capture boundaries](reverse_engineering/acl_backing_observation.md).

@@ -36,7 +36,7 @@
 #endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 /* Two fresh identity snapshots add bounded task-only stack usage. */
-#if C3_CIS_RE_ACL_ADMISSION_SHADOW
+#if C3_CIS_RE_ACL_ADMISSION_SHADOW || C3_CIS_RE_ACL_BACKING_OBSERVER
 #define PROBE_SAMPLE_TASK_STACK_BYTES 3072u
 #else
 #define PROBE_SAMPLE_TASK_STACK_BYTES 2048u
@@ -292,6 +292,21 @@ static uint16_t s_freeze_handle=NO_CONNECTION_HANDLE;
 static unsigned s_freeze_wait, s_freeze_remaining;
 static uint8_t s_freeze_state;
 static bool s_freeze_held;
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
+#include "c3_backing_observation.h"
+/* Observe known layout2, without selecting it for the actual receiver. */
+static const uint8_t s_backing_ids[7]={2,3,8,4,5,6,7};
+static c3_backing_observation_t s_backing_first;
+static bool backing_observe(uint16_t handle,bool final)
+{
+    c3_backing_observation_t fresh;
+    bool valid=c3_coex_backing_observe(handle,s_backing_ids,7u,&fresh);
+    if(valid && final)valid=c3_backing_observation_same(&s_backing_first,&fresh,handle,s_backing_ids,7u);
+    ESP_LOGI(TAG,"ACL backing observation final=%u valid=%u (no record writes)",final,valid);
+    if(valid && !final)s_backing_first=fresh;
+    return valid;
+}
+#endif
 static bool freeze_probe_acquire(uint16_t handle)
 {
 #if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
@@ -320,13 +335,24 @@ static void freeze_probe_step(uint16_t handle)
     if(handle==NO_CONNECTION_HANDLE)return;
     if(s_freeze_held) {
         if(--s_freeze_remaining==0u) {
+            bool observed=true;
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
+            observed=backing_observe(handle,true);
+#endif
             if(freeze_probe_release()) {
-                s_freeze_held=false;s_freeze_state=2u;
+                s_freeze_held=false;s_freeze_state=observed?2u:3u;
             } else s_freeze_state=4u;
         }
     } else if(!s_freeze_state && ++s_freeze_wait>=10u) {
         if(freeze_probe_acquire(handle)) {
             s_freeze_held=true;s_freeze_remaining=30u;s_freeze_state=1u;
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
+            if(!backing_observe(handle,false)) {
+                if(freeze_probe_release()) {s_freeze_held=false;s_freeze_state=3u;}
+                else s_freeze_state=4u;
+                return;
+            }
+#endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
             /* Set0 was publicly removed on ACL connection. Try configuration
              * only, never start advertising. Native allocator must reject it

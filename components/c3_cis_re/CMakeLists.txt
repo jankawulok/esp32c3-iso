@@ -998,3 +998,11 @@ target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_calendar.c")
 target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_timing.c")
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_start_values.c")
+
+option(C3_CIS_RE_ACL_BACKING_OBSERVER "Read-only map2 backing observations under the allocator-only ACL freeze" OFF)
+if(C3_CIS_RE_ACL_BACKING_OBSERVER AND (NOT C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE OR
+   C3_CIS_RE_ACL_RADIO_SCOPE_PROBE OR C3_CIS_RE_ACL_ADMISSION_SHADOW))
+    message(FATAL_ERROR "Backing observer requires plain ACL allocation probe, no shadow/radio-scope probe")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BACKING_OBSERVER=$<BOOL:${C3_CIS_RE_ACL_BACKING_OBSERVER}>)
+target_sources(${COMPONENT_LIB} PRIVATE "c3_backing_observation.c")
