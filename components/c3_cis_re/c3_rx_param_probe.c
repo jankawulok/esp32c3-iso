@@ -1,4 +1,7 @@
 #include "c3_rx_record_re.h"
+#if C3_CIS_RE_RX_SPARSE_BACKING_PLAN
+#include "c3_rx_backing_plan.h"
+#endif
 #include "sdkconfig.h"
 #if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
 #include <stdint.h>
@@ -1195,6 +1198,11 @@ bool IRAM_ATTR c3_rx_param_probe_planned_specs(c3_radio_job_spec_t specs[7])
     return true;
 }
 #endif
+#if C3_CIS_RE_RX_SPARSE_BACKING_PLAN
+/* Existing controller-serialized preparation path; fixed storage, no heap.
+ * No publication occurs until the full backing group has been prepared. */
+static DRAM_ATTR c3_rx_backing_patch_t s_sparse_backing[7];
+#endif
 bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7])
 {
     if(!specs || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF<8u || CONFIG_BT_CTRL_BLE_MAX_ACT_EFF>10u ||
@@ -1220,6 +1228,24 @@ bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7]
     }
     uint16_t selected;
     if(!c3_rx_record_targets_validate(s_address,CONFIG_BT_CTRL_BLE_MAX_ACT_EFF,targets,7u,&selected))return false;
+#if C3_CIS_RE_RX_SPARSE_BACKING_PLAN
+    c3_rx_backing_source_t copied={.raw28=source[14]};
+    for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k)
+        copied.words[k]=source[c3_rx_backing_offsets[k]/2u];
+    c3_rx_backing_request_t requests[7];
+    for(unsigned i=0;i<7u;++i)requests[i]=(c3_rx_backing_request_t){
+        .access_address=i<3u?s_bis_aa:i<6u?s_bis2_aa:s_control_aa,
+        .crc_init=i<3u?s_bis_crc:i<6u?s_bis2_crc:s_control_crc,
+        .channel=specs[i].channel};
+    /* Validate/compute ALL requests before the first native store. No new
+     * store offsets, identity changes, logical allocation or RF submission. */
+    if(!c3_rx_backing_group_plan(&copied,requests,7u,s_sparse_backing))return false;
+    for(unsigned i=0;i<7u;++i) {
+        volatile uint16_t *target=(volatile uint16_t *)address[i];
+        for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k)
+            target[c3_rx_backing_offsets[k]/2u]=s_sparse_backing[i].words[k];
+    }
+#else
     /* Same fourteen offsets already qualified on records2/3/4; preserve IDs
      * and opaque words. Eight-activity native init supplied records5..7. */
     const unsigned offset[14]={0,4,12,14,16,18,22,24,26,40,42,74,76,78};
@@ -1234,6 +1260,7 @@ bool IRAM_ATTR c3_rx_param_probe_dual_backing(const c3_radio_job_spec_t specs[7]
         target[8]=(uint16_t)crc;target[9]=(target[9]&0xff00u)|((crc>>16)&0xffu);
         target[11]=(target[11]&~63u)|specs[i].channel;
     }
+#endif
     return true;
 }
 #endif

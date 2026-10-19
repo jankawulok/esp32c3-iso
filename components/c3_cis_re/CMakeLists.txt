@@ -1006,3 +1006,10 @@ if(C3_CIS_RE_ACL_BACKING_OBSERVER AND (NOT C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE OR
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BACKING_OBSERVER=$<BOOL:${C3_CIS_RE_ACL_BACKING_OBSERVER}>)
 target_sources(${COMPONENT_LIB} PRIVATE "c3_backing_observation.c")
+
+option(C3_CIS_RE_RX_SPARSE_BACKING_PLAN "Experimental full sparse BIS backing validation before stores" OFF)
+if(C3_CIS_RE_RX_SPARSE_BACKING_PLAN AND NOT C3_CIS_RE_DUAL_BIS_RECOVERY)
+    message(FATAL_ERROR "Sparse backing experiment requires dual BIS recovery")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SPARSE_BACKING_PLAN=$<BOOL:${C3_CIS_RE_RX_SPARSE_BACKING_PLAN}>)
+target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_backing_plan.c")

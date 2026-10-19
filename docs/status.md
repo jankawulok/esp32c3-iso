@@ -1218,3 +1218,15 @@ C3 USB absent, no flash. New diagnostic image11eb6a1a3f86a1e19f241f5b78747dc3b50
 is ready for a Mac ACL read-only check. Local CMake ACL_BACKING_OBSERVER and
 ACL_ALLOC_FREEZE_PROBE are nowON; disable both along with prior diagnostics
 before playback builds. [Capture boundaries](reverse_engineering/acl_backing_observation.md).
+
+## 2026-10-19 — Sparse backing preparation implemented behind gate
+
+Added pure seven-job sparse planner for the14previously qualified halfword
+stores. It prepares the full RAM group before native stores, preserves
+identity/opaque fields and distinct BIS1/BIS2/control CRCs, and leaves output
+unchanged on failure. Experimental integration retains every existing backing
+and ACL-idle guard; defaultOFF preserves the prior writer. Full host gate,
+experimentalON/defaultOFF target builds and diffPASS, no new compiler warnings.
+IRAM builder/DRAM offset-table placement confirmed in target object. No C3 USB:
+no flash or runtime/timing/stack qualification. Sparse option restoredOFF;
+prior backing/ACL diagnostics stillON. [Evidence, hashes and next step](reverse_engineering/sparse_bis_backing_plan.md).

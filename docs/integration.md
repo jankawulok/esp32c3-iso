@@ -415,3 +415,8 @@ during the existing allocator-only freeze. It requires ACL_ALLOC_FREEZE_PROBE
 and refuses shadow/radio-scope probe combinations. A successful observation
 provides no record-write or radio authority. Disable it for speaker builds.
 [Runtime qualification pending](reverse_engineering/acl_backing_observation.md).
+
+`C3_CIS_RE_RX_SPARSE_BACKING_PLAN` is an experimental, default-off dual-recovery
+backend option. It builds sparse record values in RAM before native stores;
+it adds no ISO API or ACL coexistence permission. Keep itOFF until the pending
+hardware comparison. [Resource/validation limits](reverse_engineering/sparse_bis_backing_plan.md).
