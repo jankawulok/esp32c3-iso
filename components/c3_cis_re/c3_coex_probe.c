@@ -162,10 +162,18 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
 #if C3_CIS_RE_ACL_BACKING_OBSERVER
 #include "c3_backing_observation.h"
 #include "c3_activity_guard.h"
+static bool backing_scope_owned(void)
+{
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+    return c3_activity_guard_acl_constructor_owned() && c3_activity_guard_acl_radio_ready();
+#else
+    return c3_activity_guard_acl_probe_owned();
+#endif
+}
 bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
     c3_backing_observation_t *out)
 {
-    if(!out || !activities || !jobs || jobs>7u || !c3_activity_guard_acl_probe_owned())return false;
+    if(!out || !activities || !jobs || jobs>7u || !backing_scope_owned())return false;
     c3_backing_observation_t s={0};c3_coex_backing_plan_t plan;
     if(!c3_coex_identity_capture(handle,&s.before) ||
        c3_coex_backing_ordered(&s.before,handle,activities,jobs,&plan)!=C3_COEX_PLAN_OK)return false;
@@ -191,7 +199,7 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
     }
     portEXIT_CRITICAL(&s_snapshot_mux);
     uint16_t mask;
-    if(!valid || !c3_activity_guard_acl_probe_owned() ||
+    if(!valid || !backing_scope_owned() ||
        !c3_coex_identity_capture(handle,&s.after) ||
        !c3_backing_observation_validate(&s,handle,activities,jobs,&mask))return false;
     *out=s;return true;
@@ -213,7 +221,7 @@ static struct {
  * to the fourteen previously qualified offsets. No scheduler/MMIO stores. */
 bool c3_coex_backing_stage(uint16_t handle,bool restore)
 {
-    if(!c3_activity_guard_acl_probe_owned() || restore!=stage.held)return false;
+    if(!backing_scope_owned() || restore!=stage.held)return false;
     c3_backing_observation_t fresh;
     if(!c3_coex_backing_observe(handle,stage_ids,7u,&fresh) ||
        (restore && !c3_backing_observation_same(&stage.binding,&fresh,handle,stage_ids,7u)))return false;
@@ -302,5 +310,30 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     }
     portEXIT_CRITICAL(&s_snapshot_mux);
     return valid;
+}
+#endif
+
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+#include "c3_rx_owner.h"
+extern uint8_t rwip_priority[];
+static uint8_t constructor_image[44],constructor_expected[44];
+static bool constructor_prepared;
+bool c3_coex_constructor_image(bool discard)
+{
+    if(!c3_activity_guard_acl_constructor_owned() ||
+       !c3_activity_guard_acl_radio_ready() || discard!=constructor_prepared)return false;
+    if(discard) {
+        for(unsigned i=0;i<44u;++i)
+            if(constructor_image[i]!=constructor_expected[i])return false;
+        for(unsigned i=0;i<44u;++i)constructor_image[i]=constructor_expected[i]=0u;
+        constructor_prepared=false;return true;
+    }
+    if(!c3_rx_owner_helpers_qualified())return false;
+    uint32_t coarse,fine;
+    c3_bt_probe_time_read(&coarse,&fine);
+    if(!c3_rx_record_re_env_plan(coarse,rwip_priority[12],rwip_priority[13],
+       r_ip_funcs_p[508u/4u],r_ip_funcs_p[504u/4u],constructor_image))return false;
+    for(unsigned i=0;i<44u;++i)constructor_expected[i]=constructor_image[i];
+    constructor_prepared=true;return true;
 }
 #endif

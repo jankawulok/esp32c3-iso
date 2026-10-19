@@ -432,3 +432,15 @@ and retains the allocation guard on failed verification. Disable for playback.
 With ACL_IDENTITY_PROBE the ACL logger is the sole RX-ring diagnostic consumer;
 otherwise the playback logger retains that role. See
 [template and ring qualification](reverse_engineering/acl_template_and_ring.md).
+
+`C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE` is a default-off map2 diagnostic combining
+an identity-bound constructor-only lease, unpublished RAM environment, template
+staging and competing-allocation rejection. It requires the identity/freeze/
+template options and excludes radio-scope/shadow probes. Its lease cannot claim
+RF admission. Restore map3/activity1 and disable all diagnostics for playback.
+See [constructor lease qualification](reverse_engineering/acl_constructor_lease.md).
+
+For repeated diagnostics, use a separate ignored `build-acl/` directory with its
+own `SDKCONFIG` path and a copy of the known configuration. Toggling shared
+sdkconfig headers otherwise recompiles the entire SDK. Keep playback's `build/`
+configuration separate; never flash until the selected build has completed.

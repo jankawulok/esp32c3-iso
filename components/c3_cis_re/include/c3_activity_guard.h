@@ -6,6 +6,10 @@
  * Once claimed for admission, only a fresh owned RX retirement may release it.
  * Ready is task-only and rechecks immutable ACL identity, including AA/CRC. */
 bool c3_activity_guard_acquire_acl_radio(uint16_t handle);
+/* Constructor-only subtype: FREE template0, current ordered map, no RF claim.
+ * Abort only after all staged native records have been verified/restored. */
+bool c3_activity_guard_acquire_acl_constructor(uint16_t handle);
+bool c3_activity_guard_acl_constructor_owned(void);
 bool c3_activity_guard_acl_radio_active(void);
 bool c3_activity_guard_acl_radio_owned(void);
 bool c3_activity_guard_acl_radio_ready(void);

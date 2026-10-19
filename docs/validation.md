@@ -1552,3 +1552,37 @@ Short live regression:1600valid/BIS, lost0/0, decode_errors0, scheduler fault0,
 I2S drops/errors0, one startup underrun; PCM peak24810(nonzero). This is bounded
 packet/decode/output evidence, not an audio-quality or mixed-ACL qualification.
 Serial closed, continuous receiver left running; no nRF/Debian changes.
+
+## 2026-10-19 — Constructor-only lease qualified under live ACL
+
+Added a distinct constructor-only subtype of the identity-bound allocation
+lease. It accepts FREE source0 and the configured nonoverlapping map, explicitly
+refuses RF claims, retains ownership on stale binding, and aborts only with the
+same task/generation and a fresh binding. Ordinary source0=6 radio acquisition
+is unchanged. Default-off constructor diagnostic allows map2 only for this
+unstarted experiment; normal firmware retains map3/admission/ACL-idle gates.
+
+Added a transactional44-byte environment builder from the recovered constructor
+stores and an unpublished component-RAM candidate with exact comparison/discard.
+No native owner pointer, real RX generation, arbiter or programmer is published.
+Wired the record/environment test suite into the main host gate (it was not
+previously listed there). New lease tests cover both maps, stale binding, wrong
+task, publication/barrier failures, RF-claim refusal and clean abort.
+
+Full integrated host gatePASS; diagnostic buildPASS(two existing unused player
+functions). Live image `9d21bcf9560edb0415153c9d6f1571efc041e405a94e5629194d8a8a0a3e7b2b`:
+45second Mac ACL,400GATT reads of255bytes. Prepared/staged/restored/discarded1,
+RF claim blocked1; competing advertising allocation519(expected519), readiness1.
+Final scope released2, active_count0, blocked allocation1, claimed0, native RX
+owner generation0/0. Sampler/logger free1352/928bytes. Intentionaldisconnect531;
+no observed assert/panic/watchdog/unexpected reset. First compile caught misuse
+of a void time-reader return; fixed before flash. [Evidence and remaining publication boundary](reverse_engineering/acl_constructor_lease.md).
+
+Normal player restored: `b8e5aa2b3024b792966661113d26612729cf16dfc91bc75c3c6e4514efa730f1`.
+Map3/activity1, all ACL constructor/backing/template diagnosticsOFF, large-GATT
+OFF; sparse backing experimentalON, decoder workerOFF. Default-off buildPASS,
+no compiler warnings. Short receive regression1799valid/BIS, lost0/0, decode
+errors0, scheduler fault0, I2S drops/errors0, one startup underrun, PCM peak20543.
+Serial closed; continuous playback remains active. No nRF/Debian changes.
+Actual mixed ACL/BIS RF remains unproven. Next: one fresh anchored publisher
+and independently matched deadline/EOF/native-queue retirement receipts.

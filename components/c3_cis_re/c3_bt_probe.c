@@ -34,6 +34,10 @@
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
 #endif
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+#include "host/ble_gap.h"
+#include "host/ble_hs.h"
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 /* Two fresh identity snapshots add bounded task-only stack usage. */
 #if C3_CIS_RE_ACL_ADMISSION_SHADOW || C3_CIS_RE_ACL_BACKING_OBSERVER
@@ -309,7 +313,9 @@ static bool backing_observe(uint16_t handle,bool final)
 #endif
 static bool freeze_probe_acquire(uint16_t handle)
 {
-#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+    return c3_activity_guard_acquire_acl_constructor(handle);
+#elif C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
     return c3_activity_guard_acquire_acl_radio(handle);
 #else
     return c3_activity_guard_acquire_acl_probe(handle);
@@ -317,7 +323,7 @@ static bool freeze_probe_acquire(uint16_t handle)
 }
 static bool freeze_probe_release(void)
 {
-#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE || C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
     return c3_activity_guard_abort_acl_unstarted();
 #else
     return c3_activity_guard_release_acl_probe();
@@ -347,6 +353,11 @@ static void freeze_probe_step(uint16_t handle)
             ESP_LOGI(TAG,"ACL backing stage restored=%u (no RF)",restored);
             if(!restored){s_freeze_state=4u;return;}
 #endif
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+            bool discarded=c3_coex_constructor_image(true);
+            ESP_LOGI(TAG,"ACL unpublished constructor discarded=%u",discarded);
+            if(!discarded){s_freeze_state=4u;return;}
+#endif
             if(freeze_probe_release()) {
                 s_freeze_held=false;s_freeze_state=observed?2u:3u;
             } else s_freeze_state=4u;
@@ -361,13 +372,18 @@ static void freeze_probe_step(uint16_t handle)
                 return;
             }
 #endif
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+            bool prepared=c3_coex_constructor_image(false);
+            ESP_LOGI(TAG,"ACL unpublished constructor prepared=%u",prepared);
+            if(!prepared){s_freeze_state=4u;return;}
+#endif
 #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
             bool staged=c3_coex_backing_stage(handle,false);
             ESP_LOGI(TAG,"ACL backing stage staged=%u template0=%u (no RF)",staged,
                 (unsigned)C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE);
             if(!staged){s_freeze_state=4u;return;}
 #endif
-#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE
+#if C3_CIS_RE_ACL_RADIO_SCOPE_PROBE || C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
             /* Set0 was publicly removed on ACL connection. Try configuration
              * only, never start advertising. Native allocator must reject it
              * before initializing any of the protected free backing records. */
@@ -379,6 +395,11 @@ static void freeze_probe_step(uint16_t handle)
                 .secondary_phy=BLE_HCI_LE_PHY_1M,.tx_power=127};
             int allocation=ble_gap_ext_adv_configure(0,&p,NULL,NULL,NULL);
             bool still_ready=c3_activity_guard_acl_radio_ready();
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+            bool claim_blocked=!c3_activity_guard_claim_acl_radio();
+            ESP_LOGI(TAG,"ACL constructor scope RF claim blocked=%u",claim_blocked);
+            if(!claim_blocked){s_freeze_state=4u;return;}
+#endif
             ESP_LOGI(TAG,"ACL scope competing allocation rc=%d expected=%d ready=%u",
                 allocation,BLE_HS_HCI_ERR(BLE_ERR_MEM_CAPACITY),still_ready);
             if(allocation!=BLE_HS_HCI_ERR(BLE_ERR_MEM_CAPACITY) || !still_ready) {

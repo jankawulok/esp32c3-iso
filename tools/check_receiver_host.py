@@ -47,6 +47,7 @@ cases = {
     "coex_calendar": ["tests/test_coex_calendar.c", "c3_coex_calendar.c", "c3_split_reservation.c"],
     "split_reservation": ["tests/test_split_reservation.c", "c3_split_reservation.c"],
     "coex_identity": ["tests/test_coex_identity.c", "c3_coex_identity.c", "c3_radio_jobs.c", "c3_radio_group.c"],
+    "rx_record_re": ["tests/test_rx_record_re.c", "c3_rx_record_re.c"],
     "rx_record_targets": ["tests/test_rx_record_targets.c", "c3_rx_record_re.c"],
     "handoff_idle": ["tests/test_handoff_idle.c", "c3_handoff_idle.c"],
     "bap_stream_binding": ["c3_bap_stream_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",

@@ -103,3 +103,18 @@ bool TARGET_IRAM c3_rx_record_targets_validate(uintptr_t source,unsigned configu
     }
     *mask=selected;return true;
 }
+
+bool c3_rx_record_re_env_plan(uint32_t coarse,uint8_t priority,uint8_t increment,
+    uint32_t start_callback,uint32_t cancel_callback,uint8_t out[44])
+{
+    if(!out || coarse>0x0fffffffu || !start_callback || !cancel_callback)return false;
+    uint8_t image[44]={0};
+    /* ROM4002a15c..1b0 and replacement_constructor steps5/6. */
+    const uint32_t values[4]={coarse,2500u,start_callback,cancel_callback};
+    const unsigned offsets[4]={4u,16u,24u,32u};
+    for(unsigned j=0;j<4u;++j)
+        for(unsigned k=0;k<4u;++k)image[offsets[j]+k]=(uint8_t)(values[j]>>(8u*k));
+    put16(image+20u,(uint16_t)(0x6000u|(increment&15u)));
+    image[22]=priority;image[39]=19u; /* Fixed channel input; RX state38/42=0. */
+    memcpy(out,image,sizeof image);return true;
+}

@@ -33,5 +33,20 @@ int main(void)
     assert(c3_rx_record_re_dtm_plan(out, 63, 0, 1, out));
     assert(get16(out) == 0x005d && (out[22] & 63) == 63);
     assert(out[28] == prior[28] && out[29] == prior[29]);
-    puts("reconstructed RX record store/preservation tests PASS");
+    uint8_t env[44],old[44];memset(env,0xa5,sizeof env);
+    assert(c3_rx_record_re_env_plan(0x0fffffffu,11u,0xffu,0x40380010u,0x40380020u,env));
+    assert(env[4]==255 && env[7]==15 && get16(env+16)==2500u);
+    assert(get16(env+20)==0x600fu && env[22]==11u && env[39]==19u);
+    assert(env[24]==0x10 && env[26]==0x38 && env[27]==0x40);
+    assert(env[32]==0x20 && env[34]==0x38 && env[35]==0x40);
+    for(unsigned i=0;i<44u;++i)
+        if(!((i>=4u && i<8u)||(i>=16u && i<23u)||(i>=24u && i<28u)||
+             (i>=32u && i<36u)||i==39u))assert(env[i]==0);
+    memcpy(old,env,sizeof old);
+    assert(!c3_rx_record_re_env_plan(0x10000000u,0,0,1,1,env));
+    assert(!c3_rx_record_re_env_plan(0,0,0,0,1,env));
+    assert(!c3_rx_record_re_env_plan(0,0,0,1,0,env));
+    assert(!c3_rx_record_re_env_plan(0,0,0,1,1,NULL));
+    assert(!memcmp(old,env,sizeof env));
+    puts("reconstructed RX record/environment tests PASS");
 }

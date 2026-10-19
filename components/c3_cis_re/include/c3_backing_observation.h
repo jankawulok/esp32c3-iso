@@ -23,3 +23,7 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
 /* Diagnostic-only, default-off: save/stage then verify/restore free records.
  * Caller must retain allocator probe on any false receipt. Never publishes RF. */
 bool c3_coex_backing_stage(uint16_t handle, bool restore);
+
+/* Constructor-only lease experiment: prepare/discard an unpublished component
+ * image. No native global owner pointer or arbiter entry is changed. */
+bool c3_coex_constructor_image(bool discard);

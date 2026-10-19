@@ -36,3 +36,8 @@ typedef struct {
 } c3_rx_record_target_t;
 bool c3_rx_record_targets_validate(uintptr_t source,unsigned configured,
     const c3_rx_record_target_t *targets,unsigned count,uint16_t *mask);
+
+/* Pure44-byte fixed2M RX environment image from ROM constructor stores.
+ * No native pointer publication, allocator, MMIO or arbiter insertion. */
+bool c3_rx_record_re_env_plan(uint32_t coarse,uint8_t priority,uint8_t increment,
+    uint32_t start_callback,uint32_t cancel_callback,uint8_t out[44]);
