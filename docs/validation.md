@@ -1764,3 +1764,21 @@ kinds, limitations and the conservative next experiment.
 Diagnostic build and host gate PASS; linked ACL start/frame wrappers and the
 recorder are IRAM-resident. The new transition trace is build-qualified only;
 no hardware ordering or callback-latency result is claimed.
+
+
+## 2026-10-19 — conservative ordered trace live result
+
+20s mono BIS1+Mac ACL:1998/1998 selected receptions,3 unscheduled gaps/PLC,
+zero decoder errors/drops/stale; radio/worker cleanup clean. Mac156 GATT reads
+of255bytes/28s,still connected. I2S drops/errors0,underruns2 by first5s report
+and unchanged thereafter. Full64-record first-window trace:7 completed BIS events
+retired+1032us from anchor; preparation lead931us; deadline+1006us. Two ACL
+preparation wrappers24.5/26us. No sampled ownership mismatch; later-window and
+failed-guard ordering remainUNKNOWN. No guard/abort policy change. Restoring
+normal playback after bounded test. Full hashes and scope in ownership report.
+
+Normal player restored and verified after diagnostic: image SHA256
+`13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`.
+Short observation reached2601valid frames per BIS,loss0/0,decode_errors0,
+input/output drops0,scheduler fault0,I2S drops/errors0,one underrun counter.
+Serial capture closed. This is a short regression only.

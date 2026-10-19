@@ -235,3 +235,49 @@ and verify whether arbiter advancement precedes programmer retirement. Do not
 repeat the failed reduced guard merely to obtain a crash. If no transition is
 observed, report that bounded negative result and extend the observation window
 before changing ownership permission. Hardware-current attribution remains open.
+
+
+## 2026-10-19 — conservative live qualification
+
+**CONFIRMED, bounded runtime:** C3 rev0.4, same pinned IDF/controller,
+20-second mono48k/100-byte BIS1 diagnostic, Mac central with 30ms requested ACL,
+1.25ms guards unchanged. Image SHA256
+`fb4deebc94fe2f849461051e2948fbc9082cca227f68cbe8deff7c6d1b1e27fb`.
+Received1998/1998 selected opportunities;3 unscheduled counter gaps (max gap2),
+1998 valid decoder frames+3 PLC, errors/drops/stale0. Clock1998accepted/0rejected,
+correction-1165HUS. Clean radio/worker/lease return; central performed156 reads
+of255bytes over28seconds and stayed connected. I2S drops/errors0; underrun
+counter2 was already2 at the first five-second progress line and did not grow.
+This does not establish where within the opening five seconds they occurred.
+
+All64 ordered records were captured. The sampled first window contains8 BIS
+pushes (7 completed before capacity),2 ACL preparation pairs and9 programmer-end
+pairs. BIS object3fc9d804 and ACL object3fcb7fac are distinct. For all7 complete
+BIS samples: preparation lead931us, deadline+1006us, wrapper-return retirement
++1032us relative to the recorded BIS anchor. The two ACL preparation wrappers
+took26us and24.5us. Controller time conversion uses coarse625HUS+fine,2HUS/us.
+No matching queued BIS/foreign-active mismatch occurred in this sampled window.
+It does not exclude a mismatch after the ring filled or under different phase.
+
+Example observed order: BIS retirement clears arbiter-active and decreases queue
+count; subsequent ACL preparation sets its own arbiter identity and publishes its
+entry; ACL frame completion clears that identity before programmer retirement.
+In this run the empty queue still contained stale callback/token bytes: only
+nonzero queue count/valid entry permits treating those bytes as queued ownership.
+The opening trace therefore supports the conservative lifecycle but neither
+proves nor disproves the failed250us experiment's proposed overlap mechanism.
+
+Source logs remain outside Git. Serial log SHA256
+`752c94cec3785c38fb748d899a652a79804f40337a8f5ea85db102fd23e23979`;
+central log SHA256
+`72c6ddf7f46d1affda4a9f98e79d5e41c9fbf98cf32fb5d63d93852eab299c84`.
+Next: observe a later bounded window or freeze-on-ownership-disagreement history
+at conservative guards, and recover hardware-current attribution before changing
+abort permission. Do not interpret successful wrappers as proof of a safe250us
+guard. Normal playback image is restored after the bounded diagnostic.
+
+Normal player restored and verified after diagnostic: image SHA256
+`13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`.
+Short observation reached2601valid frames per BIS,loss0/0,decode_errors0,
+input/output drops0,scheduler fault0,I2S drops/errors0,one underrun counter.
+Serial capture closed. This is a short regression only.
