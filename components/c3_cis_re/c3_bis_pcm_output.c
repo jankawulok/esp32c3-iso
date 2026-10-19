@@ -148,3 +148,9 @@ void c3_bis_pcm_output_log_progress(void)
         atomic_load(&underruns),atomic_load(&errors),atomic_load(&dma_blocks),
         atomic_load(&depth_max));
 }
+
+bool c3_bis_pcm_output_can_push(void)
+{
+    return atomic_load_explicit(&active,memory_order_acquire) &&
+        atomic_load_explicit(&head,memory_order_relaxed)-atomic_load_explicit(&tail,memory_order_acquire)<SLOTS;
+}

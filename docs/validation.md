@@ -1652,3 +1652,42 @@ Normal player restored with all ACL diagnosticsOFF; image
 `38c45ea39eba0f075351874006a705b1ddb7f85bf70ef1d7eff214f8086a82b7`.
 16second capture:1398valid/BIS, loss0/0, decode_errors0, scheduler fault0,
 I2S drops/errors0, one startup underrun. Serial closed; playback left running.
+
+## 2026-10-19 — Twenty seconds of mono audio alongside ACL
+
+**CONFIRMED (bounded profile):** new default-off ACL_BIS_AUDIO_PROBE retains a
+single allocation lease and timer, tracks controller descriptor timestamps, and
+feeds a fixed32-entry encoded ring to a separate LC3/PLC task and I2S. No packet
+or callback allocation/logging. Radio task8, decoder5, I2S6; controller unchanged.
+Known nRF BIS1 mono48k/100-byte/10ms profile; normal GAP update negotiated30ms ACL.
+
+Image `af1c052c0278d472c1706ae467da7d267eb31fd59c13a7dcc03355e8242d4c2b`:
+20second session,1999selected opportunities,1999valid100-byte packets,zero missed
+selected opportunities. One skipped ISO event concealed;1999clock observations
+accepted,zero rejected,correction-1077HUS. Decoder errors/PCM drops/stale0;
+I2S errors0 and2empty-queue silence writes (timing unclassified). All native
+retirement/backing restoration/timer teardown/lease release receipts passed.
+Mac completed148GATT reads of255bytes over28seconds, still connected at end.
+Worker free stack2636bytes. Same pinned IDF/controller/chiprev0.4. No observed
+assert/watchdog/unexpected reset or unrequested disconnect.
+
+Fixed a pure geometry bug: pending ACL anchor may name the next event, so safe
+BIS opportunities before it must be checked against the preceding interval.
+Without that correction, a clean20second run selected only667opportunities and
+needed1333PLC frames. New boundary tests cover both anchor representations,
+guards and integer extremes. Guard times were not reduced. Also distinguished
+BIGInfo max_sdu251 from actual LC3 frame100, added task-side PCM backpressure,
+and preserved observed opaque86 values0000/0100 in both directions without any
+write or guessed meaning. The first persistent run stopped conservatively on
+0100->0000 after4.8seconds; no unsafe reuse occurred.
+
+Full receiver host gatePASS; diagnostic/default-off normal buildsPASS. Normal
+player restored with audio diagnosticOFF, image
+`6c5e507226f88f49d4adf5598c1a7c145920ff652b9b04230ef044ae74b09e73`.
+16second regression:1399valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,one startup underrun. Serial closed; normal playback running.
+
+Production simultaneous stereo ISO/BAP support remains unfinished. Next:
+integrate this persistent path and its clock/SDU handling into the reusable
+backend, then qualify longer runs, other ACL intervals and copy recovery.
+[Full implementation, intermediate failures and limits](reverse_engineering/acl_bis_audio.md).

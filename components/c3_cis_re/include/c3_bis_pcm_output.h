@@ -13,3 +13,7 @@ esp_err_t c3_bis_pcm_output_end(void);
  * underruns counts10ms silence writes when the PCM queue was empty, not proven
  * DMA starvation. No log in writer/ISR; call at a low cadence from normal task. */
 void c3_bis_pcm_output_log_progress(void);
+
+/* Single-producer task advisory; enables bounded backpressure before push.
+ * Not an ISR API and not a DMA presentation timestamp. */
+bool c3_bis_pcm_output_can_push(void);

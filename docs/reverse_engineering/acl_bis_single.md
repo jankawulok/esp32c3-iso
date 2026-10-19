@@ -2,7 +2,8 @@
 
 Status: **CONFIRMED — bounded BIS packet reception during live ACL**.
 The adjusted run also restored the constructor fields and released its lease. This is a default-off experiment,
-not continuous BIS/ACL support or a new public ISO capability.
+not a new public ISO capability. A later [bounded audio test](acl_bis_audio.md)
+played mono audio alongside ACL; normal receiver integration remains unfinished.
 
 ## Experiment
 
@@ -58,8 +59,8 @@ receipt or packet miss.
   without writing it, and verifies restoration of our constructor fields.
   This follows the existing sparse player's preservation of opaque+86; it does
   not assert that the field is disposable or safe to clear.
-- **UNKNOWN:** continuous coexistence, scheduler collisions beyond this one
-  observed gap, and saved-anchor drift tolerance.
+- **UNKNOWN:** sustained/dual-BIS coexistence and general saved-anchor drift
+  tolerance. A later bounded mono audio result is documented separately above.
 
 Do not interpret a successful queue retirement without a copied packet as BIS
 reception. Record `published`, `EOF`, `retired`, `fault`, `packets`, `good`,

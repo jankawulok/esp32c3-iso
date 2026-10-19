@@ -7,3 +7,9 @@ bool c3_acl_bis_single_retired(void);
 /* Existing native end wrapper brackets the qualified queue pop, not a new ABI. */
 unsigned c3_acl_bis_single_end_before(void);
 void c3_acl_bis_single_end_after(unsigned ticket);
+
+/* Task-only borrowed payload. Missing opportunity has length0. Consumer must
+ * copy immediately and return false to request a clean stop. Diagnostic only. */
+typedef bool (*c3_acl_bis_sink_t)(const uint8_t *,unsigned,uint16_t,void *);
+bool c3_acl_bis_stream_run(uint16_t,const c3_biginfo_t *,const c3_bis_plan_t *,
+    unsigned seconds,c3_acl_bis_sink_t,void *);

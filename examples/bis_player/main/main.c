@@ -621,8 +621,8 @@ gap_event(struct ble_gap_event *event, void *arg)
             if (ble_gap_conn_find(connection_handle, &desc) == 0 &&
                 desc.supervision_timeout < 400u) {
                 struct ble_gap_upd_params params = {
-                    .itvl_min = desc.conn_itvl,
-                    .itvl_max = desc.conn_itvl,
+                    .itvl_min = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?24u:desc.conn_itvl,
+                    .itvl_max = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?24u:desc.conn_itvl,
                     .latency = desc.conn_latency,
                     .supervision_timeout = 400u,
                     .min_ce_len = 0u,
@@ -769,6 +769,7 @@ start_advertising(void)
 #include "c3_acl_bis_single.h"
 #include "c3_sync_probe.h"
 #include "c3_bis_handoff.h"
+#include "acl_bis_audio_probe.h"
 static StaticTask_t single_tcb;
 static StackType_t single_stack[4096/sizeof(StackType_t)];
 static void single_bis_task(void *arg)
@@ -793,6 +794,10 @@ static void single_bis_task(void *arg)
     uint16_t handle=atomic_load(&single_acl_handle);
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGI(TAG,"Single BIS/ACL saved anchor age_us=%" PRId64,esp_timer_get_time()-saved_us);
+#if C3_CIS_RE_ACL_BIS_AUDIO_PROBE
+    bool audio_result=acl_bis_audio_probe(handle,&info,&plan);
+    ESP_LOGI(TAG,"BIS/ACL audio result=%u still_connected=%u",audio_result,atomic_load(&single_acl_handle)==handle);
+#else
     unsigned passed=0;
     for(unsigned attempt=0;attempt<16u;++attempt) {
         bool result=atomic_load(&single_acl_handle)==handle &&
@@ -804,6 +809,7 @@ static void single_bis_task(void *arg)
     }
     ESP_LOGI(TAG,"BIS/ACL bounded sequence passed=%u requested=16 still_connected=%u",
         passed,atomic_load(&single_acl_handle)==handle);
+#endif
 done:
     for(;;)vTaskSuspend(NULL);
 }
@@ -3051,7 +3057,7 @@ app_main(void)
     nimble_port_freertos_init(host_task);
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
     xTaskCreateStatic(single_bis_task,"c3_single",sizeof(single_stack),NULL,
-        tskIDLE_PRIORITY+2,single_stack,&single_tcb);
+        tskIDLE_PRIORITY+(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?8:2),single_stack,&single_tcb);
 #endif
 #if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
     run_dtm_rx_test();

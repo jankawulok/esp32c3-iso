@@ -1,4 +1,5 @@
 #include "c3_coex_calendar.h"
+#include "c3_acl_bis_gap.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +86,17 @@ static void run(uint32_t c,uint32_t f)
 }
 int main(void)
 {
+    /* Same safe gap expressed relative to current vs pending NEXT ACL anchor. */
+    assert(c3_acl_bis_gap_fits(10000,3200,60000));
+    assert(c3_acl_bis_gap_fits(-50000,3200,60000));
+    assert(!c3_acl_bis_gap_fits(-58000,3200,60000)); /* Previous ACL still busy. */
+    assert(!c3_acl_bis_gap_fits(-5000,3200,60000)); /* Too close to next ACL. */
+    assert(!c3_acl_bis_gap_fits(-60001,3200,60000)); /* No older extrapolation. */
+    assert(!c3_acl_bis_gap_fits(60000,3200,60000));
+    assert(!c3_acl_bis_gap_fits(10000,UINT32_MAX,60000));
+    assert(!c3_acl_bis_gap_fits(INT64_MAX,3200,60000));
+    assert(!c3_acl_bis_gap_fits(INT64_MIN,3200,60000));
+    assert(!c3_acl_bis_gap_fits(10000,3200,0));
     run(1000,123);run(0x0fffffffu,600);run(0,10);
     puts("coex_calendar: PASS (geometry only; no native admission)");
 }

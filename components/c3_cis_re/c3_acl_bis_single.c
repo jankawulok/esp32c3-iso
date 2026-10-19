@@ -6,6 +6,9 @@
 #include "c3_rx_deadline.h"
 #include "c3_start_values.h"
 #include "c3_bt_probe.h"
+#include "c3_bis_clock.h"
+#include "c3_acl_bis_gap.h"
+extern uint16_t lld_exp_sync_pos_tab[];
 #include "driver/gptimer.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -162,12 +165,20 @@ static int64_t difference(uint64_t a,uint64_t b)
     uint64_t d=(a+C3_BT_CLOCK_WRAP_HUS-b)%C3_BT_CLOCK_WRAP_HUS;
     return d>C3_BT_CLOCK_WRAP_HUS/2u?(int64_t)d-(int64_t)C3_BT_CLOCK_WRAP_HUS:(int64_t)d;
 }
-bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *cached)
+static bool run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *cached,
+    unsigned seconds,c3_acl_bis_sink_t sink,void *context)
 {
-    if(!info || !cached || atomic_exchange(&used,true) ||
+    const bool streaming=seconds!=0u;
+    if(!info || !cached || (streaming && (!sink || seconds>30u ||
+       info->iso_interval!=8u || info->max_sdu<100u)) || atomic_exchange(&used,true) ||
        !c3_activity_guard_acquire_acl_constructor(handle))return false;
+    int64_t until=esp_timer_get_time()+(int64_t)seconds*1000000;
+    unsigned iterations=0,received=0;bool consumer_ok=true;
+    c3_bis_clock_t clock={0};
+again:
     /* Rearm only after the preceding call proved retirement, quiesced its
-     * timer, restored our stores and released the lease. Failure keeps used. */
+     * timer alarm and restored our stores. Streaming retains its outer lease
+     * and enabled timer; a single-shot call releases both. Failure keeps used. */
     atomic_store(&published,false);atomic_store(&eof,false);
     atomic_store(&retired,false);atomic_store(&fault,false);
     memset(object,0,sizeof object);memset(program,0,sizeof program);
@@ -185,13 +196,17 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
         if(!c3_coex_acl_timing_capture(handle,&acl) || ble_gap_conn_find(handle,&desc))return false;
         uint64_t now=(uint64_t)acl.captured_coarse*625u+acl.captured_fine;
         plan=*cached;
-        if(!c3_bis_plan_advance(&plan,info,now,11000u))return false;
+        if(streaming) {
+            int32_t correction=(int32_t)clock.correction_hus;
+            plan.anchor_hus=(plan.anchor_hus+C3_BT_CLOCK_WRAP_HUS+correction)%C3_BT_CLOCK_WRAP_HUS;
+        }
+        if(!c3_bis_plan_advance(&plan,info,now,streaming?5000u:11000u))return false;
         uint64_t acl_anchor=(uint64_t)acl.scheduled_coarse*625u+acl.scheduled_fine;
         uint32_t interval=(uint32_t)desc.conn_itvl*2500u;
         for(unsigned sub=0;sub<plan.count;++sub) {
             uint64_t target=(plan.start_hus[sub]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
             int64_t offset=difference(target,acl_anchor);
-            if(offset<(int64_t)acl.duration_hus+2500 || offset+3000+2500>=interval || difference(target,now)<10000)continue;
+            if(!c3_acl_bis_gap_fits(offset,acl.duration_hus,interval) || difference(target,now)<(streaming?4000:10000))continue;
             anchor_c=target/625u;anchor_f=target%625u;
             ((uint8_t *)program)[24]=ACTIVITY;
             expected[11]=(saved[11]&~63u)|plan.channel[sub];
@@ -212,11 +227,13 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
     expected[12]=(expected[12]&0xff00u)|values.power_index;expected[13]=(1000u+37u)/2u;
     rx_base=call1(r_plf_funcs_p[47],0x1000u);
     if(rx_base<0x3fc80000u || rx_base>0x3fce0000u-200u)return false;
+    if(!timer) {
     gptimer_config_t cfg={.clk_src=GPTIMER_CLK_SRC_DEFAULT,.direction=GPTIMER_COUNT_UP,.resolution_hz=1000000};
     if(gptimer_new_timer(&cfg,&timer)!=ESP_OK)return false;
     const gptimer_event_callbacks_t callbacks={.on_alarm=deadline};
     if(gptimer_register_event_callbacks(timer,&callbacks,NULL)!=ESP_OK ||
        gptimer_enable(timer)!=ESP_OK || gptimer_start(timer)!=ESP_OK)return false;
+    }
     memcpy(object+4,&anchor_c,4);memcpy(object+8,&anchor_f,4);
     uint32_t duration=3000,start_word=(uintptr_t)start,cancel_word=(uintptr_t)canceled;
     memcpy(object+16,&duration,4);object[20]=1;object[21]=0x60;object[22]=5;
@@ -226,7 +243,7 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
     ((uint8_t *)program)[24]=ACTIVITY;((uint8_t *)program)[26]=1;
     /* Configuration and timer setup must not consume the publication lead. */
     uint32_t c,f;time_read(&c,&f);
-    if(difference((uint64_t)anchor_c*625u+anchor_f,(uint64_t)c*625u+f)<6000 ||
+    if(difference((uint64_t)anchor_c*625u+anchor_f,(uint64_t)c*625u+f)<(streaming?3000:6000) ||
        !c3_activity_guard_acl_radio_ready())return false;
     portENTER_CRITICAL(&mux);
     bool valid=record[1]==observation.targets[0].native_identity;
@@ -240,26 +257,22 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
     __asm__ volatile("call r_sch_arb_insert":"+r"(a0)::
         "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     uint32_t insert=a0;
-    ESP_LOGI("c3_acl_bis_single","anchor=%" PRIu32 ",%" PRIu32 " sub=%u channel=%u AA=%08" PRIx32 " CRC=%06" PRIx32 " control=%04x id=%04x phy=%04x channel_raw=%04x window=%04x mode=%08" PRIx32,
+    if(!streaming)ESP_LOGI("c3_acl_bis_single","anchor=%" PRIu32 ",%" PRIu32 " sub=%u channel=%u AA=%08" PRIx32 " CRC=%06" PRIx32 " control=%04x id=%04x phy=%04x channel_raw=%04x window=%04x mode=%08" PRIx32,
         anchor_c,anchor_f,selected_sub,expected[11]&63u,plan.access_address,plan.crc_init,
         expected[0],expected[1],expected[2],expected[11],expected[13],*(volatile uint32_t *)0x60031000u);
-    for(unsigned i=0;i<100u && !atomic_load(&retired) && !atomic_load(&fault);++i)vTaskDelay(pdMS_TO_TICKS(5));
-    ESP_LOGI("c3_acl_bis_single","insert=%" PRIu32 " published=%u EOF=%u retired=%u fault=%u packets=%" PRIu32 " good=%" PRIu32 " copied=%u deadline=%" PRIu32 "/%" PRIu32,
+    for(unsigned i=0;i<500u && !atomic_load(&retired) && !atomic_load(&fault);++i)vTaskDelay(pdMS_TO_TICKS(streaming?1:5));
+    if(!streaming || atomic_load(&fault))ESP_LOGI("c3_acl_bis_single","insert=%" PRIu32 " published=%u EOF=%u retired=%u fault=%u packets=%" PRIu32 " good=%" PRIu32 " copied=%u deadline=%" PRIu32 "/%" PRIu32,
         insert,atomic_load(&published),atomic_load(&eof),atomic_load(&retired),atomic_load(&fault),packets,good,copied,deadline_calls,deadline_writes);
-    if(copied)ESP_LOG_BUFFER_HEX("c3_acl_bis_single",payload,copied<16u?copied:16u);
+    if(copied && !streaming)ESP_LOG_BUFFER_HEX("c3_acl_bis_single",payload,copied<16u?copied:16u);
     if(insert || !c3_activity_guard_retire_acl_single())return false;
-    if(gptimer_set_alarm_action(timer,NULL)!=ESP_OK || gptimer_stop(timer)!=ESP_OK ||
-       gptimer_disable(timer)!=ESP_OK || gptimer_del_timer(timer)!=ESP_OK) {
-        atomic_store(&fault,true);return false;
-    }
-    timer=NULL;
+    if(gptimer_set_alarm_action(timer,NULL)!=ESP_OK)return false;
     portENTER_CRITICAL(&mux);
-    /* Two packet-bearing runs observed only this opaque tail transition.
-     * Preserve it as the sparse player does; do not invent a clearing store.
-     * Other tail changes still retain ownership for analysis. */
+    /* Qualified EOF observations include both0000->0100 after RX and
+     * 0100->0000 later in a stream. Preserve these opaque values without
+     * assigning bit semantics or writing them. Reject all other tail changes. */
     uint16_t opaque86=record[43];
     bool tail_ok=opaque86==saved[43] ||
-        (good && saved[43]==0u && opaque86==0x0100u);
+        ((saved[43]==0u || saved[43]==0x0100u) && (opaque86==0u || opaque86==0x0100u));
     valid=tail_ok;for(unsigned i=0;i<45u;++i) {
         /* Native RX counters74/76/78 may advance while hardware owns record. */
         if(i!=37u && i!=38u && i!=39u && i!=43u && record[i]!=expected[i])valid=false;
@@ -269,14 +282,42 @@ bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis
     }
     for(unsigned i=0;i<45u && valid;++i)valid=record[i]==(i==43u?opaque86:saved[i]);
     portEXIT_CRITICAL(&mux);
-    ESP_LOGI("c3_acl_bis_single","opaque86 preserved=%04x->%04x accepted=%u",saved[43],opaque86,tail_ok);
+    if(!streaming)ESP_LOGI("c3_acl_bis_single","opaque86 preserved=%04x->%04x accepted=%u",saved[43],opaque86,tail_ok);
     if(!valid) {
         for(unsigned i=0;i<45u;++i)if(record[i]!=expected[i])
             ESP_LOGE("c3_acl_bis_single","backing delta offset=%u expected=%04x observed=%04x saved=%04x",2u*i,expected[i],record[i],saved[i]);
         return false;
     }
+    ++iterations;if(good)++received;
+    if(streaming) {
+        if(iterations%100u==0u)ESP_LOGI("c3_acl_bis_single","stream progress opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32,
+            iterations,received,iterations-received,clock.accepted,clock.rejected);
+        /* Same descriptor timestamp decoding as the qualified player observer.
+         * Error is relative to this selected (250us early) receive anchor. */
+        if(good && !(packet_words[5]&0xf000u) &&
+           (packet_words[6]&1023u)<625u && (packet_words[3]>>14)==1u) {
+            uint32_t pc=packet_words[4]|((uint32_t)packet_words[5]<<16);
+            int32_t pf=624-(packet_words[6]&1023u)-2*(int32_t)lld_exp_sync_pos_tab[1];
+            if(pf<0){pf+=625;pc=(pc-1u)&0x0fffffffu;}
+            int64_t error=difference((uint64_t)pc*625u+pf,(uint64_t)anchor_c*625u+anchor_f);
+            if(error>=-2000 && error<=2000)
+                (void)c3_bis_clock_observe(&clock,plan.event_counter,(int32_t)error,clock.correction_hus);
+        }
+        consumer_ok=sink(good?payload:NULL,good?copied:0u,plan.event_counter,context);
+        if(consumer_ok && esp_timer_get_time()<until && c3_activity_guard_acl_radio_ready())goto again;
+    }
+    if(gptimer_stop(timer)!=ESP_OK || gptimer_disable(timer)!=ESP_OK ||
+       gptimer_del_timer(timer)!=ESP_OK){atomic_store(&fault,true);return false;}
+    timer=NULL;
     bool released=c3_activity_guard_abort_acl_unstarted();
     ESP_LOGI("c3_acl_bis_single","backing_restored=%u lease_released=%u",valid,released);
     if(released)atomic_store_explicit(&used,false,memory_order_release);
-    return released && good>0;
+    if(streaming)ESP_LOGI("c3_acl_bis_single","stream clean=%u opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32 " correction_hus=%" PRId32 " consumer=%u",
+        released,iterations,received,iterations-received,clock.accepted,clock.rejected,(int32_t)clock.correction_hus,consumer_ok);
+    return released && consumer_ok && received>0;
 }
+bool c3_acl_bis_single_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p)
+{ return run(h,i,p,0u,NULL,NULL); }
+bool c3_acl_bis_stream_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p,
+    unsigned seconds,c3_acl_bis_sink_t sink,void *context)
+{ return seconds && run(h,i,p,seconds,sink,context); }

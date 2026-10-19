@@ -453,3 +453,12 @@ stopping on the first failure or packet miss. Reuse requires verified queue
 retirement, successful timer teardown, restoration and lease release.
 It does not enable continuous coexistence or change the official API coverage.
 Keep it disabled for playback. [Ownership and hardware-test status](reverse_engineering/acl_bis_single.md).
+
+### Bounded audio with ACL diagnostic
+
+`C3_CIS_RE_ACL_BIS_AUDIO_PROBE` (defaultOFF) requires ACL_BIS_SINGLE_PROBE,
+I2S and LC3. It uses the known nRF mono BIS1 profile, requests a30ms ACL interval,
+and plays for20seconds with persistent timer/lease, clock tracking and a static
+encoded worker ring. A bounded hardware test passed; the normal ISO API/BAP
+receiver still requires ACL idle. This is not a new official API capability or
+production stereo coexistence. [Result, failures fixed and remaining work](reverse_engineering/acl_bis_audio.md).
