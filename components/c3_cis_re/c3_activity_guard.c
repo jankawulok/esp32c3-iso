@@ -38,11 +38,11 @@ static uint32_t radio_generation;
 static bool radio_candidate(const c3_coex_identity_t *s,uint16_t handle)
 {
     c3_coex_backing_plan_t plan;
-    if(!c3_coex_freeze_candidate(s,handle) ||
-       c3_coex_backing_plan(s,handle,7u,&plan)!=C3_COEX_PLAN_OK)return false;
+    uint8_t activities[7];
+    if(!c3_coex_freeze_candidate(s,handle))return false;
     for(unsigned i=0;i<7u;i++)
-        if(plan.activity[i]!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i))return false;
-    return true;
+        activities[i]=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i);
+    return c3_coex_backing_ordered(s,handle,activities,7u,&plan)==C3_COEX_PLAN_OK;
 }
 bool c3_activity_guard_acquire_acl_radio(uint16_t handle)
 {

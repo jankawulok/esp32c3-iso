@@ -1190,3 +1190,17 @@ existing diagnostic unused-function warnings). Details:
 Installed diagnostic imageab3d9813d9a5349418d16308e93df6b619f55b4adf445f8fcdc37a50f0eaf982,
 not playback. Disable START_VALUES/ACL_QUEUE/PAIR/NOOP/LARGE_GATT_READ and CMake
 ACL_IDENTITY before speaker builds. Raw logs/binaries excluded from Git.
+
+## 2026-10-19 — Ordered backing-map validation
+
+CONFIRMED source bug: the lease candidate compared ascending free IDs with job
+order, incorrectly rejecting map2's permutation for an observed ACL ID1. Added
+transactional ordered-map validation, used by the existing candidate and optional
+read-only layout diagnostics. All native ownership/retirement checks and map3
+firmware admission gates remain. Host scope tests now cover map2/ACL1 and
+map3/ACL2; pure map tests exercise all layouts/ACL exclusions. Full host gate,
+target build and diff checkPASS. No new incremental build warnings/errors.
+No C3 serial port today: no flash or hardware result. Last installed firmware
+remains the scratch-query diagnostic, not playback. New build54e8ecbf35bb6bcd733ab3d4fbd1977fff59cd15362703c45625aa9393179e7a
+is unflashed. Next: live read-only layout verdict and bounded unstarted backing
+scope when hardware is available. [Evidence/limits](reverse_engineering/acl_backing_order.md).

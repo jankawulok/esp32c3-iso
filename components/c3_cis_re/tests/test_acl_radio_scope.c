@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "../c3_activity_guard.c"
 void poll_test_log(const char *fmt,...){(void)fmt;}
+static const uint16_t acl_id=C3_CIS_RE_DUAL_RECORD_BASE==2 ? 1u : 2u;
 static TaskHandle_t current=(TaskHandle_t)1;
 static bool isr,idle=true,released=true,retired=true,changed,failed;
 static bool barrier_ok=true,publish_after_allocator,published;
@@ -20,21 +21,21 @@ uint32_t c3_rx_owner_generation(void){return generation;}
 bool c3_radio_callback_probe_stop_retired(void){return retired;}
 unsigned __real_r_llm_activity_free_get(uint8_t *id){native_calls++;*id=3;return 0;}
 bool c3_coex_acl_barrier(uint16_t handle)
-{assert(handle==2);if(publish_after_allocator)published=true;return barrier_ok;}
+{assert(handle==acl_id);if(publish_after_allocator)published=true;return barrier_ok;}
 bool c3_coex_identity_capture(uint16_t handle,c3_coex_identity_t *s)
 {
     *s=(c3_coex_identity_t){.count=9,.flags=7,.manager=0x3fcb0000,
-        .link_env=0x3fcb1000,.record=0x3fcb2000,.link_id=2,.record_id=0x802,
-        .link_mask=4,.access_address=0x12345678,.crc_init=0xabcdef};
-    s->states[0]=6;s->states[2]=9;s->event_counter=(uint16_t)++captures;
-    if(published)s->states[1]=1;
+        .link_env=0x3fcb1000,.record=0x3fcb2000,.link_id=(uint8_t)acl_id,.record_id=(uint16_t)(0x800u|acl_id),
+        .link_mask=(uint16_t)(1u<<acl_id),.access_address=0x12345678,.crc_init=0xabcdef};
+    s->states[0]=6;s->states[acl_id]=9;s->event_counter=(uint16_t)++captures;
+    if(published)s->states[3]=1;
     if(changed)s->access_address++;
-    return handle==2 && !failed;
+    return handle==acl_id && !failed;
 }
 int main(void)
 {
     uint8_t id=99;
-    assert(c3_activity_guard_acquire_acl_radio(2));
+    assert(c3_activity_guard_acquire_acl_radio(acl_id));
     assert(c3_activity_guard_acl_radio_owned() && c3_activity_guard_acl_radio_ready());
     assert(__wrap_r_llm_activity_free_get(&id)==7 && id==9 && !native_calls);
     assert(!c3_activity_guard_release(true)); /* Old stop receipt is insufficient. */
@@ -46,7 +47,7 @@ int main(void)
     failed=true;assert(!c3_activity_guard_acl_radio_ready());failed=false;
     assert(c3_activity_guard_abort_acl_unstarted());
     assert(!atomic_load(&active_count) && !owner);
-    assert(c3_activity_guard_acquire_acl_radio(2));
+    assert(c3_activity_guard_acquire_acl_radio(acl_id));
     assert(c3_activity_guard_claim_acl_radio());
     assert(!c3_activity_guard_claim_acl_radio() && !c3_activity_guard_abort_acl_unstarted());
     assert(!c3_activity_guard_release(true)); /* generation7 old retirement. */
@@ -57,17 +58,17 @@ int main(void)
     assert(!c3_activity_guard_release(false) && c3_activity_guard_release(true));
     assert(!atomic_load(&active_count) && !owner && !acl_radio && !radio_claimed);
     assert(__wrap_r_llm_activity_free_get(&id)==0 && native_calls==1);
-    released=false;assert(!c3_activity_guard_acquire_acl_radio(2));released=true;
-    idle=false;assert(!c3_activity_guard_acquire_acl_radio(2));idle=true;
-    isr=true;assert(!c3_activity_guard_acquire_acl_radio(2));isr=false;
-    atomic_store(&in_flight,1);assert(!c3_activity_guard_acquire_acl_radio(2));atomic_store(&in_flight,0);
+    released=false;assert(!c3_activity_guard_acquire_acl_radio(acl_id));released=true;
+    idle=false;assert(!c3_activity_guard_acquire_acl_radio(acl_id));idle=true;
+    isr=true;assert(!c3_activity_guard_acquire_acl_radio(acl_id));isr=false;
+    atomic_store(&in_flight,1);assert(!c3_activity_guard_acquire_acl_radio(acl_id));atomic_store(&in_flight,0);
     assert(!atomic_load(&active_count));
-    assert(!c3_activity_guard_acquire_acl_radio(1));
-    barrier_ok=false;assert(!c3_activity_guard_acquire_acl_radio(2));barrier_ok=true;
+    assert(!c3_activity_guard_acquire_acl_radio(acl_id==1u?2u:1u));
+    barrier_ok=false;assert(!c3_activity_guard_acquire_acl_radio(acl_id));barrier_ok=true;
     assert(!atomic_load(&active_count));
-    publish_after_allocator=true;assert(!c3_activity_guard_acquire_acl_radio(2));
+    publish_after_allocator=true;assert(!c3_activity_guard_acquire_acl_radio(acl_id));
     assert(!atomic_load(&active_count));publish_after_allocator=published=false;
-    assert(c3_activity_guard_acquire_acl_radio(2));
+    assert(c3_activity_guard_acquire_acl_radio(acl_id));
     generation++;assert(!c3_activity_guard_abort_acl_unstarted());generation--;
     assert(c3_activity_guard_abort_acl_unstarted());
     puts("ACL radio scope: PASS (native work modeled, no radio)");

@@ -18,11 +18,12 @@ with tempfile.TemporaryDirectory(prefix='c3-activity-guard-') as d:
         str(r/'tests/test_acl_activity_guard.c'),str(r/'c3_coex_identity.c'),'-o',acl_binary],check=True)
     subprocess.run([acl_binary],check=True)
 
-    radio=str(Path(d)/'radio')
-    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
-        '-DC3_CIS_RE_ACTIVITY_ALLOC_GUARD=1','-DC3_CIS_RE_ACL_RADIO_SCOPE=1',
-        '-DC3_CIS_RE_DUAL_RECORD_BASE=3','-DC3_CIS_RE_DUAL_BIS_RECOVERY=1',
-        *['-I'+str(r/p) for p in ('tests/controller_poll_stubs','tests/host','include')],
-        str(r/'tests/test_acl_radio_scope.c'),str(r/'c3_coex_identity.c'),
-        str(r/'c3_radio_jobs.c'),'-o',radio],check=True)
-    subprocess.run([radio],check=True)
+    for base in (2,3):
+        radio=str(Path(d)/f'radio{base}')
+        subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
+            '-DC3_CIS_RE_ACTIVITY_ALLOC_GUARD=1','-DC3_CIS_RE_ACL_RADIO_SCOPE=1',
+            f'-DC3_CIS_RE_DUAL_RECORD_BASE={base}','-DC3_CIS_RE_DUAL_BIS_RECOVERY=1',
+            *['-I'+str(r/p) for p in ('tests/controller_poll_stubs','tests/host','include')],
+            str(r/'tests/test_acl_radio_scope.c'),str(r/'c3_coex_identity.c'),
+            str(r/'c3_radio_jobs.c'),'-o',radio],check=True)
+        subprocess.run([radio],check=True)

@@ -29,6 +29,26 @@ c3_coex_plan_result_t c3_coex_backing_plan(const c3_coex_identity_t *s,
     return C3_COEX_PLAN_OK;
 }
 
+c3_coex_plan_result_t c3_coex_backing_ordered(const c3_coex_identity_t *s,
+    uint16_t handle,const uint8_t *activities,unsigned jobs,c3_coex_backing_plan_t *out)
+{
+    if(!activities || !out)return C3_COEX_PLAN_ARGUMENT;
+    c3_coex_backing_plan_t available;
+    c3_coex_plan_result_t rc=c3_coex_backing_plan(s,handle,jobs,&available);
+    if(rc!=C3_COEX_PLAN_OK)return rc;
+    c3_coex_backing_plan_t ordered={0};
+    for(unsigned job=0;job<jobs;++job) {
+        unsigned id=activities[job];
+        if(!id || id>=s->count || s->states[id] ||
+           (s->link_mask&(1u<<id)) || (ordered.mask&(1u<<id)))return C3_COEX_PLAN_MAP;
+        ordered.activity[job]=(uint8_t)id;
+        ordered.mask|=(uint16_t)(1u<<id);
+        ++ordered.count;
+    }
+    *out=ordered;
+    return C3_COEX_PLAN_OK;
+}
+
 bool c3_coex_freeze_candidate(const c3_coex_identity_t *s, uint16_t handle)
 {
     c3_coex_backing_plan_t plan;

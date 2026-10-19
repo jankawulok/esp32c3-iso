@@ -33,10 +33,17 @@ typedef struct {
 } c3_coex_backing_plan_t;
 typedef enum {
     C3_COEX_PLAN_OK, C3_COEX_PLAN_ARGUMENT, C3_COEX_PLAN_IDENTITY,
-    C3_COEX_PLAN_TEMPLATE, C3_COEX_PLAN_CAPACITY
+    C3_COEX_PLAN_TEMPLATE, C3_COEX_PLAN_CAPACITY, C3_COEX_PLAN_MAP
 } c3_coex_plan_result_t;
 c3_coex_plan_result_t c3_coex_backing_plan(const c3_coex_identity_t *snapshot,
     uint16_t handle, unsigned jobs, c3_coex_backing_plan_t *plan);
+
+/* Validate caller job ordering against the same observed free backing. A valid
+ * permutation need not match ascending proposal order. Transactional output;
+ * this is still observation only, never an allocator lease or admission. */
+c3_coex_plan_result_t c3_coex_backing_ordered(const c3_coex_identity_t *snapshot,
+    uint16_t handle, const uint8_t *activities, unsigned jobs,
+    c3_coex_backing_plan_t *plan);
 
 /* Exact observed manager shape for an allocator-only experiment: stopped scan0,
  * one established ACL raw state9, no other activity. Not radio admission. */

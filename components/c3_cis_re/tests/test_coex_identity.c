@@ -86,5 +86,43 @@ int main(void)
     s.crc_init=1;assert(!c3_coex_same_acl(&s,&original,2));s=original;
     s.link_env+=4;assert(!c3_coex_same_acl(&s,&original,2));
     assert(!c3_coex_same_acl(NULL,&original,2));
+    /* Physical record availability is independent of job ordering. Validate
+     * all existing layouts against every potential non-template ACL ID. */
+    for(unsigned acl=1u;acl<9u;++acl)for(unsigned base=1u;base<=3u;++base) {
+        uint8_t ids[7];bool conflict=false;
+        s=fixture(acl);
+        for(unsigned i=0;i<7u;++i) {
+            ids[i]=c3_radio_jobs_dual_activity(base,i);
+            conflict|=ids[i]==acl;
+        }
+        c3_coex_backing_plan_t ordered,before;
+        memset(&ordered,0xa5,sizeof ordered);before=ordered;
+        c3_coex_plan_result_t rc=c3_coex_backing_ordered(&s,acl,ids,7,&ordered);
+        assert(rc==(conflict?C3_COEX_PLAN_MAP:C3_COEX_PLAN_OK));
+        if(conflict)assert(!memcmp(&ordered,&before,sizeof ordered));
+        else {
+            assert(ordered.count==7 && !memcmp(ordered.activity,ids,7));
+            assert(!(ordered.mask&(1u<<acl)));
+        }
+    }
+    uint8_t map2[7]={2,3,8,4,5,6,7};
+    s=fixture(1);
+    assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_OK);
+    assert(plan.mask==0x1fc && !memcmp(plan.activity,map2,7));
+    /* Extra free backing does not force the ascending planner's subset. */
+    s.count=10;map2[2]=9;
+    assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_OK);
+    map2[2]=8;
+    c3_coex_backing_plan_t before=plan;
+    map2[1]=2;
+    assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_MAP);
+    assert(!memcmp(&plan,&before,sizeof plan));map2[1]=3;
+    map2[2]=0;assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_MAP);
+    map2[2]=10;assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_MAP);
+    map2[2]=8;s.states[8]=14;
+    assert(c3_coex_backing_ordered(&s,1,map2,7,&plan)==C3_COEX_PLAN_MAP);
+    assert(c3_coex_backing_ordered(&s,1,NULL,7,&plan)==C3_COEX_PLAN_ARGUMENT);
+    assert(c3_coex_backing_ordered(&s,1,map2,7,NULL)==C3_COEX_PLAN_ARGUMENT);
+    assert(c3_coex_backing_ordered(NULL,1,map2,7,&plan)==C3_COEX_PLAN_ARGUMENT);
     puts("coex_identity: PASS (read-only proposal, no admission)");
 }

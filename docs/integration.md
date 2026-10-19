@@ -404,3 +404,8 @@ It deliberately does not launch playback. See
 to template0/format29. It never publishes a radio event; production start is
 unchanged. Optional scheduler START_VALUES probe is diagnostic-only and stays
 off for playback. See [write-set audit](reverse_engineering/bis_start_write_set.md).
+
+`c3_coex_backing_ordered` validates a proposed job ordering against an observed
+ACL/free-state snapshot. It grants no reservation or radio permission. Known
+layout logging is diagnostic only; map2 live scope remains gated. See
+[backing order](reverse_engineering/acl_backing_order.md).

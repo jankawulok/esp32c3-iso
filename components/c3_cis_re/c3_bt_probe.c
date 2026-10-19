@@ -11,6 +11,9 @@
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
 #include "c3_coex_identity.h"
 #include "c3_acl_timing.h"
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+#include "c3_radio_jobs.h"
+#endif
 #endif
 #if CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE || \
     CONFIG_C3_CIS_RE_KERNEL_LLCP_RX_DELEGATE_PROBE
@@ -508,6 +511,16 @@ log_task(void *arg)
                 ESP_LOGI(TAG,"coex proposed backing result=%u mask=%03x IDs=%u/%u/%u/%u/%u/%u/%u (not admission)",
                     (unsigned)rc,plan.mask,plan.activity[0],plan.activity[1],plan.activity[2],
                     plan.activity[3],plan.activity[4],plan.activity[5],plan.activity[6]);
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+                for(unsigned base=1u;base<=3u;++base) {
+                    uint8_t activities[7];c3_coex_backing_plan_t ordered={0};
+                    for(unsigned i=0;i<7u;++i)activities[i]=c3_radio_jobs_dual_activity(base,i);
+                    c3_coex_plan_result_t verdict=c3_coex_backing_ordered(s,record.hci_handle,
+                        activities,7u,&ordered);
+                    ESP_LOGI(TAG,"coex layout=%u result=%u mask=%03x (observation only)",
+                        base,(unsigned)verdict,ordered.mask);
+                }
+#endif
             }
 #endif
             uint32_t free_stack_bytes =
