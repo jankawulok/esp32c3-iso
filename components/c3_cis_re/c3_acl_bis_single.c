@@ -31,7 +31,7 @@ static DRAM_ATTR _Alignas(4) uint8_t object[132];
 static DRAM_ATTR _Alignas(4) uint32_t program[8];
 static DRAM_ATTR portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR atomic_bool published,eof,retired,fault,used;
-static DRAM_ATTR uintptr_t rx_base;
+static DRAM_ATTR uintptr_t rx_base,et_base;
 static DRAM_ATTR uint32_t anchor_c,anchor_f,removal,packets,good,deadline_calls,deadline_writes;
 static DRAM_ATTR uint16_t packet_words[10];
 static DRAM_ATTR uint8_t payload[200];
@@ -54,7 +54,7 @@ static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
 /* Rolling recent history. Masking serializes producers and task stop on C3.
  * Freeze on observed ownership disagreement; this grants no radio permission. */
 #define TRANSITION_DEPTH 64u
-static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1,flags; }
+static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1,flags,et_head,et_next,et_masks; }
     transitions[TRANSITION_DEPTH];
 static DRAM_ATTR unsigned transition_count;
 static DRAM_ATTR bool transition_stopped,transition_disagreement;
@@ -73,6 +73,26 @@ void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1
         bool published_now=atomic_load(&published),eof_now=atomic_load(&eof);
         transitions[n].flags=(valid?1u:0u)|(published_now?2u:0u)|(eof_now?4u:0u);
         transitions[n].arg0=arg0;transitions[n].arg1=arg1;
+        transitions[n].et_head=transitions[n].et_next=UINT32_MAX;
+        transitions[n].et_masks=0;
+        uintptr_t base=et_base;
+        if(base>=0x3fc80000u && base<=0x3fce0000u-256u) {
+            uint32_t masks=0;
+            for(unsigned j=0;j<16u;++j) {
+                unsigned state=(*(volatile uint16_t *)(base+16u*j)>>3)&7u;
+                if(state==2u)masks|=1u<<j;
+                if(state==1u)masks|=1u<<(j+16u);
+            }
+            transitions[n].et_masks=masks;
+            if(q<16u) {
+                unsigned next=(q+1u)&15u;
+                transitions[n].et_head=*(volatile uint16_t *)(base+16u*q)|
+                    ((uint32_t)*(volatile uint16_t *)(base+16u*q+8u)<<16);
+                transitions[n].et_next=*(volatile uint16_t *)(base+16u*next)|
+                    ((uint32_t)*(volatile uint16_t *)(base+16u*next+8u)<<16);
+                transitions[n].flags|=8u;
+            }
+        }
         ++transition_count;
         if(valid && published_now && !eof_now &&
            transitions[n].callback==program[0] && transitions[n].token==TOKEN &&
@@ -98,6 +118,8 @@ void c3_acl_bis_transition_drain(void)
             n,transitions[i].kind,transitions[i].c,transitions[i].f,
             transitions[i].active,transitions[i].queue,transitions[i].callback,
             transitions[i].token,transitions[i].arg0,transitions[i].arg1,transitions[i].flags);
+        ESP_LOGI("c3_acl_et","n=%u head=%08" PRIx32 " next=%08" PRIx32 " raw2/raw1_masks=%08" PRIx32,
+            n,transitions[i].et_head,transitions[i].et_next,transitions[i].et_masks);
     }
 }
 static bool IRAM_ATTR queue_owned(void)
@@ -295,6 +317,8 @@ again:
     expected[6]=(uint16_t)plan.access_address;expected[7]=(uint16_t)(plan.access_address>>16);
     expected[8]=(uint16_t)plan.crc_init;expected[9]=(expected[9]&0xff00u)|(plan.crc_init>>16);
     expected[12]=(expected[12]&0xff00u)|values.power_index;expected[13]=(1000u+37u)/2u;
+    et_base=call1(r_plf_funcs_p[47],0u);
+    if(et_base<0x3fc80000u || et_base>0x3fce0000u-256u)return false;
     rx_base=call1(r_plf_funcs_p[47],0x1000u);
     if(rx_base<0x3fc80000u || rx_base>0x3fce0000u-200u)return false;
     if(!timer) {

@@ -1584,3 +1584,21 @@ ISO backend still requires ACL idle. Evidence/hashes in ownership investigation.
 Normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
 restored after both tests. Short observation reached1398valid/BIS,loss0/0,
 decode_errors0,scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed.
+
+
+## 2026-10-19 — exchange-memory state attribution
+
+Added read-only mapped hardware slot word0/backing-reference and raw1/raw2 masks
+to the rolling diagnostic trace; fixed buffer3328B. No global-stop/guard changes.
+20s BIS+ACL:1977valid,2selected misses+22unscheduled gaps=24PLC,decoder errors/
+drops/stale0;radio/worker/lease clean. Mac155 GATT reads,connected at end.
+I2S drops/errors0,underrun counter2. Diagnostic build/host gatePASS.
+Retained64 records correlate ACL ref022d and BIS ref025a;raw1 after ACL staging,
+raw2 singleton at RX/deadline,raw3 at EOF entry. LIKELY executing-slot indicator,
+not a stop receipt: all retained nonempty queues had count1;multiple outstanding
+entries and error transition behavior remainUNKNOWN. Full hashes and limits in
+ownership investigation. Normal stereo restored after diagnostic.
+
+Restored normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211;
+short observation998valid/BIS,loss0/0,decode_errors0,scheduler fault0,I2S drops/
+errors0,underrun counter1. Serial closed; no full-duration regression claimed.

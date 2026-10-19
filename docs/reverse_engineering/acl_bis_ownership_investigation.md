@@ -368,3 +368,79 @@ central SHA256 `01fa17b170948dfd77b8f1b35e84ad1a596a29608adceb72478934b51bc69f26
 Normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
 restored after both tests. Short observation reached1398valid/BIS,loss0/0,
 decode_errors0,scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed.
+
+
+## Read-only exchange-memory state attribution probe
+
+The next diagnostic adds native-indexed16-byte exchange-memory observations to
+each rolling transition. Mapping uses the existing evidence-backed PLF+188
+machine shim with offset0, cached in task setup and validated as a256-byte RAM
+range. It never changes the mapping or slot words. Recorded packed words contain
+head/next halfword+0 in low16 and backing-reference halfword+8 in high16; a
+separate word contains masks of raw state2 (low16) and raw state1 (high16) across
+all16 slots. Component flagbit3 marks available mapped observations. This is
+ordinary sequential sampling: hardware may change between reads, so neither the
+masks nor queue sample are an atomic hardware ownership receipt.
+
+Static basis: pinned sch_prog.o RX handler+16..34 indexes the consumer slot and
+reads `(halfword0>>3)&6`; end handler uses `(halfword0>>3)&7` as already recorded.
+ET reset+80..9c reads the same three bits; raw2 at+12e..15c is rewritten to raw4,
+then invokes the end handler viaIP+0x904 at+160..170. Other paths rewrite raw0/1
+to raw6 and invoke skip. This supports measuring state transitions, not naming
+raw2 as current/running or authorizing a global stop. The observed reset helper
+is conditional on its native reset flag, not a normal-event state specification.
+
+Backing references are independently established by packer writes: expected
+activity2 reference `(1024+90*2)/2 = 0x025a`; activity1 reference0x022d. A reference
+identifies storage used by a slot, not proof that the hardware is executing it.
+No stop/retirement policy changes in this step. Ring storage grows to3328bytes;
+new work is bounded RAM reads/stores only, with task logging after stop.
+
+
+### Hardware-state live result
+
+20s conservative run,image SHA256
+`f177ffdae6e37ce60350b88104dd61c4a28435e863f10f142b75f53c6399a557`:
+1979selected/1977received,2selected misses+22unscheduled gaps=24PLC;
+clock1977accepted/0rejected,correction-1167HUS. Selected copies1/2/3=
+1317/150/510. Decoder errors/drops/stale0,radio/worker/backing/lease clean.
+Mac155 reads of255bytes/28s,connected at end. I2S drops/errors0,underruns2.
+Recorder18584 transitions,retained64,disagreement0. Added observer cost and
+phase-dependent skips are not isolated by this one run; do not claim a latency
+or loss-rate improvement. Callback code remains IRAM-resident; host gatePASS.
+
+All64 retained records paired with mapped hardware observations. Sampled ACL
+post-programming(kind2):2 records,head raw1,reference022d,exactly one raw1 slot.
+Sampled ACL RX/TX frame boundaries:raw2 with reference022d,singleton raw2 mask
+matching consumer. BIS RX callbacks:6 records at raw2,reference025a,singleton
+raw2 matching consumer. BIS deadlines:6 raw2 records with same singleton match.
+All8 programmer-end entry records show raw3,with022d for2ACL and025a for6BIS.
+No other raw2 slot was sampled at those points. Completion return includes one
+additional BIS event whose entry preceded the retained window.
+
+**LIKELY:** raw1 represents staged/pre-anchor work and raw2 represents active
+execution,while raw3 is compatible with idle/completed records. **CONFIRMED:**
+these raw values and backing-reference correlations occurred at those callback
+boundaries. **UNKNOWN:** whether raw2 is a sufficient/exclusive hardware-current
+receipt with multiple entries outstanding,or during the failed transition.
+Every nonempty retained queue count was1. Sequential reads and a tiny retained
+window cannot prove uniqueness for the full run. No new abort permission given.
+
+Serial SHA256 `dcfbc8027332e99496908d860c9e7d79a47b9029a17d013d8cdb504e64a940cc`;
+central SHA256 `e2705a253740ddfdd6ccfc7080f5a9f9e7fbf80238ed4b1fde48c7ed931390a0`.
+Next useful evidence is a native two-entry queue observation showing staged and
+executing slots simultaneously,without first relaxing abort permission or blindly
+changing guard values. Include baseband error-transition correlation if naturally
+observed; do not suppress asserts or deliberately reuse unretired storage.
+
+
+A useful non-destructive follow-up source is the normal stereo player's existing
+multi-subevent programmer queue. Observe that already-qualified queue read-only
+rather than creating a new overlapping ACL/BIS activity. It can test whether
+raw1 staged slots coexist with a unique raw2 slot,including near EOF/next-anchor
+boundaries. Even a positive result does not alone authorize global bit26 while
+sharing ACL; correlate record references,consumer advancement and fault cases.
+
+Restored normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211;
+short observation998valid/BIS,loss0/0,decode_errors0,scheduler fault0,I2S drops/
+errors0,underrun counter1. Serial closed; no full-duration regression claimed.
