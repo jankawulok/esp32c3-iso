@@ -28,7 +28,7 @@ static bool output(const uint8_t *p,unsigned length,bool good)
 }
 static void worker(void *arg)
 {
-    (void)arg;bool have=false;uint16_t last=0;
+    (void)arg;bool have=false;uint16_t last=0;unsigned reported=0;
     while(!atomic_load(&stop) || atomic_load(&read_index)!=atomic_load(&write_index)) {
         unsigned r=atomic_load_explicit(&read_index,memory_order_relaxed);
         if(r==atomic_load_explicit(&write_index,memory_order_acquire)){vTaskDelay(1);continue;}
@@ -42,6 +42,12 @@ static void worker(void *arg)
             have=true;last=counter;
         }
         atomic_store_explicit(&read_index,r+1u,memory_order_release);
+        if(valid+missing>=reported+500u) {
+            reported=valid+missing;
+            ESP_LOGI("acl_bis_audio","progress valid=%u PLC=%u errors=%u drops=%u pending=%u",
+                valid,missing,errors,drops,atomic_load(&write_index)-(r+1u));
+            c3_bis_pcm_output_log_progress();
+        }
     }
     atomic_store_explicit(&done,true,memory_order_release);
     for(;;)vTaskSuspend(NULL);
@@ -68,8 +74,8 @@ bool acl_bis_audio_probe(uint16_t handle,const c3_biginfo_t *info,const c3_bis_p
     if(c3_bis_pcm_output_begin(48000u,1u)!=ESP_OK){c3_lc3_decoder_close(&codec);return false;}
     worker_handle=xTaskCreateStatic(worker,"acl_lc3",sizeof(worker_stack),NULL,5,worker_stack,&worker_tcb);
     if(!worker_handle){c3_bis_pcm_output_end();c3_lc3_decoder_close(&codec);return false;}
-    ESP_LOGI("acl_bis_audio","starting20second mono test; radio8 decode5; PLC includes skipped ISO events");
-    bool clean=c3_acl_bis_stream_run(handle,info,plan,20u,packet,NULL);
+    ESP_LOGI("acl_bis_audio","starting%usecond mono test; radio8 decode5; PLC includes skipped ISO events",(unsigned)C3_CIS_RE_ACL_BIS_AUDIO_SECONDS);
+    bool clean=c3_acl_bis_stream_run(handle,info,plan,C3_CIS_RE_ACL_BIS_AUDIO_SECONDS,packet,NULL);
     atomic_store(&stop,true);
     for(unsigned n=0;n<1000u && !atomic_load_explicit(&done,memory_order_acquire);++n)vTaskDelay(1);
     if(!atomic_load_explicit(&done,memory_order_acquire)) {

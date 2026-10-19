@@ -1049,3 +1049,15 @@ if(C3_CIS_RE_ACL_BIS_AUDIO_PROBE AND (NOT C3_CIS_RE_ACL_BIS_SINGLE_PROBE OR NOT 
     message(FATAL_ERROR "ACL audio probe requires single-event probe and LC3/I2S")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_AUDIO_PROBE=$<BOOL:${C3_CIS_RE_ACL_BIS_AUDIO_PROBE}>)
+
+set(C3_CIS_RE_ACL_BIS_AUDIO_SECONDS "20" CACHE STRING "Bounded ACL mono audio diagnostic duration")
+if(NOT C3_CIS_RE_ACL_BIS_AUDIO_SECONDS MATCHES "^[0-9]+$" OR C3_CIS_RE_ACL_BIS_AUDIO_SECONDS LESS 1 OR C3_CIS_RE_ACL_BIS_AUDIO_SECONDS GREATER 120)
+    message(FATAL_ERROR "ACL audio duration must be1..120seconds")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_AUDIO_SECONDS=${C3_CIS_RE_ACL_BIS_AUDIO_SECONDS})
+
+# A250us guard diagnostic caused rwble.c:513/FSMERR2. Keep the qualified
+# geometry fixed; reject stale experiment scripts rather than ignore the flag.
+if(DEFINED C3_CIS_RE_ACL_BIS_GUARD_HUS AND NOT C3_CIS_RE_ACL_BIS_GUARD_HUS STREQUAL "2500")
+    message(FATAL_ERROR "Reduced ACL/BIS guard failed on hardware; only2500HUS is supported")
+endif()

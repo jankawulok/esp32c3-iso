@@ -102,3 +102,11 @@ Remaining: integrate the persistent scheduling/SDU path into the reusable ISO
 backend; negotiate normal profiles; qualify longer runs and other ACL intervals;
 add two-BIS/stereo coexistence and copy recovery; maintain channel-map/control
 updates and stream restart/termination. The normal player still requires ACL idle.
+
+## Longer-run limitation discovered later
+
+A120-second follow-up kept ACL/resource handling healthy but exposed many
+phase-dependent scheduling skips. A250us guard experiment then asserted in the
+controller; that setting was removed. The geometry remains at1.25ms. Therefore
+the20-second result above is a bounded demonstration, not stable playback across
+all ACL/BIS phases. [Counts, failure attribution and next read-only trace](acl_bis_guard_failure.md).

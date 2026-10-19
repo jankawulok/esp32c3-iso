@@ -12,7 +12,7 @@ Experimental ESP-IDF component providing a restricted implementation of the offi
 
 Experimental simultaneous BIS1/BIS2 reception supports two public ISO channels and matching FL/FR 48 kHz, 100-byte-per-BIS stereo in the admitted dual profile. Three-copy recovery and public two-channel delivery passed a bounded live test; broader interoperability and long-run stability remain unqualified. ISO receive timestamps are implemented, but their live accuracy still needs qualification. CIS, broadcast transmission and simultaneous ACL control during playback remain unfinished. See [API and integration](docs/integration.md) and [status](docs/status.md).
 
-A separate default-off diagnostic has now played **20 seconds of mono BIS audio while ACL remained connected**: 1,999 valid packets, one concealed skipped frame, zero decoder/PCM-drop errors, and 148 GATT reads. This is bounded coexistence evidence; the normal ISO/BAP player still requires ACL idle. See [test and limitations](docs/reverse_engineering/acl_bis_audio.md).
+A separate default-off diagnostic has now played **20 seconds of mono BIS audio while ACL remained connected**: 1,999 valid packets, one concealed skipped frame, zero decoder/PCM-drop errors, and 148 GATT reads. This is bounded coexistence evidence; the normal ISO/BAP player still requires ACL idle. Longer testing exposed phase-dependent scheduling skips; stable playback across ACL phases remains unfinished. See [test and limitations](docs/reverse_engineering/acl_bis_audio.md).
 
 ## Official ISO header coverage
 

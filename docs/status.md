@@ -1463,3 +1463,34 @@ Production simultaneous stereo ISO/BAP support remains unfinished. Next:
 integrate this persistent path and its clock/SDU handling into the reusable
 backend, then qualify longer runs, other ACL intervals and copy recovery.
 [Full implementation, intermediate failures and limits](reverse_engineering/acl_bis_audio.md).
+
+## 2026-10-19 — Longer ACL/audio qualification found a timing blocker
+
+Added bounded diagnostic duration1..120seconds (default20), periodic worker/PCM
+progress, and final copy/channel/scheduling-gap summaries. Fixed resources and
+callback discipline unchanged. Same pinned IDF/controller, C3rev0.4, mono BIS1,
+30ms ACL. Host gatePASS; normal/diagnostic buildsPASS.
+
+120second image`f234d8d6eb4302314dc9b99523519db38d1a264e32a937b35abd7509f3037b39`:
+9538selected/9508valid/30missed,9508decoded+2493PLC,errors/drops/stale0.
+2463PLC frames are attributable to unscheduled counter gaps by the worker's
+counts. Clock9508accepted/0rejected,correction-6942HUS. Logged pending encoded
+records reached21/32 and stabilized in later samples. Clean retirement/release;
+635GATT reads over130seconds,connected at end. No assert/watchdog in this run.
+This reveals phase-dependent skips: the earlier20second result is not a general
+stable-playback qualification.
+
+The separate250us guard image`ed4b17a59098090aea3b0af5b6a0ee0386d401f0fd42b38fa4b17595f1ff7155`
+failed about17.4seconds into audio: FSMERR2, rwble.c513,params00400020/0,
+then interrupt watchdog/reset and ACL disconnect. Stopped timing experiments,
+removed that setting, rejected stale reduced-guard configurations. The guard
+remains1.25ms. No assertion suppression or unknown-error acknowledgement added.
+Objdump/addr2line match the exact unhandled-error ISR fallback atlinked4038f4b0
+through4038f4ca. Triggering timing/state sequence and minimum safe clearance
+remainUNKNOWN; no mandatory ISO hardware blocker established.
+
+Normal stereo restored, image`9d9d72e3bf393385188e3ed0d0dde43dc2943a59010ea10c53caef20d8410fb3`.
+Short regression1399valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,one startup silence write. Serial closed; playback running.
+Next: read-only trace of actual ACL completion vs BIS programming/deadline/EOF
+before any further guard reduction. [Full evidence and confidence](reverse_engineering/acl_bis_guard_failure.md).

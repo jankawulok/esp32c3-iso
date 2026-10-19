@@ -169,12 +169,14 @@ static bool run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *ca
     unsigned seconds,c3_acl_bis_sink_t sink,void *context)
 {
     const bool streaming=seconds!=0u;
-    if(!info || !cached || (streaming && (!sink || seconds>30u ||
+    if(!info || !cached || (streaming && (!sink || seconds>120u ||
        info->iso_interval!=8u || info->max_sdu<100u)) || atomic_exchange(&used,true) ||
        !c3_activity_guard_acquire_acl_constructor(handle))return false;
     int64_t until=esp_timer_get_time()+(int64_t)seconds*1000000;
     unsigned iterations=0,received=0;bool consumer_ok=true;
     c3_bis_clock_t clock={0};
+    unsigned sub_received[3]={0},sub_missing[3]={0},channel_missing[37]={0};
+    unsigned unscheduled=0,max_gap=0;uint16_t last_counter=0;bool have_counter=false;
 again:
     /* Rearm only after the preceding call proved retirement, quiesced its
      * timer alarm and restored our stores. Streaming retains its outer lease
@@ -288,7 +290,16 @@ again:
             ESP_LOGE("c3_acl_bis_single","backing delta offset=%u expected=%04x observed=%04x saved=%04x",2u*i,expected[i],record[i],saved[i]);
         return false;
     }
-    ++iterations;if(good)++received;
+    ++iterations;
+    if(good){++received;++sub_received[selected_sub];}
+    else {++sub_missing[selected_sub];++channel_missing[plan.channel[selected_sub]];}
+    if(have_counter) {
+        unsigned advance=(uint16_t)(plan.event_counter-last_counter);
+        if(advance && advance<0x8000u) {
+            unsigned gap=advance-1u;unscheduled+=gap;if(gap>max_gap)max_gap=gap;
+        }
+    }
+    last_counter=plan.event_counter;have_counter=true;
     if(streaming) {
         if(iterations%100u==0u)ESP_LOGI("c3_acl_bis_single","stream progress opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32,
             iterations,received,iterations-received,clock.accepted,clock.rejected);
@@ -314,6 +325,13 @@ again:
     if(released)atomic_store_explicit(&used,false,memory_order_release);
     if(streaming)ESP_LOGI("c3_acl_bis_single","stream clean=%u opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32 " correction_hus=%" PRId32 " consumer=%u",
         released,iterations,received,iterations-received,clock.accepted,clock.rejected,(int32_t)clock.correction_hus,consumer_ok);
+    if(streaming) {
+        ESP_LOGI("c3_acl_bis_single","copies received=%u/%u/%u missing=%u/%u/%u unscheduled=%u max_gap=%u owner_stack_free=%u",
+            sub_received[0],sub_received[1],sub_received[2],sub_missing[0],sub_missing[1],sub_missing[2],unscheduled,max_gap,
+            (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        for(unsigned channel=0;channel<37u;++channel)if(channel_missing[channel])
+            ESP_LOGI("c3_acl_bis_single","channel=%u missed=%u",channel,channel_missing[channel]);
+    }
     return released && consumer_ok && received>0;
 }
 bool c3_acl_bis_single_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p)
