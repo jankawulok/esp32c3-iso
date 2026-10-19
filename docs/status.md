@@ -1620,3 +1620,24 @@ Both ON and OFF firmware builds pass; the observer symbol is absent from the OFF
 image. Restored saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211.
 Short post-restore observation1799valid/BIS,loss0/0,decode_errors0,scheduler fault0,
 I2S drops/errors0,underrun counter1. Serial closed;build option leftOFF.
+
+
+## 2026-10-20 — observation-only hardware identity classifier
+
+Added component-format classifier for queue bounds/validity,lifetime,callback/
+token,backing reference,raw2 singleton and repeated-sample agreement. No native
+ABI/layout assumed. Integrated into experimental rolling trace only;no stop,
+retirement,admission or official API capability change. Reason flags describe
+observations,not controller errors. Added host negative cases and UBSan check.
+20s conservative BIS+ACL:1991valid,3selected misses+6scheduling gaps=9PLC,
+decoder errors/drops/stale0;radio/worker/backing/lease clean. Mac144 GATT reads,
+connected at end. 3986 identity matches/7974 own-queue observations;other3988
+have state/no-unique-raw2 reasons only,consistent with completion boundaries.
+No changed-sample or identity-reference failures counted;no arbiter disagreement
+observed. Existing sync observer dropped54 records;rolling trace retained latest64
+of18628. Diagnostic build/host gate/UBSanPASS. Foreign-arbiter stop remains
+unqualified. Full evidence and hashes in ownership investigation.
+
+Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored after diagnostic. Short check1798valid/BIS,loss0/0,decode_errors0,
+scheduler fault0,I2S drops/errors0,underrun counter1. Serial closed.

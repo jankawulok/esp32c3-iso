@@ -8,6 +8,7 @@
 #include "c3_bt_probe.h"
 #include "c3_bis_clock.h"
 #include "c3_acl_bis_gap.h"
+#include "c3_et_identity.h"
 extern uint16_t lld_exp_sync_pos_tab[];
 #include "driver/gptimer.h"
 #include "esp_attr.h"
@@ -54,9 +55,9 @@ static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
 /* Rolling recent history. Masking serializes producers and task stop on C3.
  * Freeze on observed ownership disagreement; this grants no radio permission. */
 #define TRANSITION_DEPTH 64u
-static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1,flags,et_head,et_next,et_masks; }
+static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1,flags,et_head,et_next,et_masks,identity; }
     transitions[TRANSITION_DEPTH];
-static DRAM_ATTR unsigned transition_count;
+static DRAM_ATTR unsigned transition_count,identity_matches,identity_checks,identity_reasons[9];
 static DRAM_ATTR bool transition_stopped,transition_disagreement;
 void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1)
 {
@@ -75,9 +76,12 @@ void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1
         transitions[n].arg0=arg0;transitions[n].arg1=arg1;
         transitions[n].et_head=transitions[n].et_next=UINT32_MAX;
         transitions[n].et_masks=0;
+        transitions[n].identity=C3_ET_UNAVAILABLE;
         uintptr_t base=et_base;
         if(base>=0x3fc80000u && base<=0x3fce0000u-256u) {
-            uint32_t masks=0;
+            uint32_t masks=0,first_head=UINT32_MAX;
+            if(q<16u)first_head=*(volatile uint16_t *)(base+16u*q)|
+                ((uint32_t)*(volatile uint16_t *)(base+16u*q+8u)<<16);
             for(unsigned j=0;j<16u;++j) {
                 unsigned state=(*(volatile uint16_t *)(base+16u*j)>>3)&7u;
                 if(state==2u)masks|=1u<<j;
@@ -91,6 +95,22 @@ void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1
                 transitions[n].et_next=*(volatile uint16_t *)(base+16u*next)|
                     ((uint32_t)*(volatile uint16_t *)(base+16u*next+8u)<<16);
                 transitions[n].flags|=8u;
+                uint32_t second_mask=0;
+                for(unsigned j=0;j<16u;++j)
+                    if(((*(volatile uint16_t *)(base+16u*j)>>3)&7u)==2u)second_mask|=1u<<j;
+                c3_et_identity_t identity={
+                    .callback=transitions[n].callback,.token=transitions[n].token,
+                    .head=transitions[n].et_head,.raw2_mask=masks&0xffffu,
+                    .consumer=q,.count=count,.available=true,
+                    .stable=first_head==transitions[n].et_head && second_mask==(masks&0xffffu),
+                    .valid=valid,.published=published_now,.eof=eof_now};
+                uint32_t errors=c3_et_identity_errors(&identity,program[0],TOKEN,
+                    (1024u+90u*ACTIVITY)/2u);
+                transitions[n].identity=errors;
+                if(valid && published_now && !eof_now && identity.callback==program[0] && identity.token==TOKEN) {
+                    ++identity_checks;if(!errors)++identity_matches;
+                    for(unsigned bit=0;bit<9u;++bit)if(errors&(1u<<bit))++identity_reasons[bit];
+                }
             }
         }
         ++transition_count;
@@ -110,6 +130,8 @@ void c3_acl_bis_transition_drain(void)
     unsigned end=transition_count,begin=end>TRANSITION_DEPTH?end-TRANSITION_DEPTH:0u;
     portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
     ESP_LOGI("c3_acl_order","total=%u retained=%u disagreement=%u",end,end-begin,transition_disagreement);
+    ESP_LOGI("c3_acl_identity","checks=%u matches=%u reasons unavailable/changed/queue/lifetime/callback/token/ref/state/multiple=%u/%u/%u/%u/%u/%u/%u/%u/%u",
+        identity_checks,identity_matches,identity_reasons[0],identity_reasons[1],identity_reasons[2],identity_reasons[3],identity_reasons[4],identity_reasons[5],identity_reasons[6],identity_reasons[7],identity_reasons[8]);
     for(unsigned n=begin;n<end;++n) {
         unsigned i=n%TRANSITION_DEPTH;
         ESP_LOGI("c3_acl_order","n=%u kind=%" PRIu32 " time=%" PRIu32 ",%" PRIu32
@@ -118,8 +140,8 @@ void c3_acl_bis_transition_drain(void)
             n,transitions[i].kind,transitions[i].c,transitions[i].f,
             transitions[i].active,transitions[i].queue,transitions[i].callback,
             transitions[i].token,transitions[i].arg0,transitions[i].arg1,transitions[i].flags);
-        ESP_LOGI("c3_acl_et","n=%u head=%08" PRIx32 " next=%08" PRIx32 " raw2/raw1_masks=%08" PRIx32,
-            n,transitions[i].et_head,transitions[i].et_next,transitions[i].et_masks);
+        ESP_LOGI("c3_acl_et","n=%u head=%08" PRIx32 " next=%08" PRIx32 " raw2/raw1_masks=%08" PRIx32 " identity_errors=%03" PRIx32,
+            n,transitions[i].et_head,transitions[i].et_next,transitions[i].et_masks,transitions[i].identity);
     }
 }
 static bool IRAM_ATTR queue_owned(void)

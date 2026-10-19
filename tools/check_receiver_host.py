@@ -41,6 +41,7 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "et_identity": ["tests/test_et_identity.c"],
     "rx_backing_plan": ["tests/test_rx_backing_plan.c", "c3_rx_backing_plan.c"],
     "backing_observation": ["tests/test_backing_observation.c", "c3_backing_observation.c", "c3_coex_identity.c", "c3_rx_record_re.c"],
     "acl_timing": ["tests/test_acl_timing.c", "c3_acl_timing.c"],

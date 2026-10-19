@@ -6,7 +6,9 @@
 experimental BIS path conflates programmer-head ownership with arbiter-active
 ownership. Native start callbacks run before nominal anchors. A future ACL can
 therefore become arbiter-active before an earlier BIS descriptor has completed.
-Our combined check can then refuse the BIS deadline or EOF processing.
+The original combined check could then refuse the BIS deadline or EOF processing.
+Completion has since been separated (see follow-up below);the global deadline
+stop still requires arbiter identity.
 
 The failed reduced-guard run's retained snapshot is consistent with this chain.
 It does **not** prove which descriptor was the hardware's current event, whether
@@ -117,7 +119,7 @@ callback would not itself fix the cause.
 
 ## 3. Ownership checks and native stop/remove behavior
 
-**CONFIRMED source:** experimental `head_owned()` requires both a matching queue
+**CONFIRMED source,initial version before2bc8c0c:** experimental `head_owned()` required both a matching queue
 head callback/token and `sch_arb_env+8 == object`. `frame()`, `deadline()` and
 end-wrapper entry use it. A false result makes deadline refuse the global abort;
 frame processing returns with a fault rather than draining/removing the job.
@@ -504,3 +506,59 @@ Both ON and OFF firmware builds pass; the observer symbol is absent from the OFF
 image. Restored saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211.
 Short post-restore observation1799valid/BIS,loss0/0,decode_errors0,scheduler fault0,
 I2S drops/errors0,underrun counter1. Serial closed;build option leftOFF.
+
+
+## Observation-only hardware identity classifier — 2026-10-20
+
+Added `c3_et_identity.h`,a component observation format,not a native structure or
+ABI. A match requires available mapped observations,matching repeated sampled
+values,a bounded/nonempty valid queue head,published/not-EOF lifecycle,expected
+callback/token,expected backing reference,head raw2 and exactly one raw2 bit at
+the consumer. Each failed condition has a separate reason bit. A match is not
+stop permission;changed samples are uncertainty,not controller errors.
+
+The experimental rolling recorder reads head word/reference before and after
+its slot scan and repeats the raw2-mask scan. Equal readings set the stability
+input;sequential reads can still miss transitions or ABA. It records classifier
+reason flags and counts matching observations and reason frequencies for its own
+published queue head. EOF-shaped raw3 observations normally reject as STATE and
+MULTIPLE(no raw2);this is expected,not a fault. No runtime verdict changes the
+global bit26 check,retirement policy,admission guard or controller assertion path.
+
+Host tests include single/multi-entry and consumer15 matches,missing/changed
+observations,empty/oversize/invalid queue,unpublished/EOF state,foreign callback,
+wrong token/reference,raw3,zero/multiple/foreign raw2 masks,and invalid shift
+indices. Focused UBSan test passes;classifier does no allocation/logging/MMIO.
+The header is inlined in controller callbacks,with no inferred native prototype.
+Ring adds64 words(256bytes),total3584bytes;fixed reason counters add44bytes.
+
+
+### Identity classifier live qualification
+
+Conservative20s BIS+Mac ACL,image SHA256
+`22eea5a8e9c61821900987f11654b4f601f06c431952d827b349271eb1634f32`:
+1994selected,1991received,3selected misses+6unscheduled gaps=9PLC;
+clock1991accepted/0rejected,correction-1154HUS. Radio/worker/backing/lease clean;
+decoder errors/drops/stale0,I2S drops/errors0,underrun counter2. Mac144 reads of
+255bytes,connected at end. Rolling trace18628 transitions,retained64,no sampled
+queue/arbiter disagreement. Existing unrelated sync observer reported54 dropped
+records;do not describe the whole controller trace as lossless.
+
+Of7974 own published/not-EOF valid-queue observations,3986 matched all classifier
+conditions;3988 had STATE and MULTIPLE reason bits only. No available/stability/
+queue/lifetime/callback/token/reference reason was counted in that filtered set.
+The STATE/MULTIPLE pair is consistent with sampled completion raw3/no-raw2
+boundaries;aggregate reason counts alone do not retain every rejected raw value.
+These are observation outcomes,not packet errors or changes to abort authority.
+The special foreign-arbiter case was not exercised;therefore this run does not
+qualify a new stop rule or establish the reduced-guard failure's cause.
+
+Diagnostic build,integrated host gate,and focused UBSan testPASS. No out-of-line
+classifier symbol is emitted;callback caller remains IRAM-resident. Source logs
+outside Git,serial SHA256
+`3759086341a06dbedca985b87f61302aa4bc9cbe8d3c92830e6b6b804106a351`;
+central SHA256 `37f77d12578197ea9634fab0ef5835ab90ce33d3916cb0871f76cae073e38b26`.
+
+Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored after diagnostic. Short check1798valid/BIS,loss0/0,decode_errors0,
+scheduler fault0,I2S drops/errors0,underrun counter1. Serial closed.
