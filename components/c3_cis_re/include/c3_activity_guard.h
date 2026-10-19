@@ -10,6 +10,10 @@ bool c3_activity_guard_acquire_acl_radio(uint16_t handle);
  * Abort only after all staged native records have been verified/restored. */
 bool c3_activity_guard_acquire_acl_constructor(uint16_t handle);
 bool c3_activity_guard_acl_constructor_owned(void);
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+bool c3_activity_guard_claim_acl_single(void);
+bool c3_activity_guard_retire_acl_single(void);
+#endif
 bool c3_activity_guard_acl_radio_active(void);
 bool c3_activity_guard_acl_radio_owned(void);
 bool c3_activity_guard_acl_radio_ready(void);

@@ -7,6 +7,10 @@ static const uint16_t acl_id=C3_CIS_RE_DUAL_RECORD_BASE==2 ? 1u : 2u;
 static TaskHandle_t current=(TaskHandle_t)1;
 static bool isr,idle=true,released=true,retired=true,changed,failed;
 static bool barrier_ok=true,publish_after_allocator,published;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+static bool single_retired;
+bool c3_acl_bis_single_retired(void){return single_retired;}
+#endif
 static unsigned captures,native_calls;
 static uint8_t template_state=6;
 static uint32_t generation=7;
@@ -88,6 +92,22 @@ int main(void)
     changed=false;template_state=6;
     assert(!c3_activity_guard_acl_radio_ready() && !c3_activity_guard_abort_acl_unstarted());
     template_state=0;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    assert(!c3_activity_guard_retire_acl_single());
+    current=(TaskHandle_t)2;
+    assert(!c3_activity_guard_claim_acl_single());
+    current=(TaskHandle_t)1;
+    assert(c3_activity_guard_claim_acl_single());
+    assert(!c3_activity_guard_claim_acl_single());
+    assert(!c3_activity_guard_abort_acl_unstarted());
+    assert(!c3_activity_guard_retire_acl_single());
+    single_retired=true;
+    current=(TaskHandle_t)2;
+    assert(!c3_activity_guard_retire_acl_single());
+    current=(TaskHandle_t)1;
+    assert(c3_activity_guard_retire_acl_single());
+    assert(!c3_activity_guard_retire_acl_single());
+#endif
     assert(c3_activity_guard_abort_acl_unstarted());
     assert(!constructor_only && !acl_radio && !atomic_load(&active_count));
     publish_after_allocator=true;

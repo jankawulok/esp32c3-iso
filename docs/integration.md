@@ -444,3 +444,9 @@ For repeated diagnostics, use a separate ignored `build-acl/` directory with its
 own `SDKCONFIG` path and a copy of the known configuration. Toggling shared
 sdkconfig headers otherwise recompiles the entire SDK. Keep playback's `build/`
 configuration separate; never flash until the selected build has completed.
+
+`C3_CIS_RE_ACL_BIS_SINGLE_PROBE` is a default-off, single-use hardware experiment
+requiring constructor-scope diagnostics and periodic acquisition. It publishes
+one owned receive opportunity after a central connects, using map2/activity2.
+It does not enable continuous coexistence or change the official API coverage.
+Keep it disabled for playback. [Ownership and hardware-test status](reverse_engineering/acl_bis_single.md).

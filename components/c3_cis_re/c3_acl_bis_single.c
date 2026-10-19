@@ -1,0 +1,271 @@
+#include "c3_acl_bis_single.h"
+#include "c3_activity_guard.h"
+#include "c3_acl_timing.h"
+#include "c3_backing_observation.h"
+#include "c3_rx_backing_plan.h"
+#include "c3_rx_deadline.h"
+#include "c3_start_values.h"
+#include "c3_bt_probe.h"
+#include "driver/gptimer.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "host/ble_gap.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <stdatomic.h>
+#include <string.h>
+#include <inttypes.h>
+extern uint8_t sch_arb_env[],sch_prog_env[],*p_lld_env;
+#define Q8(n) (*(volatile uint8_t *)(sch_prog_env+(n)))
+extern uintptr_t *r_plf_funcs_p;
+extern uintptr_t __real_r_sch_prog_push(uintptr_t);
+extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t);
+#define TOKEN 0x531001u
+#define ACTIVITY 2u
+#define BUDGET_US 1000u
+static DRAM_ATTR _Alignas(4) uint8_t object[132];
+static DRAM_ATTR _Alignas(4) uint32_t program[8];
+static DRAM_ATTR portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
+static DRAM_ATTR atomic_bool published,eof,retired,fault,used;
+static DRAM_ATTR uintptr_t rx_base;
+static DRAM_ATTR uint32_t anchor_c,anchor_f,removal,packets,good,deadline_calls,deadline_writes;
+static DRAM_ATTR uint16_t packet_words[10];
+static DRAM_ATTR uint8_t payload[200];
+static DRAM_ATTR unsigned copied;
+static DRAM_ATTR uint8_t queue_slot,queue_count,queue_producer;
+static DRAM_ATTR gptimer_handle_t timer;
+static uint16_t saved[45],expected[45];
+static uintptr_t backing;
+static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
+{
+    register uint32_t a0 __asm__("a0"),a1 __asm__("a1");
+    __asm__ volatile("call r_rwip_time_get":"=r"(a0),"=r"(a1)::
+        "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    *coarse=a0;*fine=a1;
+}
+static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
+{ return *(volatile const uint32_t *)(p+n); }
+static bool IRAM_ATTR head_owned(void)
+{
+    unsigned i=Q8(256),n=Q8(258);
+    if(!atomic_load(&published) || i>=16u || !n || n>16u ||
+       load32(sch_arb_env,8)!=(uintptr_t)object)return false;
+    const volatile uint8_t *p=sch_prog_env+16u*i;
+    return p[12] && load32((const uint8_t *)p,4)==program[0] && load32((const uint8_t *)p,8)==TOKEN;
+}
+static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
+{
+    register uintptr_t a0 __asm__("a0")=arg;
+    __asm__ volatile("jalr ra,%1,0":"+r"(a0):"r"(fn):
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return a0;
+}
+static uint32_t IRAM_ATTR remove_active(void)
+{
+    register uintptr_t a0 __asm__("a0")=(uintptr_t)object;
+    register uintptr_t a1 __asm__("a1")=1u;
+    __asm__ volatile("call r_sch_arb_remove":"+r"(a0),"+r"(a1)::
+        "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return a0;
+}
+static void IRAM_ATTR drain_rx(void)
+{
+    for(unsigned n=0;n<10u;++n) {
+        if(!__real_r_lld_rxdesc_check_hack(ACTIVITY))return;
+        uint8_t cursor=*(volatile uint8_t *)((uintptr_t)p_lld_env+216u);
+        if(cursor>=10u){atomic_store(&fault,true);return;}
+        volatile uint16_t *d=(volatile uint16_t *)(rx_base+20u*cursor);
+        if((d[6]>>11)!=ACTIVITY){atomic_store(&fault,true);return;}
+        ++packets;
+        unsigned len=d[2]>>8;
+        if(!(d[1]&15u) && len && len<=sizeof payload && !copied) {
+            uintptr_t p=call1(r_plf_funcs_p[47],d[9]);
+            if(p>=0x3fc80000u && p<=0x3fce0000u-len) {
+                for(unsigned i=0;i<10u;++i)packet_words[i]=d[i];
+                for(unsigned i=0;i<len;++i)payload[i]=((volatile uint8_t *)p)[i];
+                copied=len;++good;
+            }
+        }
+        /* Same native free boundary as the existing owned drain. No foreign
+         * activity is consumed; checker activity tag was independently tested. */
+        __asm__ volatile("call __real_r_lld_rxdesc_free":::
+            "ra","a0","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    }
+    atomic_store(&fault,true);
+}
+static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
+{
+    (void)coarse;
+    portENTER_CRITICAL_SAFE(&mux);
+    if(token!=TOKEN || !head_owned()){atomic_store(&fault,true);goto out;}
+    if(status==2u){drain_rx();goto out;}
+    if(status>1u){atomic_store(&fault,true);goto out;}
+    drain_rx();
+    removal=remove_active();
+    if(removal || load32(sch_arb_env,8)==(uintptr_t)object)atomic_store(&fault,true);
+    atomic_store_explicit(&eof,true,memory_order_release);
+out:
+    portEXIT_CRITICAL_SAFE(&mux);
+}
+static bool IRAM_ATTR deadline(gptimer_handle_t t,const gptimer_alarm_event_data_t *d,void *arg)
+{
+    (void)t;(void)d;(void)arg;
+    portENTER_CRITICAL_SAFE(&mux);
+    ++deadline_calls;
+    if(!atomic_load(&eof) && head_owned()) {
+        volatile uint32_t *mode=(volatile uint32_t *)0x60031000u;
+        uint32_t before=*mode;
+        if(!(before&0x04000000u)){*mode=before|0x04000000u;++deadline_writes;}
+    } else if(!atomic_load(&eof)) atomic_store(&fault,true);
+    /* A completed event may beat its alarm; never request a foreign end. */
+    portEXIT_CRITICAL_SAFE(&mux);return false;
+}
+static void IRAM_ATTR start(void *arg)
+{
+    if(arg!=object || load32(sch_arb_env,8)!=(uintptr_t)object){atomic_store(&fault,true);return;}
+    uint8_t slot=Q8(257);
+    if(slot>=16u){atomic_store(&fault,true);return;}
+    (void)__real_r_sch_prog_push((uintptr_t)program);
+    const volatile uint8_t *p=sch_prog_env+16u*slot;
+    if(!p[12] || load32((const uint8_t *)p,4)!=program[0] || load32((const uint8_t *)p,8)!=TOKEN){atomic_store(&fault,true);return;}
+    atomic_store_explicit(&published,true,memory_order_release);
+    uint32_t c,f,delay;uint64_t count;
+    time_read(&c,&f);
+    if(!c3_rx_deadline_delay_us(c,f,anchor_c,anchor_f,BUDGET_US,&delay) ||
+       gptimer_get_raw_count(timer,&count)!=ESP_OK){atomic_store(&fault,true);return;}
+    gptimer_alarm_config_t alarm={.alarm_count=count+delay};
+    if(gptimer_set_alarm_action(timer,&alarm)!=ESP_OK)atomic_store(&fault,true);
+}
+static void IRAM_ATTR canceled(void *arg)
+{ (void)arg;atomic_store(&fault,true); }
+unsigned IRAM_ATTR c3_acl_bis_single_end_before(void)
+{
+    if(!head_owned())return 0u;
+    queue_slot=Q8(256);queue_count=Q8(258);queue_producer=Q8(257);
+    return 1u;
+}
+void IRAM_ATTR c3_acl_bis_single_end_after(unsigned ticket)
+{
+    if(!ticket)return;
+    bool ok=atomic_load(&eof) && !removal && !atomic_load(&fault) &&
+        !Q8(16u*queue_slot+12u) && Q8(257)==queue_producer &&
+        Q8(258)==queue_count-1u && load32(sch_arb_env,8)!=(uintptr_t)object &&
+        !(*(volatile uint32_t *)0x60031000u&0x04000000u);
+    if(ok)atomic_store_explicit(&retired,true,memory_order_release);
+    else atomic_store(&fault,true);
+}
+bool c3_acl_bis_single_retired(void)
+{ return atomic_load_explicit(&retired,memory_order_acquire) && !atomic_load(&fault); }
+static int64_t difference(uint64_t a,uint64_t b)
+{
+    uint64_t d=(a+C3_BT_CLOCK_WRAP_HUS-b)%C3_BT_CLOCK_WRAP_HUS;
+    return d>C3_BT_CLOCK_WRAP_HUS/2u?(int64_t)d-(int64_t)C3_BT_CLOCK_WRAP_HUS:(int64_t)d;
+}
+bool c3_acl_bis_single_run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *cached)
+{
+    if(!info || !cached || atomic_exchange(&used,true) ||
+       !c3_activity_guard_acquire_acl_constructor(handle))return false;
+    static const uint8_t ids[7]={2,3,8,4,5,6,7};
+    c3_backing_observation_t observation;
+    if(!c3_coex_backing_observe(handle,ids,7u,&observation))return false;
+    backing=observation.targets[0].address;
+    volatile uint16_t *record=(volatile uint16_t *)backing;
+    if(record[14])return false; /* Preserve native TX-shaped/unknown field. */
+    for(unsigned i=0;i<45u;++i)saved[i]=expected[i]=record[i];
+    c3_bis_plan_t plan;bool selected=false;unsigned selected_sub=0;
+    for(unsigned retry=0;retry<200u && !selected;++retry) {
+        c3_acl_timing_snapshot_t acl;struct ble_gap_conn_desc desc;
+        if(!c3_coex_acl_timing_capture(handle,&acl) || ble_gap_conn_find(handle,&desc))return false;
+        uint64_t now=(uint64_t)acl.captured_coarse*625u+acl.captured_fine;
+        plan=*cached;
+        if(!c3_bis_plan_advance(&plan,info,now,11000u))return false;
+        uint64_t acl_anchor=(uint64_t)acl.scheduled_coarse*625u+acl.scheduled_fine;
+        uint32_t interval=(uint32_t)desc.conn_itvl*2500u;
+        for(unsigned sub=0;sub<plan.count;++sub) {
+            uint64_t target=(plan.start_hus[sub]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+            int64_t offset=difference(target,acl_anchor);
+            if(offset<(int64_t)acl.duration_hus+2500 || offset+3000+2500>=interval || difference(target,now)<10000)continue;
+            anchor_c=target/625u;anchor_f=target%625u;
+            ((uint8_t *)program)[24]=ACTIVITY;
+            expected[11]=(saved[11]&~63u)|plan.channel[sub];
+            selected_sub=sub;selected=true;break;
+        }
+        if(!selected)vTaskDelay(pdMS_TO_TICKS(3));
+    }
+    if(!selected)return false;
+    c3_start_values_t values;uint8_t image[90];uint16_t source[45];
+    for(unsigned i=0;i<45u;++i)source[i]=((volatile uint16_t *)observation.source)[i];
+    if(!c3_start_values_query(&values) || !c3_rx_record_re_dtm_plan((uint8_t *)source,
+       expected[11]&63u,values.antenna_bit7,values.antenna_bit6,image))return false;
+    for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
+        unsigned o=c3_rx_backing_offsets[k];expected[o/2u]=(uint16_t)(image[o]|((uint16_t)image[o+1u]<<8));
+    }
+    expected[6]=(uint16_t)plan.access_address;expected[7]=(uint16_t)(plan.access_address>>16);
+    expected[8]=(uint16_t)plan.crc_init;expected[9]=(expected[9]&0xff00u)|(plan.crc_init>>16);
+    expected[12]=(expected[12]&0xff00u)|values.power_index;expected[13]=(1000u+37u)/2u;
+    rx_base=call1(r_plf_funcs_p[47],0x1000u);
+    if(rx_base<0x3fc80000u || rx_base>0x3fce0000u-200u)return false;
+    gptimer_config_t cfg={.clk_src=GPTIMER_CLK_SRC_DEFAULT,.direction=GPTIMER_COUNT_UP,.resolution_hz=1000000};
+    if(gptimer_new_timer(&cfg,&timer)!=ESP_OK)return false;
+    const gptimer_event_callbacks_t callbacks={.on_alarm=deadline};
+    if(gptimer_register_event_callbacks(timer,&callbacks,NULL)!=ESP_OK ||
+       gptimer_enable(timer)!=ESP_OK || gptimer_start(timer)!=ESP_OK)return false;
+    memcpy(object+4,&anchor_c,4);memcpy(object+8,&anchor_f,4);
+    uint32_t duration=3000,start_word=(uintptr_t)start,cancel_word=(uintptr_t)canceled;
+    memcpy(object+16,&duration,4);object[20]=1;object[21]=0x60;object[22]=5;
+    memcpy(object+24,&start_word,4);memcpy(object+32,&cancel_word,4);
+    program[0]=(uintptr_t)frame;program[1]=anchor_c;program[2]=anchor_f;program[3]=2000u;
+    program[4]=TOKEN;((uint8_t *)program)[20]=5;((uint8_t *)program)[23]=15;
+    ((uint8_t *)program)[24]=ACTIVITY;((uint8_t *)program)[26]=1;
+    /* Configuration and timer setup must not consume the publication lead. */
+    uint32_t c,f;time_read(&c,&f);
+    if(difference((uint64_t)anchor_c*625u+anchor_f,(uint64_t)c*625u+f)<6000 ||
+       !c3_activity_guard_acl_radio_ready())return false;
+    portENTER_CRITICAL(&mux);
+    bool valid=record[1]==observation.targets[0].native_identity;
+    for(unsigned i=0;i<45u && valid;++i)valid=record[i]==saved[i];
+    if(valid)for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
+        unsigned i=c3_rx_backing_offsets[k]/2u;record[i]=expected[i];
+    }
+    portEXIT_CRITICAL(&mux);
+    if(!valid || !c3_activity_guard_claim_acl_single())return false;
+    register uintptr_t a0 __asm__("a0")=(uintptr_t)object;
+    __asm__ volatile("call r_sch_arb_insert":"+r"(a0)::
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    uint32_t insert=a0;
+    ESP_LOGI("c3_acl_bis_single","anchor=%" PRIu32 ",%" PRIu32 " sub=%u channel=%u AA=%08" PRIx32 " CRC=%06" PRIx32 " control=%04x id=%04x phy=%04x channel_raw=%04x window=%04x mode=%08" PRIx32,
+        anchor_c,anchor_f,selected_sub,expected[11]&63u,plan.access_address,plan.crc_init,
+        expected[0],expected[1],expected[2],expected[11],expected[13],*(volatile uint32_t *)0x60031000u);
+    for(unsigned i=0;i<100u && !atomic_load(&retired) && !atomic_load(&fault);++i)vTaskDelay(pdMS_TO_TICKS(5));
+    ESP_LOGI("c3_acl_bis_single","insert=%" PRIu32 " published=%u EOF=%u retired=%u fault=%u packets=%" PRIu32 " good=%" PRIu32 " copied=%u deadline=%" PRIu32 "/%" PRIu32,
+        insert,atomic_load(&published),atomic_load(&eof),atomic_load(&retired),atomic_load(&fault),packets,good,copied,deadline_calls,deadline_writes);
+    if(copied)ESP_LOG_BUFFER_HEX("c3_acl_bis_single",payload,copied<16u?copied:16u);
+    if(insert || !c3_activity_guard_retire_acl_single())return false;
+    gptimer_set_alarm_action(timer,NULL);gptimer_stop(timer);gptimer_disable(timer);gptimer_del_timer(timer);timer=NULL;
+    portENTER_CRITICAL(&mux);
+    /* Two packet-bearing runs observed only this opaque tail transition.
+     * Preserve it as the sparse player does; do not invent a clearing store.
+     * Other tail changes still retain ownership for analysis. */
+    uint16_t opaque86=record[43];
+    bool tail_ok=opaque86==saved[43] ||
+        (good && saved[43]==0u && opaque86==0x0100u);
+    valid=tail_ok;for(unsigned i=0;i<45u;++i) {
+        /* Native RX counters74/76/78 may advance while hardware owns record. */
+        if(i!=37u && i!=38u && i!=39u && i!=43u && record[i]!=expected[i])valid=false;
+    }
+    if(valid)for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
+        unsigned i=c3_rx_backing_offsets[k]/2u;record[i]=saved[i];
+    }
+    for(unsigned i=0;i<45u && valid;++i)valid=record[i]==(i==43u?opaque86:saved[i]);
+    portEXIT_CRITICAL(&mux);
+    ESP_LOGI("c3_acl_bis_single","opaque86 preserved=%04x->%04x accepted=%u",saved[43],opaque86,tail_ok);
+    if(!valid) {
+        for(unsigned i=0;i<45u;++i)if(record[i]!=expected[i])
+            ESP_LOGE("c3_acl_bis_single","backing delta offset=%u expected=%04x observed=%04x saved=%04x",2u*i,expected[i],record[i],saved[i]);
+        return false;
+    }
+    bool released=c3_activity_guard_abort_acl_unstarted();
+    ESP_LOGI("c3_acl_bis_single","backing_restored=%u lease_released=%u",valid,released);
+    return released && good>0;
+}

@@ -579,6 +579,9 @@ log_connection_parameters(uint16_t handle, const char *event_name, bool new_sess
              (unsigned)desc.supervision_timeout);
 }
 
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+static atomic_uint single_acl_handle=BLE_HS_CONN_HANDLE_NONE;
+#endif
 static int
 gap_event(struct ble_gap_event *event, void *arg)
 {
@@ -588,6 +591,9 @@ gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             connection_handle = event->connect.conn_handle;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+            atomic_store(&single_acl_handle,connection_handle);
+#endif
             c3_bt_probe_link_up(connection_handle);
             c3_sched_test_link_up();
             ESP_LOGI(TAG, "ACL connected; public HCI handle=%u",
@@ -640,6 +646,9 @@ gap_event(struct ble_gap_event *event, void *arg)
                  (unsigned)event->disconnect.conn.conn_handle,
                  (unsigned)event->disconnect.reason);
         connection_handle = BLE_HS_CONN_HANDLE_NONE;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+        atomic_store(&single_acl_handle,BLE_HS_CONN_HANDLE_NONE);
+#endif
         start_advertising();
         return 0;
 
@@ -756,6 +765,41 @@ start_advertising(void)
 #endif
 }
 
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+#include "c3_sync_probe.h"
+#include "c3_bis_handoff.h"
+static StaticTask_t single_tcb;
+static StackType_t single_stack[4096/sizeof(StackType_t)];
+static void single_bis_task(void *arg)
+{
+    (void)arg;c3_biginfo_t info;c3_bis_plan_t plan;bool have=false;
+    for(unsigned i=0;i<1000u && !have;++i) {
+        have=c3_sync_probe_get_bis_candidate(&info,&plan);
+        if(!have)vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if(!have || !c3_bis_acquisition_cancel_owned(&periodic_acquisition) ||
+       connection_handle!=BLE_HS_CONN_HANDLE_NONE || !c3_bis_handoff_controller_reset(&plan)) {
+        ESP_LOGE(TAG,"Single BIS/ACL acquisition/reset failed before ACL; no RX insertion");goto done;
+    }
+    int64_t saved_us=esp_timer_get_time();
+    start_advertising();
+    ESP_LOGI(TAG,"Single BIS/ACL cached source ready; waiting up to15seconds for ACL");
+    while(atomic_load(&single_acl_handle)==BLE_HS_CONN_HANDLE_NONE && esp_timer_get_time()-saved_us<15000000)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    if(atomic_load(&single_acl_handle)==BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGE(TAG,"Single BIS/ACL no central; no RX insertion");goto done;
+    }
+    uint16_t handle=atomic_load(&single_acl_handle);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGI(TAG,"Single BIS/ACL saved anchor age_us=%" PRId64,esp_timer_get_time()-saved_us);
+    bool result=esp_timer_get_time()-saved_us<15000000 && c3_acl_bis_single_run(handle,&info,&plan);
+    ESP_LOGI(TAG,"Single BIS/ACL result=%u handle=%u still_connected=%u",result,handle,atomic_load(&single_acl_handle)==handle);
+done:
+    for(;;)vTaskSuspend(NULL);
+}
+#endif
+
 static void
 on_sync(void)
 {
@@ -764,7 +808,9 @@ on_sync(void)
         ESP_LOGE(TAG, "address type inference failed: %d", rc);
         return;
     }
-#if C3_CIS_RE_ACL_IDENTITY_PROBE
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    start_periodic_sync_probe();
+#elif C3_CIS_RE_ACL_IDENTITY_PROBE
     start_advertising();
 #elif C3_CIS_RE_NRF_NATIVE_SOURCE || (CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
     ESP_LOGI(TAG, "host synchronized; advertising deferred for idle DTM test");
@@ -2994,6 +3040,10 @@ app_main(void)
 #endif
     ble_hs_cfg.sync_cb = on_sync;
     nimble_port_freertos_init(host_task);
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    xTaskCreateStatic(single_bis_task,"c3_single",sizeof(single_stack),NULL,
+        tskIDLE_PRIORITY+2,single_stack,&single_tcb);
+#endif
 #if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
     run_dtm_rx_test();
 #endif

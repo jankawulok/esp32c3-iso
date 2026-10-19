@@ -1586,3 +1586,40 @@ errors0, scheduler fault0, I2S drops/errors0, one startup underrun, PCM peak2054
 Serial closed; continuous playback remains active. No nRF/Debian changes.
 Actual mixed ACL/BIS RF remains unproven. Next: one fresh anchored publisher
 and independently matched deadline/EOF/native-queue retirement receipts.
+
+## Pending: one actual BIS opportunity with ACL
+
+The diagnostic build and receiver host gate pass. Added guard tests cover
+wrong-task/duplicate publication claims, refusal to abort while claimed, and
+release only after a modeled retirement receipt. No actual BIS+ACL result yet:
+C3 USB absent; experimental image not flashed. See
+[bounded hardware procedure](reverse_engineering/acl_bis_single.md).
+
+## 2026-10-19 — One real BIS packet received alongside ACL
+
+**CONFIRMED, bounded:** diagnostic image
+`1db5b3fae87d7d14a037be16a13846caf403fa9a4dd23b0a3d128921844f0f1f`
+received one100-byte BIS payload with native error bits clear while Mac ACL1
+remained connected. Insert/publication/deadline/EOF/native queue retirement all
+passed. Backing constructor fields restored, lease released, fault0. Mac then
+completed416GATT reads of255bytes over45seconds, still connected at end.
+Two preceding runs also received100-byte packets but retained the lease because
+full-record comparison found opaque+86 changed0000->0100. The clean run narrowly
+accepts that observed transition after good RX/retirement and preserves it
+without writing; field meaning remainsUNKNOWN. This matches the sparse player's
+opaque-tail discipline. First attempt missed RX but retired/restored and kept
+ACL stable (424reads); stale-anchor drift is only a hypothesis for that miss.
+
+IDF/controller pins unchanged; chiprev0.4. No observed assert, watchdog or
+unexpected reset. Full receiver host gate and normal default-off build checked
+separately; this does **not** establish continuous mixed-radio audio playback.
+Next: bounded repeated opportunities, clock tracking and SDU integration.
+[Parameters, evidence and limitations](reverse_engineering/acl_bis_single.md).
+
+Normal playback restored afterward with diagnosticOFF, map3/activity1, image
+`6428f23cc52854c6efcfd552a2de9b2869115a8c6946fccf5416981983c4ad87`.
+Default-off buildPASS without compiler warnings; full receiver host gatePASS.
+Bounded22second playback capture:2000valid packets/BIS, loss0/0,
+decode_errors0, scheduler fault0, I2S drops/errors0. I2S reported2startup
+underruns, unchanged across later progress reports. Serial closed; normal
+continuous playback left running. Logs/images remain outside Git.

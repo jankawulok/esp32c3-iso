@@ -32,6 +32,22 @@ extern uint8_t *lld_test_env,*lld_scan_env;
 #endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE
 static DRAM_ATTR atomic_bool acl_radio,radio_claimed,constructor_only;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+static DRAM_ATTR atomic_bool single_claimed;
+bool c3_activity_guard_claim_acl_single(void)
+{
+    if(!c3_activity_guard_acl_constructor_owned() || !c3_activity_guard_acl_radio_ready())return false;
+    bool expected=false;
+    return atomic_compare_exchange_strong(&single_claimed,&expected,true);
+}
+bool c3_activity_guard_retire_acl_single(void)
+{
+    if(!c3_activity_guard_acl_constructor_owned() || !single_claimed ||
+       !c3_acl_bis_single_retired())return false;
+    atomic_store(&single_claimed,false);return true;
+}
+#endif
 static c3_coex_identity_t radio_binding;
 static uint16_t radio_handle;
 static uint32_t radio_generation;
@@ -111,6 +127,9 @@ bool c3_activity_guard_claim_acl_radio(void)
 }
 bool c3_activity_guard_abort_acl_unstarted(void)
 {
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    if(atomic_load(&single_claimed))return false;
+#endif
     if(!c3_activity_guard_acl_radio_owned() || radio_claimed || lld_test_env ||
        !c3_rx_owner_idle() || c3_rx_owner_generation()!=radio_generation ||
        (constructor_only && !c3_activity_guard_acl_radio_ready()))return false;

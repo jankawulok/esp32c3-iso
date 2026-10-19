@@ -331,6 +331,7 @@ static bool freeze_probe_release(void)
 }
 static void freeze_probe_step(uint16_t handle)
 {
+    if(C3_CIS_RE_ACL_BIS_SINGLE_PROBE)return; /* Dedicated owner drives this test. */
     if(s_freeze_state==4u)return;
     if(handle!=s_freeze_handle) {
 #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE

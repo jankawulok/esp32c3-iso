@@ -740,8 +740,14 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
 
 /* Existing ISR wrapper ABI evidence: notes/acl_lifecycle.md and
  * notes/scheduler_layout.md. Forward normally; never synthesize completion. */
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+#endif
 IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
 {
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    unsigned single_ticket=c3_acl_bis_single_end_before();
+#endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && C3_CIS_RE_RX_JOB_CALLBACK
     #if C3_CIS_RE_RX_COMPLETION_TRACE
     c3_rx_completion_record_t completion;
@@ -869,6 +875,9 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
         atomic_fetch_add_explicit(&s_end_calls, 1u, memory_order_relaxed);
     }
     uintptr_t result=__real_r_sch_prog_end_isr_hack(raw);
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    c3_acl_bis_single_end_after(single_ticket);
+#endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && C3_CIS_RE_RX_JOB_CALLBACK
     if (observe_queue) {
         bool retired = consumer_before < 16u && valid_before != 0u && count_before != 0u &&
