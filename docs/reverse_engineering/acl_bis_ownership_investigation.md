@@ -444,3 +444,63 @@ sharing ACL; correlate record references,consumer advancement and fault cases.
 Restored normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211;
 short observation998valid/BIS,loss0/0,decode_errors0,scheduler fault0,I2S drops/
 errors0,underrun counter1. Serial closed; no full-duration regression claimed.
+
+
+## Native multi-entry queue task observer
+
+`C3_CIS_RE_ET_QUEUE_OBSERVE` is a default-OFF diagnostic requiring periodic sync
+trace. It samples at most32 snapshots with a minimum137ms separation,from the
+existing task drain only and only while queue count2..16. No new callback,ISR,
+radio event or controller-state write is installed. PLF+188 maps offset0 through
+the existing machine shim; mapped256-byte region is range-checked. Interrupt
+masking keeps software queue fields coherent while sampling,not hardware state.
+
+Each line records consumer/producer/count,software valid-entry mask,all16 raw
+three-bit states packed as nibbles(slot0 in low nibble),raw1/raw2 masks,head
+halfword0 and backing reference+8,head callback/token,and the last raw2 slot's
+reference. `ref2` identifies a unique slot only if raw2 mask has exactly one bit.
+Timestamp is ESP timer task-entry time,not an ISO timestamp or RF anchor.
+The scanner reads words sequentially,so transitions can occur during a snapshot.
+It does not call a mask a hardware-current receipt or grant stop permission.
+
+Purpose: inspect already-qualified normal stereo subevents queued in advance,
+without creating new overlapping ACL/BIS events or reducing guard values. This
+isolates a hardware-state question from the experimental ACL admission geometry.
+
+
+### Multi-entry live result (analyzed 2026-10-20)
+
+Normal stereo image with task observer enabled:
+`b711f7f211402a06dce29948e0a59b77f346d2a82edb795c5cd3b9d06092cbed`.
+45s capture produced15 qualifying snapshots over11,879,760us. Every snapshot
+had count2,exactly2 valid entries,one raw1 slot and one raw2 slot. Raw2 always
+matched consumer;raw1 was the next valid queued slot. Head reference and unique
+raw2 reference were both030e (activity6 under the confirmed packer transform).
+This is a different backing activity from the ACL/BIS diagnostic's activity2.
+
+Example:consumer0,producer2,count2,valid0003,states33333312/33333333,
+raw1=0002,raw2=0001,head=030e2912,ref2=030e. Wrap examples included consumer14,
+producer0,count2,validc000. No sampled raw2 outside valid entries,extra raw2,
+reference mismatch or queue-mask overlap was observed. This establishes that
+raw1 and raw2 coexist for staged and executing-shaped work in the same native
+multi-entry programmer queue. It strengthens the executing-slot interpretation;
+it does not validate global abort after arbiter advance,transient/error states,
+or all16-entry workloads. Reads remain sequential and samples task-phase biased.
+
+Playback reached4200valid/BIS,loss1/1,decode_errors0,scheduler fault0,I2S drops/
+errors0,underrun counter1. Loss is not attributed to the observer by this single
+run. Host gatePASS. No ACL was active in this test. Capture SHA256
+`88095efe30c260ab5bf67e6b3c49e38c5049816dba251ef0a49f6eb6cee3e0c1`.
+Logs remain outside Git. Restoring the original normal image and disabling the
+build option follows; no production ownership permission changed.
+
+Next: qualify a read-only hardware-identity verdict combining valid queue head,
+callback/token,unique raw2 slot,backing reference and stable repeated reads.
+Record disagreements against arbiter identity before considering a new global
+stop predicate. A matching verdict is evidence for attribution,not permission
+by itself. The failed250us path has still not been reconstructed or rerun.
+
+Both ON and OFF firmware builds pass; the observer symbol is absent from the OFF
+image. Restored saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211.
+Short post-restore observation1799valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,underrun counter1. Serial closed;build option leftOFF.

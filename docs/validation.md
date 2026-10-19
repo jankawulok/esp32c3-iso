@@ -1830,3 +1830,21 @@ ownership investigation. Normal stereo restored after diagnostic.
 Restored normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211;
 short observation998valid/BIS,loss0/0,decode_errors0,scheduler fault0,I2S drops/
 errors0,underrun counter1. Serial closed; no full-duration regression claimed.
+
+
+## 2026-10-20 — native multi-entry hardware-state observation
+
+Added default-OFF `C3_CIS_RE_ET_QUEUE_OBSERVE`:task-only,bounded32 snapshots,
+minimum137ms spacing,only queue count>=2. No ISR hook,radio/controller write,
+new event,guard reduction or stop-permission change. Diagnostic build/host gate
+PASS. 45s stereo capture yielded15 snapshots spanning11.88s:allcount2,two valid
+entries,one raw1 pending-shaped slot and one raw2 slot matching consumer and
+backing ref030e. Handles queue index wrap. This strengthens raw2 executing-slot
+attribution with queued-ahead work;error transitions/global abort remainUNKNOWN.
+Playback4200valid/BIS,loss1/1,decode_errors0,scheduler fault0,I2S drops/errors0,
+underrun counter1. Full identity,hash and limitations in ownership investigation.
+
+Both ON and OFF firmware builds pass; the observer symbol is absent from the OFF
+image. Restored saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211.
+Short post-restore observation1799valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,underrun counter1. Serial closed;build option leftOFF.

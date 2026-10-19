@@ -1087,8 +1087,50 @@ static void drain_snapshots_task(void)
 #if C3_CIS_RE_CONTROLLER_POLL_PROBE
 #include "c3_controller_poll_probe.h"
 #endif
+#if C3_CIS_RE_ET_QUEUE_OBSERVE
+/* Task-only, bounded diagnostic; raw values are not an abort permission. */
+static void et_queue_observe(void)
+{
+    static unsigned samples;
+    static int64_t next;
+    int64_t now=esp_timer_get_time();
+    if(samples>=32u || now<next)return;
+    next=now+137000;
+    extern uint8_t sch_prog_env[];
+    if(!r_plf_funcs_p || !r_plf_funcs_p[47])return;
+    uintptr_t base=map_offset(r_plf_funcs_p[47],0);
+    if(!internal_range(base,256u))return;
+    uint32_t states[2]={0},raw2=0,raw1=0,head=0,ref2=0,callback=0,token=0,valid=0;
+    UBaseType_t level=portSET_INTERRUPT_MASK_FROM_ISR();
+    unsigned consumer=*(volatile uint8_t *)(sch_prog_env+256u);
+    unsigned producer=*(volatile uint8_t *)(sch_prog_env+257u);
+    unsigned count=*(volatile uint8_t *)(sch_prog_env+258u);
+    if(count<2u || count>16u || consumer>=16u || producer>=16u) {
+        portCLEAR_INTERRUPT_MASK_FROM_ISR(level);return;
+    }
+    for(unsigned j=0;j<16u;++j) {
+        unsigned state=(*(volatile uint16_t *)(base+16u*j)>>3)&7u;
+        states[j/8u]|=state<<(4u*(j%8u));
+        if(state==1u)raw1|=1u<<j;
+        if(state==2u){raw2|=1u<<j;ref2=*(volatile uint16_t *)(base+16u*j+8u);}
+        if(*(volatile uint8_t *)(sch_prog_env+16u*j+12u))valid|=1u<<j;
+    }
+    head=*(volatile uint16_t *)(base+16u*consumer)|
+        ((uint32_t)*(volatile uint16_t *)(base+16u*consumer+8u)<<16);
+    callback=*(volatile uint32_t *)(sch_prog_env+16u*consumer+4u);
+    token=*(volatile uint32_t *)(sch_prog_env+16u*consumer+8u);
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
+    ESP_LOGI("c3_et_queue","n=%u esp_us=%" PRId64 " q=%u/%u/%u valid=%04" PRIx32
+        " states=%08" PRIx32 "/%08" PRIx32 " raw1=%04" PRIx32 " raw2=%04" PRIx32
+        " head=%08" PRIx32 " ref2=%04" PRIx32 " callback=%08" PRIx32 " token=%08" PRIx32,
+        samples++,now,consumer,producer,count,valid,states[0],states[1],raw1,raw2,head,ref2,callback,token);
+}
+#endif
 void c3_sync_probe_drain(void)
 {
+#if C3_CIS_RE_ET_QUEUE_OBSERVE
+    et_queue_observe();
+#endif
 #if C3_CIS_RE_CONTROLLER_POLL_PROBE
     c3_controller_poll_probe_drain();
 #endif

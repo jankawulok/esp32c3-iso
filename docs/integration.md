@@ -468,3 +468,10 @@ Longer testing exposed phase-dependent skips; the reduced250us guard test caused
 a controller assert and was removed. The geometry retains1.25ms guards. A stale
 `C3_CIS_RE_ACL_BIS_GUARD_HUS` value other than2500 is rejected; this is not an
 available tuning option. [Longer run, failed experiment and trace boundary](reverse_engineering/acl_bis_guard_failure.md).
+
+
+`C3_CIS_RE_ET_QUEUE_OBSERVE` is a default-OFF read-only task diagnostic under
+periodic sync trace. It samples up to32 native multi-entry programmer queue
+snapshots while the existing player runs. It does not enable ACL coexistence or
+change official ISO API coverage. Disable it for normal builds; see
+[hardware ownership evidence](reverse_engineering/acl_bis_ownership_investigation.md).
