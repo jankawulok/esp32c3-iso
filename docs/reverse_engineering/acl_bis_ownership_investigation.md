@@ -203,3 +203,35 @@ Ghidra/objdump evidence, not a successful REA Evidence ledger.
 4. Consider end-on-valid-packet to shorten the common receive case, while still
    bounding the missed-packet case safely; it is not by itself a guard fix.
 5. Only then reconsider compact reservations or other guard values.
+
+
+## Follow-up — ordered transition recorder
+
+Added a fixed 64-record DRAM first-window trace (2304 bytes). Each record stores
+kind, controller coarse/fine time, arbiter active pointer, packed queue indices,
+head callback/token and two raw arguments. Producers briefly mask interrupts on
+unicore C3; no allocation, logging, controller writes or ownership-policy change.
+It freezes at capacity and is not reset between sessions until reboot. It is
+not RTC-retained: a reset loses this ring; the versioned fault snapshot remains
+available separately. No complete-history claim is possible after capacity.
+
+Kinds: 1/2 before/after native ACL start; 3/4 before/after native ACL frame;
+5 before BIS programmer push; 6 BIS frame entry; 7 deadline entry;
+8/9 before/after native programmer-end wrapper. ACL frame arguments remain raw;
+the recorder does not relabel every callback as EOF. Queue contents are sampled,
+not proof of hardware-current identity.
+
+The existing ACL trace configuration conflicts with parts of the receive test.
+Therefore the single/BIS diagnostic installs only the two established ACL
+machine-call wrappers when full ACL tracing is off; when full tracing is on,
+its existing wrappers supply the same observations. There are no new inferred
+native prototypes. The observations are drained from the calling task after the
+bounded run returns, including a failed return. On a retained-ownership failure,
+producers can still append until capacity; readers consume only already
+published entries on this single-core implementation.
+
+Next experiment: retain conservative 1.25ms guards, run a short bounded test,
+and verify whether arbiter advancement precedes programmer retirement. Do not
+repeat the failed reduced guard merely to obtain a crash. If no transition is
+observed, report that bounded negative result and extend the observation window
+before changing ownership permission. Hardware-current attribution remains open.

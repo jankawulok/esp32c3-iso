@@ -17,3 +17,8 @@ bool c3_acl_bis_stream_run(uint16_t,const c3_biginfo_t *,const c3_bis_plan_t *,
 /* Read-only error-IRQ observation into caller-owned persistent storage.
  * Component record format, not a native ABI; no ownership permission granted. */
 void c3_acl_bis_fault_observation(volatile uint32_t out[24]);
+
+/* Ordered diagnostic observations: kinds 1/2 ACL start, 3/4 ACL frame,
+ * 5 BIS push, 6 BIS frame, 7 deadline, 8/9 queue retirement wrapper. */
+void c3_acl_bis_transition(unsigned kind, uintptr_t arg0, uintptr_t arg1);
+void c3_acl_bis_transition_drain(void);

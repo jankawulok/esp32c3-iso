@@ -1041,6 +1041,11 @@ if(C3_CIS_RE_ACL_BIS_SINGLE_PROBE)
         message(FATAL_ERROR "Single BIS/ACL requires constructor diagnostic and periodic acquisition")
     endif()
     target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_bis_single.c")
+    if(NOT CONFIG_C3_CIS_RE_ACL_TRACE)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_lld_con_evt_start_cbk_eco"
+            "-Wl,--wrap=r_lld_con_frm_cbk")
+    endif()
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_SINGLE_PROBE=$<BOOL:${C3_CIS_RE_ACL_BIS_SINGLE_PROBE}>)
 

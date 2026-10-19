@@ -3,6 +3,12 @@
 #if CONFIG_C3_CIS_RE_ACL_TRACE
 
 #include "c3_acl_trace.h"
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+#define ORDER(k,a,b) c3_acl_bis_transition(k,a,b)
+#else
+#define ORDER(k,a,b) ((void)0)
+#endif
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -282,7 +288,9 @@ trace_event_start(uintptr_t connection_env)
     event->event_counter_before = *(volatile const uint16_t *)(env + 124u);
     event->connection_selector_raw = env[142u];
 
+    ORDER(1u,connection_env,0);
     result = __real_r_lld_con_evt_start_cbk_eco(connection_env);
+    ORDER(2u,connection_env,result);
 
     event->event_counter_after = *(volatile const uint16_t *)(env + 124u);
     ring_push(&s_event_start_ring, &record);
@@ -298,7 +306,9 @@ __wrap_r_lld_con_evt_start_cbk_eco(uintptr_t connection_env)
 IRAM_ATTR uintptr_t
 __wrap_r_lld_con_frm_cbk(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2)
 {
+    ORDER(3u,arg1,arg2);
     uintptr_t result = __real_r_lld_con_frm_cbk(arg0, arg1, arg2);
+    ORDER(4u,arg1,arg2);
     trace_record_t record = {0};
 
     record.frame.arg0_raw = (uint32_t)arg0;

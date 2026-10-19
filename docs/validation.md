@@ -1749,3 +1749,18 @@ Diagnostic/default-off builds and host gatePASS; new error-path runtime capture
 is unqualified. No flash/RF experiment this step; working playback left untouched.
 Next: ordered actual ACL/BIS transition trace before reducing guards or changing
 abort ownership. [Evidence, arithmetic, tooling limits and recorder](reverse_engineering/acl_bis_ownership_investigation.md).
+
+
+## 2026-10-19 — ordered ACL/BIS trace preparation
+
+Added a 64-record first-window diagnostic trace combining ACL preparation/frame,
+BIS push/frame/deadline and programmer-end boundaries in controller-clock order.
+It samples arbiter and programmer ownership separately. The diagnostic installs
+only the established ACL wrappers when full ACL tracing is disabled. No ownership
+gate, guard, abort or receive timing changed. No flash/radio experiment performed.
+The ring is DRAM-only, freezes at capacity and logs from the task after return;
+it cannot reconstruct a later crash. See the ownership investigation for record
+kinds, limitations and the conservative next experiment.
+Diagnostic build and host gate PASS; linked ACL start/frame wrappers and the
+recorder are IRAM-resident. The new transition trace is build-qualified only;
+no hardware ordering or callback-latency result is claimed.

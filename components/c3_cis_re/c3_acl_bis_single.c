@@ -51,6 +51,39 @@ static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
 }
 static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
 { return *(volatile const uint32_t *)(p+n); }
+/* Bounded first-window trace. Interrupt masking serializes task/timer/controller
+ * producers on unicore C3. Freeze at capacity; no overwrite or live UART drain. */
+#define TRANSITION_DEPTH 64u
+static DRAM_ATTR struct { uint32_t kind,c,f,active,queue,callback,token,arg0,arg1; }
+    transitions[TRANSITION_DEPTH];
+static DRAM_ATTR unsigned transition_count;
+void IRAM_ATTR c3_acl_bis_transition(unsigned kind,uintptr_t arg0,uintptr_t arg1)
+{
+    UBaseType_t level=portSET_INTERRUPT_MASK_FROM_ISR();
+    if(atomic_load(&used) && transition_count<TRANSITION_DEPTH) {
+        unsigned n=transition_count++,q=Q8(256);
+        transitions[n].kind=kind;
+        time_read(&transitions[n].c,&transitions[n].f);
+        transitions[n].active=load32(sch_arb_env,8);
+        transitions[n].queue=q|((uint32_t)Q8(257)<<8)|((uint32_t)Q8(258)<<16);
+        transitions[n].callback=q<16u?load32(sch_prog_env+16u*q,4):0;
+        transitions[n].token=q<16u?load32(sch_prog_env+16u*q,8):0;
+        transitions[n].arg0=arg0;transitions[n].arg1=arg1;
+    }
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(level);
+}
+void c3_acl_bis_transition_drain(void)
+{
+    /* Caller must have stopped the experiment; used may remain true on fault. */
+    unsigned count=transition_count;
+    for(unsigned n=0;n<count;++n)
+        ESP_LOGI("c3_acl_order","n=%u kind=%" PRIu32 " time=%" PRIu32 ",%" PRIu32
+            " active=%08" PRIx32 " queue=%06" PRIx32 " callback=%08" PRIx32
+            " token=%08" PRIx32 " args=%08" PRIx32 "/%08" PRIx32,
+            n,transitions[n].kind,transitions[n].c,transitions[n].f,
+            transitions[n].active,transitions[n].queue,transitions[n].callback,
+            transitions[n].token,transitions[n].arg0,transitions[n].arg1);
+}
 static bool IRAM_ATTR head_owned(void)
 {
     unsigned i=Q8(256),n=Q8(258);
@@ -102,6 +135,7 @@ static void IRAM_ATTR drain_rx(void)
 static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
 {
     (void)coarse;
+    c3_acl_bis_transition(6u,token,status);
     portENTER_CRITICAL_SAFE(&mux);
     frame_observed[0]=status;frame_observed[1]=token;
     uint32_t fc,ff;time_read(&fc,&ff);frame_observed[2]=fc;frame_observed[3]=ff;
@@ -120,6 +154,7 @@ static bool IRAM_ATTR deadline(gptimer_handle_t t,const gptimer_alarm_event_data
     (void)t;(void)d;(void)arg;
     portENTER_CRITICAL_SAFE(&mux);
     ++deadline_calls;
+    c3_acl_bis_transition(7u,anchor_c,anchor_f);
     uint32_t dc,df;time_read(&dc,&df);deadline_observed[0]=dc;deadline_observed[1]=df;
     unsigned qi=Q8(256),qn=Q8(258);
     bool qo=atomic_load(&published) && qi<16u && qn>0u && qn<=16u &&
@@ -140,6 +175,7 @@ static void IRAM_ATTR start(void *arg)
     if(arg!=object || load32(sch_arb_env,8)!=(uintptr_t)object){atomic_store(&fault,true);return;}
     uint8_t slot=Q8(257);
     if(slot>=16u){atomic_store(&fault,true);return;}
+    c3_acl_bis_transition(5u,anchor_c,anchor_f);
     (void)__real_r_sch_prog_push((uintptr_t)program);
     const volatile uint8_t *p=sch_prog_env+16u*slot;
     if(!p[12] || load32((const uint8_t *)p,4)!=program[0] || load32((const uint8_t *)p,8)!=TOKEN){atomic_store(&fault,true);return;}
@@ -155,12 +191,14 @@ static void IRAM_ATTR canceled(void *arg)
 { (void)arg;atomic_store(&fault,true); }
 unsigned IRAM_ATTR c3_acl_bis_single_end_before(void)
 {
+    c3_acl_bis_transition(8u,0,0);
     if(!head_owned())return 0u;
     queue_slot=Q8(256);queue_count=Q8(258);queue_producer=Q8(257);
     return 1u;
 }
 void IRAM_ATTR c3_acl_bis_single_end_after(unsigned ticket)
 {
+    c3_acl_bis_transition(9u,ticket,0);
     if(!ticket)return;
     bool ok=atomic_load(&eof) && !removal && !atomic_load(&fault) &&
         !Q8(16u*queue_slot+12u) && Q8(257)==queue_producer &&
@@ -346,10 +384,10 @@ again:
     return released && consumer_ok && received>0;
 }
 bool c3_acl_bis_single_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p)
-{ return run(h,i,p,0u,NULL,NULL); }
+{ bool ok=run(h,i,p,0u,NULL,NULL);c3_acl_bis_transition_drain();return ok; }
 bool c3_acl_bis_stream_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p,
     unsigned seconds,c3_acl_bis_sink_t sink,void *context)
-{ return seconds && run(h,i,p,seconds,sink,context); }
+{ bool ok=seconds && run(h,i,p,seconds,sink,context);c3_acl_bis_transition_drain();return ok; }
 
 void IRAM_ATTR c3_acl_bis_fault_observation(volatile uint32_t out[24])
 {
@@ -366,3 +404,21 @@ void IRAM_ATTR c3_acl_bis_fault_observation(volatile uint32_t out[24])
     for(unsigned i=0;i<4u;++i)out[15u+i]=frame_observed[i];
     out[19]=anchor_c;out[20]=anchor_f;out[21]=removal;out[22]=packets;out[23]=good;
 }
+
+#if !CONFIG_C3_CIS_RE_ACL_TRACE
+/* Same register-preserving machine shims as c3_acl_trace.c; no new ABI. */
+extern uintptr_t __real_r_lld_con_evt_start_cbk_eco(uintptr_t);
+extern uintptr_t __real_r_lld_con_frm_cbk(uintptr_t,uintptr_t,uintptr_t);
+uintptr_t IRAM_ATTR __wrap_r_lld_con_evt_start_cbk_eco(uintptr_t env)
+{
+    c3_acl_bis_transition(1u,env,0);
+    uintptr_t result=__real_r_lld_con_evt_start_cbk_eco(env);
+    c3_acl_bis_transition(2u,env,result);return result;
+}
+uintptr_t IRAM_ATTR __wrap_r_lld_con_frm_cbk(uintptr_t a,uintptr_t b,uintptr_t c)
+{
+    c3_acl_bis_transition(3u,b,c);
+    uintptr_t result=__real_r_lld_con_frm_cbk(a,b,c);
+    c3_acl_bis_transition(4u,b,c);return result;
+}
+#endif
