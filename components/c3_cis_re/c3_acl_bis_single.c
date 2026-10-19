@@ -38,6 +38,8 @@ static DRAM_ATTR uint8_t payload[200];
 static DRAM_ATTR unsigned copied;
 static DRAM_ATTR uint8_t queue_slot,queue_count,queue_producer;
 static DRAM_ATTR gptimer_handle_t timer;
+/* Last observations only, not a complete event history or ownership receipt. */
+static DRAM_ATTR volatile uint32_t deadline_observed[3],frame_observed[4];
 static uint16_t saved[45],expected[45];
 static uintptr_t backing;
 static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
@@ -101,6 +103,8 @@ static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
 {
     (void)coarse;
     portENTER_CRITICAL_SAFE(&mux);
+    frame_observed[0]=status;frame_observed[1]=token;
+    uint32_t fc,ff;time_read(&fc,&ff);frame_observed[2]=fc;frame_observed[3]=ff;
     if(token!=TOKEN || !head_owned()){atomic_store(&fault,true);goto out;}
     if(status==2u){drain_rx();goto out;}
     if(status>1u){atomic_store(&fault,true);goto out;}
@@ -116,6 +120,13 @@ static bool IRAM_ATTR deadline(gptimer_handle_t t,const gptimer_alarm_event_data
     (void)t;(void)d;(void)arg;
     portENTER_CRITICAL_SAFE(&mux);
     ++deadline_calls;
+    uint32_t dc,df;time_read(&dc,&df);deadline_observed[0]=dc;deadline_observed[1]=df;
+    unsigned qi=Q8(256),qn=Q8(258);
+    bool qo=atomic_load(&published) && qi<16u && qn>0u && qn<=16u &&
+        Q8(16u*qi+12u) && load32(sch_prog_env+16u*qi,4)==program[0] &&
+        load32(sch_prog_env+16u*qi,8)==TOKEN;
+    deadline_observed[2]=(qo?1u:0u)|(load32(sch_arb_env,8)==(uintptr_t)object?2u:0u)|
+        (atomic_load(&eof)?4u:0u)|(atomic_load(&published)?8u:0u);
     if(!atomic_load(&eof) && head_owned()) {
         volatile uint32_t *mode=(volatile uint32_t *)0x60031000u;
         uint32_t before=*mode;
@@ -339,3 +350,19 @@ bool c3_acl_bis_single_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t 
 bool c3_acl_bis_stream_run(uint16_t h,const c3_biginfo_t *i,const c3_bis_plan_t *p,
     unsigned seconds,c3_acl_bis_sink_t sink,void *context)
 { return seconds && run(h,i,p,seconds,sink,context); }
+
+void IRAM_ATTR c3_acl_bis_fault_observation(volatile uint32_t out[24])
+{
+    if(!out)return;
+    out[0]=0xc3b15001u;out[1]=(uintptr_t)object;out[2]=program[0];out[3]=TOKEN;
+    out[4]=(atomic_load(&published)?1u:0u)|(atomic_load(&eof)?2u:0u)|
+        (atomic_load(&retired)?4u:0u)|(atomic_load(&fault)?8u:0u)|(atomic_load(&used)?16u:0u);
+    out[5]=load32(sch_arb_env,8);
+    unsigned q=Q8(256);out[6]=q|((uint32_t)Q8(257)<<8)|((uint32_t)Q8(258)<<16);
+    out[7]=out[8]=out[9]=UINT32_MAX;
+    if(q<16u){out[7]=load32(sch_prog_env+16u*q,4);out[8]=load32(sch_prog_env+16u*q,8);out[9]=Q8(16u*q+12u);}
+    out[10]=deadline_calls;out[11]=deadline_writes;
+    for(unsigned i=0;i<3u;++i)out[12u+i]=deadline_observed[i];
+    for(unsigned i=0;i<4u;++i)out[15u+i]=frame_observed[i];
+    out[19]=anchor_c;out[20]=anchor_f;out[21]=removal;out[22]=packets;out[23]=good;
+}

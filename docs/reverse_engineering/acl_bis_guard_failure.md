@@ -104,3 +104,10 @@ Before another RF timing reduction: capture actual ACL completion and the owned
 BIS programming/deadline/retirement boundaries into a compact fixed ring. Compare
 actual hardware quiet time against predicted gaps. This is a timing/ownership
 investigation; no mandatory ISO hardware blocker has been demonstrated.
+
+## Follow-up investigation
+
+A later REA-guided pass recovered the retained ACL-active/two-entry-queue snapshot
+and identified a likely arbiter/programmer ownership-lifetime mismatch. Added
+read-only, build-qualified error telemetry; no further radio experiment.
+[Full evidence and limitations](acl_bis_ownership_investigation.md).

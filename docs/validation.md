@@ -1722,3 +1722,30 @@ Short regression1399valid/BIS,loss0/0,decode_errors0,scheduler fault0,
 I2S drops/errors0,one startup silence write. Serial closed; playback running.
 Next: read-only trace of actual ACL completion vs BIS programming/deadline/EOF
 before any further guard reduction. [Full evidence and confidence](reverse_engineering/acl_bis_guard_failure.md).
+
+## 2026-10-19 — REA-guided ownership investigation
+
+REA CLI6.7.0 rejected the C3 soft-float RISC-V native profile; no ABI flags or
+configuration were changed to force it. Used existing Ghidra12.1.4 directly on
+exact archive members and verified observations against objdump/relocations.
+No successful REA native Evidence ID is claimed.
+
+New runtime evidence recovered from the old log: error snapshot active3fcb728c
+matches ACL1, queue020503 means consumer3/producer5/count2, mode bit26clear.
+Generic old DTM fields beingffffffff mean unavailable here, not RX corruption.
+
+LIKELY failure direction: native start callbacks run~0.93ms before nominal time;
+with1.5ms reservation+250us guard, nextACL preparation can occur atBIS+~0.82ms,
+before its1msdeadline. The experimental head predicate conflates queue and
+arbiter ownership; it can refuse own deadline/EOF work after arbiter advance.
+Exact failed ordering/hardware-current identity remainUNKNOWN. Direct push still
+uses native BLE dispatch, and native remove(mode1) does not clear a foreign
+active object. H4 independently tracks staged timing and referenced records;
+its coexistence threshold units/mapping remainUNKNOWN.
+
+Added read-only replacement-path last-state fault telemetry and24 RTC words
+(versioned/checksummed,96bytes). Existing abort/retirement gates unchanged.
+Diagnostic/default-off builds and host gatePASS; new error-path runtime capture
+is unqualified. No flash/RF experiment this step; working playback left untouched.
+Next: ordered actual ACL/BIS transition trace before reducing guards or changing
+abort ownership. [Evidence, arithmetic, tooling limits and recorder](reverse_engineering/acl_bis_ownership_investigation.md).

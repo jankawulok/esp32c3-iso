@@ -13,3 +13,7 @@ void c3_acl_bis_single_end_after(unsigned ticket);
 typedef bool (*c3_acl_bis_sink_t)(const uint8_t *,unsigned,uint16_t,void *);
 bool c3_acl_bis_stream_run(uint16_t,const c3_biginfo_t *,const c3_bis_plan_t *,
     unsigned seconds,c3_acl_bis_sink_t,void *);
+
+/* Read-only error-IRQ observation into caller-owned persistent storage.
+ * Component record format, not a native ABI; no ownership permission granted. */
+void c3_acl_bis_fault_observation(volatile uint32_t out[24]);

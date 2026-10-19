@@ -1,0 +1,205 @@
+# ACL/BIS ownership handover investigation — 2026-10-19
+
+## Conclusion and scope
+
+**LIKELY software-lifecycle defect to investigate:** `head_owned()` in the
+experimental BIS path conflates programmer-head ownership with arbiter-active
+ownership. Native start callbacks run before nominal anchors. A future ACL can
+therefore become arbiter-active before an earlier BIS descriptor has completed.
+Our combined check can then refuse the BIS deadline or EOF processing.
+
+The failed reduced-guard run's retained snapshot is consistent with this chain.
+It does **not** prove which descriptor was the hardware's current event, whether
+the last deadline was refused, or that this is the sole cause of FSMERR2.
+No ownership check, abort gate or guard was weakened in this investigation.
+
+### Questions answered
+
+| Question | Result |
+|---|---|
+| Can REA's current native adapter analyze the C3 artifact? | No: verified adapter rejects this soft-float RISC-V profile. Installed Ghidra can analyze it directly; see tooling limits below. |
+| Is the native BLE programming dispatch bypassed by direct push? | No. The real push still calls the native BLE programmer table entry. |
+| Are programming/setup times the same as radio anchor times? | No. Scheduler callback lead is explicit in native instructions. |
+| Is arbiter-active identity a radio-retirement receipt? | No. It tracks a different lifecycle. |
+| Does the old crash log contain more evidence? | Yes: retained arbiter identity and two queued descriptors. |
+| Was the exact refused-deadline chain observed? | No. Old snapshot lacked this path's last decision/head identity. New recorder is build-checked only. |
+| Does H4 suggest useful design directions? | Yes: distinct timing stages, referenced-record ownership and ISO-associated coexistence controls; no layout/address transplant justified. |
+
+## Artifact/evidence identity
+
+Local evidence labels below are **not REA Evidence IDs**. No successful REA native
+Evidence record was produced for this ABI.
+
+- **C3 archive:** pinned `libbtdm_app.a`, SHA256
+  `2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`.
+- **ROM:** `esp32c3_rev3_rom.elf`, SHA256
+  `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`.
+- **Failed-run log:** `/tmp/c3-acl-guard-live.log`, SHA256
+  `8034d1ea3054ebf84b231736dba484d1ba4cc50f410ab545cd146e55e3971012`.
+  Failed firmware hash and profile are in [the failure report](acl_bis_guard_failure.md).
+- **Extracted archive members:** `rwble.o`
+  `01ef593f378002f4a25dfbd4ba8ad184bbe454a2653b2dfa92e1bee195a2b850`;
+  `sch_prog.o` `f9be03726a80abebd5e3a92a3d4b9d53dd0e468b40d89496b51d472ffef1039c`;
+  `lld_con.o` `258b50e0f6e7e0a2a98ce7d47cbfb0e0fa58f99c8c1905359fb45aa90bf66388`.
+- **H4 archive:** `libble_app.a`, SHA256
+  `1bd088076006b2bf85815dcb89f66c27ca326252895e3230a3232d75b4ec30f6`.
+
+Outputs remain outside Git: focused Ghidra project/exports at
+`/tmp/c3-rea-guided`, analysis log `/tmp/c3-ghidra-focus.log`, existing whole ROM
+and archive objdump files. No binaries, full decompilations or crash logs committed.
+IDF/controller/chip pins are unchanged from the failure report.
+
+## 1. Native timing and programming
+
+**CONFIRMED instructions:**
+
+- `sch_arb_prog_timer+0x44..0x58` subtracts `rwip_prog_delay` coarse units from
+  the event's scheduled time; +0x18..0x30 supplies a now+400HUS lower bound.
+  ROM counterpart begins at4002fb70. One coarse unit is625HUS (312.5us).
+- Prior measured/pinned value was `rwip_prog_delay=3`; previous callback traces
+  measured approximately931.5us lead. This is not a fresh measurement of the
+  failed event. See [scheduler evidence](scheduler_layout.md).
+- `r_sch_prog_push+0x22e..0x244` invokes `r_ip_funcs_p+1960` before updating
+  producer/count at+0x246..0x260. Direct `__real_r_sch_prog_push` retains dispatch.
+- `r_sch_prog_ble_push_hack` writes ET fields at+0x9a/+0xc4/+0x16e, checks
+  anchor >= now+350HUS at+0x17a..0x1b8, then the timely path writes shared
+  `0x60031100 = 0x80000000 | slot` at+0x2a8..0x2b4. Programming has an immediate
+  shared-hardware effect even though execution is time-tagged.
+- The descriptor's duration+12 is converted to microseconds as `(HUS+1)>>1` for
+  short durations (`r_sch_prog_push+0x1a6..0x1dc`). Our descriptor2000HUS is1000us;
+  its separate arbiter reservation3000HUS is1500us. These are different budgets.
+- ACL's ECO start wrapper performs substantial preparation before calling the
+  ROM start body at+0x3a8. ROM4001b0f6..4001b13a copies environment+4/+8 to
+  descriptor+4/+8 and environment+16 to descriptor+12. Native ACL uses the same
+  environment duration for its arbiter reservation and descriptor duration.
+
+**Timing hypothesis:** let BIS anchor beT, reservation1.5ms, next ACL anchor near
+T+1.5ms+guard, and callback lead approximately0.93ms:
+
+| Guard | Approximate earliest next ACL preparation | BIS deadline |
+|---|---|---|
+|1.25ms|T+1.82ms|T+1.00ms|
+|250us|T+0.82ms|T+1.00ms|
+
+The smaller guard admits a case in which ACL preparation advances the arbiter
+before the BIS's stop request. This is an example envelope, not a reconstruction
+of the failed event's exact timestamps or a hardware minimum.
+
+## 2. Recovered crash evidence
+
+The old log contains a checksum-validated reset-surviving record:
+
+`irq=00000100 status=00400020 mode=0010070f indication=0004003e`
+
+`active=3fcb728c queue=020503 object=00000000`
+
+**CONFIRMED:** previous live identity records map `3fcb728c` to ACL1. Packed queue
+fields decode to consumer3, producer5, count2. Mode bit26 was clear at capture.
+Thus the arbiter pointed to ACL while two programmer entries remained queued.
+This does not identify the hardware-current descriptor or those entries' callbacks.
+
+`object=0`, state/cursor`ffffffff` and unavailable generic RX observations are
+expected limitations of the old recorder: it primarily queried `lld_test_env`,
+which this replacement path does not publish. They are **not evidence of a
+corrupted RX cursor or missing replacement object**.
+
+The native error fallback, its optional callback and raw status sources are
+confirmed in [the preceding report](acl_bis_guard_failure.md). Focused Ghidra
+output corroborates them, but extra inferred parameters and overlapping global
+aliases in relocatable-object decompilation are not adopted as ABI/layout facts.
+
+A further limit: `r_sch_prog_hw_reset_try` masks error status with`0x20001`.
+`0x00400020 & 0x20001 == 0`, so that observed generic recovery branch is not a
+justification for safe recovery from this error. Installing the missing error
+callback would not itself fix the cause.
+
+## 3. Ownership checks and native stop/remove behavior
+
+**CONFIRMED source:** experimental `head_owned()` requires both a matching queue
+head callback/token and `sch_arb_env+8 == object`. `frame()`, `deadline()` and
+end-wrapper entry use it. A false result makes deadline refuse the global abort;
+frame processing returns with a fault rather than draining/removing the job.
+
+**CONFIRMED ROM:** `r_sch_arb_remove`4002ff54..4002ff64 clears the active pointer
+only if it matches the object. With mode1 and a foreign active object, it returns
+zero without clearing that foreign pointer. Archive equivalent+0x3e..0x4a agrees.
+Therefore successful mode1 removal alone is not proof the object was active or
+that its programmer entry retired.
+
+Native `r_lld_test_stop` branches on its own environment state+42:
+state0 removes pending work; state1 ORs bit26 at4002a968..4002a970 and advances
+state at4002a972..4002a974. It does not consult arbiter active. This is native
+single-test lifecycle evidence, **not authorization to use the same abort rule
+while sharing hardware with ACL**. No native ACL bit26 writer was established
+in this bounded search.
+
+The direction is to distinguish queue identity, arbiter identity, hardware
+current-event identity and retirement. Removing the arbiter check blindly can
+abort a foreign event; retaining a combined predicate blindly can strand our
+own event. The missing hardware attribution/order must be measured first.
+
+## 4. H4 comparison
+
+An independent instruction recheck of H4 member58.o,
+`r_sym_ble_KufRRLcH0grts5OsqfbT`, found the ISO-associated threshold getter at+a0,
+a >=5000 clamp at+a8..b2, conversion at+b8, and low24-bit writes/enabling bit31
+at600c1214. A converted literal1000 is similarly written to600c1234. Units are
+UNKNOWN; this is not evidence for a5ms C3 guard or corresponding C3 addresses.
+
+H4 also separately stages transaction timing/receive windows and checks two
+hardware-exposed record references before copying/reusing records (57.o:Vli
++0x1c4..0x1f0). This suggests auditing hardware references independently of
+software queue consumption. See [H4 ISO preparation](h4_iso_preparation.md) and
+[radio controls](h4_radio_aux_controls.md). No mandatory ISO-only engine or
+transplantable ABI was established.
+
+## 5. Read-only recorder added
+
+The error-IRQ recorder now stores24 replacement-path words in RTC no-init RAM:
+expected object/callback/token; publication/EOF/retirement/fault flags;
+actual arbiter pointer and queue head; deadline calls/writes; last deadline
+clock and separate queue/arbiter ownership flags; last frame status/token/clock;
+current requested anchor, removal status and packet counts.
+
+Deadline ownership flags: bit0 queue matches, bit1 arbiter matches, bit2 EOF,
+bit3 published. These are component recording fields, not native bit meanings.
+The capture is a last-state observation, not a complete ordered history.
+
+Snapshot version advances from`c3be0007` to`c3be0008`; checksum includes the new
+words. Older records are rejected. Added RTC storage is96bytes. No allocation,
+logging, IRQ acknowledgement, assertion suppression or controller-state change
+was added in callbacks. Deadline/frame recording adds clock reads and compact
+DRAM stores only. Existing abort/retirement predicates remain unchanged.
+
+**Build-qualified only:** experimental and default-off builds and the existing
+host gate pass. The new observer and error capture are IRAM-resident. No firmware
+was flashed, no radio experiment was run, and the new error fields were not
+runtime-qualified by provoking another fault. The existing working player is
+unchanged on the device.
+
+## Tooling limitation and reproducibility
+
+REA CLI6.7.0 was run with Hopper, then with the installed Ghidra12.1.4 selected via
+process-local `GHIDRA_INSTALL_DIR`. Both native attempts returned
+`capability_unavailable`: Hopper does not admit RISC-V; REA's verified Ghidra
+RISC-V lane requires `EF_RISCV_FLOAT_ABI_DOUBLE`, while this ELF declares soft-float.
+No ELF flags or ABI were altered, and no Codex/REA registration was changed.
+
+The direct installed Ghidra headless fallback imported exact archive members into
+an owned temporary project and exported selected functions. Its automatic language
+was`RISCV:LE:32:AndeStar_v5`, compiler`gcc`. Relocatable-symbol aliasing and inferred
+signatures remain limitations; all promoted conclusions were checked against
+original instructions/relocations or recorded runtime evidence. This is ordinary
+Ghidra/objdump evidence, not a successful REA Evidence ledger.
+
+## Next steps
+
+1. Keep1.25ms guards. Capture actual ACL preparation/EOF and BIS push/deadline/EOF
+   in one controller-clock ring; the new error snapshot closes only part of this gap.
+2. Determine whether queue-owned BIS can outlive its arbiter-active identity and
+   correlate that handover with our current refusal flags.
+3. Establish hardware current-event attribution before changing the global abort
+   predicate. Audit native error/transition handling without masking errors.
+4. Consider end-on-valid-packet to shorten the common receive case, while still
+   bounding the missed-packet case safely; it is not by itself a guard fix.
+5. Only then reconsider compact reservations or other guard values.

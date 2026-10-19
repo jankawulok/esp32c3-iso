@@ -123,8 +123,11 @@ static unsigned sync_program_logged;
  * Native ISR remains responsible for acknowledgement/error handling. */
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
 extern uint8_t sch_prog_env[], sch_arb_env[];
-static RTC_NOINIT_ATTR volatile uint32_t bb_error_snapshot[69];
-#define BB_ERROR_SNAPSHOT_MAGIC 0xc3be0007u
+static RTC_NOINIT_ATTR volatile uint32_t bb_error_snapshot[93];
+#define BB_ERROR_SNAPSHOT_MAGIC 0xc3be0008u
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+#endif
 static void IRAM_ATTR capture_bb_error(void)
 {
     uint32_t irq = *(volatile const uint32_t *)0x60031010u;
@@ -156,9 +159,13 @@ static void IRAM_ATTR capture_bb_error(void)
     c3_radio_callback_probe_fault_observation(radio);
 #endif
     for (unsigned i = 0; i < 6u; ++i) bb_error_snapshot[62u+i] = radio[i];
+    for(unsigned i=68u;i<92u;++i)bb_error_snapshot[i]=0;
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+    c3_acl_bis_fault_observation(&bb_error_snapshot[68]);
+#endif
     uint32_t check = BB_ERROR_SNAPSHOT_MAGIC;
-    for (unsigned i = 1; i < 68; ++i) check ^= bb_error_snapshot[i];
-    bb_error_snapshot[68] = check;
+    for (unsigned i = 1; i < 92; ++i) check ^= bb_error_snapshot[i];
+    bb_error_snapshot[92] = check;
     __asm__ volatile("fence rw,rw" ::: "memory");
     bb_error_snapshot[0] = BB_ERROR_SNAPSHOT_MAGIC;
 }
@@ -1088,16 +1095,26 @@ void c3_sync_probe_drain(void)
     drain_snapshots_task();
 #if C3_CIS_RE_PERIODIC_EVENT_TRACE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
     if (bb_error_snapshot[0] == BB_ERROR_SNAPSHOT_MAGIC) {
-        uint32_t words[69], check = BB_ERROR_SNAPSHOT_MAGIC;
-        for (unsigned i = 0; i < 69; ++i) words[i] = bb_error_snapshot[i];
-        for (unsigned i = 1; i < 68; ++i) check ^= words[i];
+        uint32_t words[93], check = BB_ERROR_SNAPSHOT_MAGIC;
+        for (unsigned i = 0; i < 93; ++i) words[i] = bb_error_snapshot[i];
+        for (unsigned i = 1; i < 92; ++i) check ^= words[i];
         bb_error_snapshot[0] = 0;
-        if (check == words[68]) {
+        if (check == words[92]) {
             ESP_LOGI("c3_sync_probe", "retained BB error irq=%08" PRIx32
                      " status=%08" PRIx32 " mode=%08" PRIx32 " indication=%08" PRIx32
                      " object=%08" PRIx32 " state=%" PRIu32 " active=%08" PRIx32
                      " queue=%06" PRIx32,
                      words[1], words[2], words[3], words[4], words[5], words[6], words[7], words[8]);
+            if(words[68]==0xc3b15001u) {
+                ESP_LOGI("c3_sync_probe","retained single expected_object=%08" PRIx32 " callback=%08" PRIx32 " token=%08" PRIx32 " flags=%02" PRIx32 " active=%08" PRIx32,
+                    words[69],words[70],words[71],words[72],words[73]);
+                ESP_LOGI("c3_sync_probe","retained single queue=%06" PRIx32 " callback=%08" PRIx32 " token=%08" PRIx32 " valid=%" PRIu32,
+                    words[74],words[75],words[76],words[77]);
+                ESP_LOGI("c3_sync_probe","retained single deadline=%" PRIu32 "/%" PRIu32 " last=%" PRIu32 ",%" PRIu32 " ownership=%02" PRIx32,
+                    words[78],words[79],words[80],words[81],words[82]);
+                ESP_LOGI("c3_sync_probe","retained single frame status=%" PRIu32 " token=%08" PRIx32 " time=%" PRIu32 ",%" PRIu32 " anchor=%" PRIu32 ",%" PRIu32 " remove=%" PRIu32 " packets=%" PRIu32 "/%" PRIu32,
+                    words[83],words[84],words[85],words[86],words[87],words[88],words[89],words[90],words[91]);
+            }
             ESP_LOGI("c3_sync_probe", "retained owner cancel=%" PRIu32 " bad=%" PRIu32
                      " queue_job=%" PRIu32 " queue_other=%" PRIu32 " other_callback=%08" PRIx32,
                      words[20], words[21], words[22], words[23], words[24]);
