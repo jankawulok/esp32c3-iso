@@ -28,5 +28,10 @@ bool c3_bis_plan_build_index(const c3_biginfo_t *info,uint64_t packet_start_hus,
  * Task use; assumes the captured candidate is less than half a clock wrap old. */
 bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
                          uint64_t now_hus, uint32_t lead_hus);
+/* Preserve an event while its LAST subevent still meets lead. Caller must
+ * check lead and admission for each selected subevent. A previous attempted
+ * payload counter prevents scheduling the same ISO event again. Task-only. */
+bool c3_bis_plan_advance_remaining(c3_bis_plan_t *,const c3_biginfo_t *,uint64_t,
+    uint32_t,bool have_previous,uint64_t previous_payload_count);
 bool c3_bis_plan_reselect(const c3_biginfo_t *,c3_bis_plan_t *,uint8_t);
 #endif

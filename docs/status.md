@@ -1665,3 +1665,32 @@ new rejection clause accepts2500 and rejects2000/500;the timing capability was
 not retained. Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
 restored;short observation2999valid/BIS,loss0/0,decode_errors0,scheduler fault0,
 I2S drops/errors0,underrun counter1. Serial closed.
+
+
+## 2026-10-20 — ACL duration evidence and later-copy candidate fix
+
+Added read-only paired ACL start/EOF and mapped program-duration observations,
+plus admission reason counters. Repeated candidate checks are not unique lost
+events. Anchors verified in667 records;EOF handler return can exceed programmed
+duration by~999us. RF versus IRQ/handler delay remainsUNKNOWN;nominal duration
+alone is not a completion receipt. No shorter-guard policy enabled.
+
+Fixed experimental planning to retain an event while its last copy still meets
+lead;each selected copy passes original lead/guard checks. Exact39-bit prior-
+attempt exclusion prevents duplicate events. Existing first-anchor API behavior
+and normal stereo planner unchanged. Host wrap/stale/single-copy tests and UBSan
+PASS. Moved progress UART logging from planner into fixed8-entry SPSC ring.
+
+Controlled20s fixture:one previously skipped event selected and its third copy
+received;first/last leads1.2965/3.6925ms. Overall1994valid,7packet losses/PLC,
+zero unattempted gaps;decoder errors/drops/stale0,resources clean,Mac138reads and
+connected. Progress drops0. This is one deliberately covered case,not broad
+loss-rate improvement or production coexistence. Fixture defaultsOFF;official
+ISO backend still requires ACL idle. Full hashes and preceding runs in
+[ACL budget and candidates](reverse_engineering/acl_budget_and_candidates.md).
+
+Final normal/diagnostic buildsPASS;late-planning fixtureOFF in both caches.
+Restored saved normal stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211.
+Short observation reached cumulative11610valid/BIS,loss0/0,decode_errors0,
+scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed. Next:identity-
+bound actual ACL retirement and longer natural-phase planner qualification.

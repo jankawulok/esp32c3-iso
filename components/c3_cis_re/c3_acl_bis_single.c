@@ -41,6 +41,26 @@ static DRAM_ATTR uint8_t queue_slot,queue_count,queue_producer;
 static DRAM_ATTR gptimer_handle_t timer;
 /* Last observations only, not a complete event history or ownership receipt. */
 static DRAM_ATTR volatile uint32_t deadline_observed[3],frame_observed[4];
+typedef struct { unsigned opportunities,received,accepted,rejected; } progress_record_t;
+static DRAM_ATTR progress_record_t progress_ring[8];
+static DRAM_ATTR atomic_uint progress_head,progress_tail,progress_dropped;
+static void progress_publish(unsigned opportunities,unsigned received,unsigned accepted,unsigned rejected)
+{
+    unsigned head=atomic_load_explicit(&progress_head,memory_order_relaxed);
+    unsigned tail=atomic_load_explicit(&progress_tail,memory_order_acquire);
+    if(head-tail>=8u){atomic_fetch_add(&progress_dropped,1u);return;}
+    progress_ring[head&7u]=(progress_record_t){opportunities,received,accepted,rejected};
+    atomic_store_explicit(&progress_head,head+1u,memory_order_release);
+}
+void c3_acl_bis_progress_drain(void)
+{
+    unsigned tail=atomic_load_explicit(&progress_tail,memory_order_relaxed);
+    if(tail==atomic_load_explicit(&progress_head,memory_order_acquire))return;
+    progress_record_t p=progress_ring[tail&7u];
+    atomic_store_explicit(&progress_tail,tail+1u,memory_order_release);
+    ESP_LOGI("c3_acl_bis_single","stream progress opportunities=%u received=%u missing=%u clock=%u/%u progress_dropped=%u",
+        p.opportunities,p.received,p.opportunities-p.received,p.accepted,p.rejected,atomic_load(&progress_dropped));
+}
 static uint16_t saved[45],expected[45];
 static uintptr_t backing;
 static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
@@ -52,6 +72,73 @@ static inline void IRAM_ATTR time_read(uint32_t *coarse,uint32_t *fine)
 }
 static inline uint32_t IRAM_ATTR load32(const uint8_t *p,unsigned n)
 { return *(volatile const uint32_t *)(p+n); }
+/* Actual EOF-handler return is not a queue-retirement receipt. */
+extern uintptr_t __wrap_r_lld_con_frm_cbk(uintptr_t,uintptr_t,uintptr_t);
+static DRAM_ATTR struct { uint32_t env,c,f,duration,prepared,program_hus;unsigned slot;bool valid,program_valid; } acl_budget;
+static DRAM_ATTR uint16_t observed_handle;
+static DRAM_ATTR uint32_t budget_count,budget_unmatched,budget_status1,budget_duration_min,budget_duration_max;
+static DRAM_ATTR uint32_t budget_changed,budget_anchor_bad,budget_program_count,budget_program_min,budget_program_max,budget_program_unavailable;
+static DRAM_ATTR int32_t budget_program_slack_min,budget_program_slack_max;
+static DRAM_ATTR int32_t budget_span_min,budget_span_max,budget_slack_min,budget_slack_max;
+void IRAM_ATTR c3_acl_bis_budget_start(uintptr_t env)
+{
+    if(!atomic_load(&used))return;
+    acl_budget.valid=false;acl_budget.program_valid=false;
+    if((env&3u) || env<0x3fc80000u || env>0x3fce0000u-20u)return;
+    acl_budget.env=env;acl_budget.c=*(volatile uint32_t *)(env+4u);
+    acl_budget.f=*(volatile uint32_t *)(env+8u);acl_budget.duration=*(volatile uint32_t *)(env+16u);
+    acl_budget.prepared=acl_budget.duration;acl_budget.slot=Q8(257);
+    acl_budget.valid=acl_budget.f<625u && acl_budget.duration<=INT32_MAX;
+}
+void IRAM_ATTR c3_acl_bis_budget_prepared(uintptr_t env)
+{
+    if(!atomic_load(&used) || !acl_budget.valid || acl_budget.env!=env)return;
+    acl_budget.prepared=*(volatile uint32_t *)(env+16u);
+    if(acl_budget.prepared!=acl_budget.duration)++budget_changed;
+    unsigned slot=acl_budget.slot;
+    if(slot>=16u || Q8(257)!=((slot+1u)&15u) || !Q8(16u*slot+12u) ||
+       load32(sch_prog_env+16u*slot,0)!=acl_budget.c ||
+       load32(sch_prog_env+16u*slot,8)!=observed_handle ||
+       load32(sch_prog_env+16u*slot,4)!=(uintptr_t)__wrap_r_lld_con_frm_cbk ||
+       et_base<0x3fc80000u || et_base>0x3fce0000u-256u) {++budget_program_unavailable;return;}
+    volatile const uint16_t *hardware=(volatile const uint16_t *)(et_base+16u*slot);
+    uint32_t programmed_c=hardware[1]|((uint32_t)(hardware[2]&0xfffu)<<16);
+    uint32_t programmed_f=hardware[3];
+    if(programmed_c!=acl_budget.c || programmed_f>624u || 624u-programmed_f!=acl_budget.f) {
+        ++budget_anchor_bad;acl_budget.valid=false;return;
+    }
+    uint16_t raw=hardware[5];
+    if(raw&0x8000u){++budget_program_unavailable;return;}
+    acl_budget.program_hus=(uint32_t)raw*2u;acl_budget.program_valid=true;
+}
+void IRAM_ATTR c3_acl_bis_budget_frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
+{
+    if(!atomic_load(&used) || status>1u)return;
+    if(!acl_budget.valid || token!=observed_handle || coarse!=acl_budget.c) {++budget_unmatched;return;}
+    acl_budget.valid=false;
+    if(status==1u)++budget_status1;
+    uint32_t c,f;time_read(&c,&f);
+    uint32_t dc=(c-acl_budget.c)&0x0fffffffu;
+    if(dc>1024u || f>=625u){++budget_unmatched;return;}
+    int32_t span=(int32_t)(dc*625u)+(int32_t)f-(int32_t)acl_budget.f;
+    if(span<0){++budget_unmatched;return;}
+    int32_t slack=(int32_t)acl_budget.duration-span;
+    if(!budget_count || acl_budget.duration<budget_duration_min)budget_duration_min=acl_budget.duration;
+    if(!budget_count || acl_budget.duration>budget_duration_max)budget_duration_max=acl_budget.duration;
+    if(!budget_count || span<budget_span_min)budget_span_min=span;
+    if(!budget_count || span>budget_span_max)budget_span_max=span;
+    if(!budget_count || slack<budget_slack_min)budget_slack_min=slack;
+    if(!budget_count || slack>budget_slack_max)budget_slack_max=slack;
+    if(acl_budget.program_valid) {
+        uint32_t duration=acl_budget.program_hus;int32_t slack=(int32_t)duration-span;
+        if(!budget_program_count || duration<budget_program_min)budget_program_min=duration;
+        if(!budget_program_count || duration>budget_program_max)budget_program_max=duration;
+        if(!budget_program_count || slack<budget_program_slack_min)budget_program_slack_min=slack;
+        if(!budget_program_count || slack>budget_program_slack_max)budget_program_slack_max=slack;
+        ++budget_program_count;
+    }
+    ++budget_count;
+}
 /* Rolling recent history. Masking serializes producers and task stop on C3.
  * Freeze on observed ownership disagreement; this grants no radio permission. */
 #define TRANSITION_DEPTH 64u
@@ -284,11 +371,17 @@ static bool run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *ca
     if(!info || !cached || (streaming && (!sink || seconds>120u ||
        info->iso_interval!=8u || info->max_sdu<100u)) || atomic_exchange(&used,true) ||
        !c3_activity_guard_acquire_acl_constructor(handle))return false;
+    observed_handle=handle;
     int64_t until=esp_timer_get_time()+(int64_t)seconds*1000000;
     unsigned iterations=0,received=0;bool consumer_ok=true;
     c3_bis_clock_t clock={0};
     unsigned sub_received[3]={0},sub_missing[3]={0},channel_missing[37]={0};
-    unsigned unscheduled=0,max_gap=0;uint16_t last_counter=0;bool have_counter=false;
+    unsigned unscheduled=0,max_gap=0,polls=0,reason_counts[4]={0},all_rejected=0;
+    uint32_t acl_duration_min=UINT32_MAX,acl_duration_max=0;uint16_t last_counter=0;uint64_t last_payload=0;bool have_counter=false;
+    unsigned remaining_selected=0;bool alternative_event=false;
+#if C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE
+    bool planning_paused=false;int32_t pause_first_lead=0,pause_last_lead=0;
+#endif
 again:
     /* Rearm only after the preceding call proved retirement, quiesced its
      * timer alarm and restored our stores. Streaming retains its outer lease
@@ -314,19 +407,50 @@ again:
             int32_t correction=(int32_t)clock.correction_hus;
             plan.anchor_hus=(plan.anchor_hus+C3_BT_CLOCK_WRAP_HUS+correction)%C3_BT_CLOCK_WRAP_HUS;
         }
-        if(!c3_bis_plan_advance(&plan,info,now,streaming?5000u:11000u))return false;
+        c3_bis_plan_t first_only=plan;
+        if(!c3_bis_plan_advance(&first_only,info,now,streaming?5000u:11000u) ||
+           !c3_bis_plan_advance_remaining(&plan,info,now,streaming?5000u:11000u,have_counter,last_payload))return false;
+        uint64_t first_distance=(first_only.payload_count+(UINT64_C(1)<<39)-plan.payload_count)&((UINT64_C(1)<<39)-1u);
+        alternative_event=first_distance>0 && first_distance<(UINT64_C(1)<<38);
         uint64_t acl_anchor=(uint64_t)acl.scheduled_coarse*625u+acl.scheduled_fine;
         uint32_t interval=(uint32_t)desc.conn_itvl*2500u;
+        ++polls;if(acl.duration_hus<acl_duration_min)acl_duration_min=acl.duration_hus;
+        if(acl.duration_hus>acl_duration_max)acl_duration_max=acl.duration_hus;
+#if C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE
+        if(streaming && !planning_paused && first_only.count>1u) {
+            unsigned last=first_only.count-1u;
+            uint64_t target=(first_only.start_hus[last]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+            if(c3_acl_bis_gap_fits(difference(target,acl_anchor),acl.duration_hus,interval)) {
+                planning_paused=true;
+                for(unsigned wait=0;wait<20u;++wait) {
+                    uint32_t c,f;time_read(&c,&f);
+                    if(difference(first_only.anchor_hus,(uint64_t)c*625u+f)<=2600)break;
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                }
+                uint32_t c,f;time_read(&c,&f);
+                pause_first_lead=(int32_t)difference(first_only.anchor_hus,(uint64_t)c*625u+f);
+                pause_last_lead=(int32_t)difference(first_only.start_hus[last],(uint64_t)c*625u+f);
+                continue;
+            }
+        }
+#endif
         for(unsigned sub=0;sub<plan.count;++sub) {
             uint64_t target=(plan.start_hus[sub]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
             int64_t offset=difference(target,acl_anchor);
-            if(!c3_acl_bis_gap_fits(offset,acl.duration_hus,interval) || difference(target,now)<(streaming?4000:10000))continue;
+            unsigned why=c3_acl_bis_gap_reasons(offset,acl.duration_hus,interval);
+            bool short_lead=difference(target,now)<(streaming?4000:10000) ||
+                difference(plan.start_hus[sub],now)<(streaming?5000:11000);
+            for(unsigned bit=0;bit<3u;++bit)if(why&(1u<<bit))++reason_counts[bit];
+            if(short_lead)++reason_counts[3];
+            if(why || short_lead)continue;
             anchor_c=target/625u;anchor_f=target%625u;
             ((uint8_t *)program)[24]=ACTIVITY;
             expected[11]=(saved[11]&~63u)|plan.channel[sub];
-            selected_sub=sub;selected=true;break;
+            selected_sub=sub;selected=true;
+            if(alternative_event)++remaining_selected;
+            break;
         }
-        if(!selected)vTaskDelay(pdMS_TO_TICKS(3));
+        if(!selected){++all_rejected;vTaskDelay(pdMS_TO_TICKS(3));}
     }
     if(!selected)return false;
     c3_start_values_t values;uint8_t image[90];uint16_t source[45];
@@ -413,10 +537,9 @@ again:
             unsigned gap=advance-1u;unscheduled+=gap;if(gap>max_gap)max_gap=gap;
         }
     }
-    last_counter=plan.event_counter;have_counter=true;
+    last_counter=plan.event_counter;last_payload=plan.payload_count;have_counter=true;
     if(streaming) {
-        if(iterations%100u==0u)ESP_LOGI("c3_acl_bis_single","stream progress opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32,
-            iterations,received,iterations-received,clock.accepted,clock.rejected);
+        if(iterations%100u==0u)progress_publish(iterations,received,clock.accepted,clock.rejected);
         /* Same descriptor timestamp decoding as the qualified player observer.
          * Error is relative to this selected (250us early) receive anchor. */
         if(good && !(packet_words[5]&0xf000u) &&
@@ -440,6 +563,17 @@ again:
     if(streaming)ESP_LOGI("c3_acl_bis_single","stream clean=%u opportunities=%u received=%u missing=%u clock=%" PRIu32 "/%" PRIu32 " correction_hus=%" PRId32 " consumer=%u",
         released,iterations,received,iterations-received,clock.accepted,clock.rejected,(int32_t)clock.correction_hus,consumer_ok);
     if(streaming) {
+        #if C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE
+        ESP_LOGI("c3_acl_admission","planning_pause=%u first/last_lead_hus=%" PRId32 "/%" PRId32,
+            planning_paused,pause_first_lead,pause_last_lead);
+#endif
+        ESP_LOGI("c3_acl_admission","remaining_event_selected=%u",remaining_selected);
+        ESP_LOGI("c3_acl_admission","polls=%u fully_rejected=%u candidate_reasons invalid/leading/trailing/lead=%u/%u/%u/%u ACL_duration_min/max_hus=%" PRIu32 "/%" PRIu32,
+            polls,all_rejected,reason_counts[0],reason_counts[1],reason_counts[2],reason_counts[3],acl_duration_min,acl_duration_max);
+        ESP_LOGI("c3_acl_budget","EOF_samples=%" PRIu32 " unmatched=%" PRIu32 " raw_status1=%" PRIu32 " duration_min/max_hus=%" PRIu32 "/%" PRIu32 " span_min/max_hus=%" PRId32 "/%" PRId32 " slack_min/max_hus=%" PRId32 "/%" PRId32,
+            budget_count,budget_unmatched,budget_status1,budget_duration_min,budget_duration_max,budget_span_min,budget_span_max,budget_slack_min,budget_slack_max);
+        ESP_LOGI("c3_acl_program_budget","samples=%" PRIu32 " unavailable=%" PRIu32 " prepared_changed=%" PRIu32 " anchor_mismatch=%" PRIu32 " duration_min/max_hus=%" PRIu32 "/%" PRIu32 " slack_min/max_hus=%" PRId32 "/%" PRId32,
+            budget_program_count,budget_program_unavailable,budget_changed,budget_anchor_bad,budget_program_min,budget_program_max,budget_program_slack_min,budget_program_slack_max);
         ESP_LOGI("c3_acl_bis_single","copies received=%u/%u/%u missing=%u/%u/%u unscheduled=%u max_gap=%u owner_stack_free=%u",
             sub_received[0],sub_received[1],sub_received[2],sub_missing[0],sub_missing[1],sub_missing[2],unscheduled,max_gap,
             (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -476,14 +610,17 @@ extern uintptr_t __real_r_lld_con_evt_start_cbk_eco(uintptr_t);
 extern uintptr_t __real_r_lld_con_frm_cbk(uintptr_t,uintptr_t,uintptr_t);
 uintptr_t IRAM_ATTR __wrap_r_lld_con_evt_start_cbk_eco(uintptr_t env)
 {
+    c3_acl_bis_budget_start(env);
     c3_acl_bis_transition(1u,env,0);
     uintptr_t result=__real_r_lld_con_evt_start_cbk_eco(env);
+    c3_acl_bis_budget_prepared(env);
     c3_acl_bis_transition(2u,env,result);return result;
 }
 uintptr_t IRAM_ATTR __wrap_r_lld_con_frm_cbk(uintptr_t a,uintptr_t b,uintptr_t c)
 {
     c3_acl_bis_transition(3u,b,c);
     uintptr_t result=__real_r_lld_con_frm_cbk(a,b,c);
+    c3_acl_bis_budget_frame(a,b,c);
     c3_acl_bis_transition(4u,b,c);return result;
 }
 #endif

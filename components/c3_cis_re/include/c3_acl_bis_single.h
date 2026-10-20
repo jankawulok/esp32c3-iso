@@ -22,3 +22,10 @@ void c3_acl_bis_fault_observation(volatile uint32_t out[24]);
  * 5 BIS push, 6 BIS frame, 7 deadline, 8/9 queue retirement wrapper. */
 void c3_acl_bis_transition(unsigned kind, uintptr_t arg0, uintptr_t arg1);
 void c3_acl_bis_transition_drain(void);
+
+/* Read-only native boundary pairing; never a queue-retirement receipt. */
+void c3_acl_bis_budget_start(uintptr_t env);
+void c3_acl_bis_budget_frame(uintptr_t coarse,uintptr_t token,uintptr_t status);
+void c3_acl_bis_budget_prepared(uintptr_t env);
+/* Sole consumer is the existing probe logger task. */
+void c3_acl_bis_progress_drain(void);

@@ -1,5 +1,8 @@
 #include "c3_rx_ring_probe.h"
 #include "c3_bt_probe.h"
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#include "c3_acl_bis_single.h"
+#endif
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -515,6 +518,9 @@ log_task(void *arg)
     ESP_LOGI(TAG, "record logger task started");
 
     for (;;) {
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+        c3_acl_bis_progress_drain();
+#endif
         bool available = ring_pop(&record, &dropped);
 
         if (available) {

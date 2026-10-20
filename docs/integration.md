@@ -481,3 +481,11 @@ An intermediate1ms trailing-only guard was investigated offline and in a bounded
 run,then removed:the newly available region was never selected,so its safety or
 benefit was not established. Keep the fixed1.25ms geometry. The long-run blocker
 is dominated by unattempted scheduling opportunities;see the ownership report.
+
+
+The experimental ACL/BIS backend can now retain an event for a later eligible
+copy,while keeping per-copy lead,guards and prior-attempt exclusion. Normal
+playback uses its existing planner. `C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE` is a
+separate default-OFF audio-diagnostic fixture;it pauses the planning task once
+before publication to exercise that branch. Leave itOFF for ordinary builds.
+[ACL duration,admission counters and later-copy qualification](reverse_engineering/acl_budget_and_candidates.md).

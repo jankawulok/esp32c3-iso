@@ -644,3 +644,12 @@ new rejection clause accepts2500 and rejects2000/500;the timing capability was
 not retained. Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
 restored;short observation2999valid/BIS,loss0/0,decode_errors0,scheduler fault0,
 I2S drops/errors0,underrun counter1. Serial closed.
+
+
+## Follow-up:actual ACL budget and candidate selection
+
+The next investigation measured native programmed duration versus bound EOF
+handler return and found a first-anchor-only planner issue. A controlled task
+pause qualified reception of a previously skipped event through its third copy,
+with guards unchanged. See [budget and candidate evidence](acl_budget_and_candidates.md)
+for exact scope,loss accounting,resource receipts and remaining limitations.

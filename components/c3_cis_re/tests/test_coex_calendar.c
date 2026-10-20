@@ -87,6 +87,11 @@ static void run(uint32_t c,uint32_t f)
 int main(void)
 {
     /* Same safe gap expressed relative to current vs pending NEXT ACL anchor. */
+    assert(c3_acl_bis_gap_reasons(10000,3200,60000)==0u);
+    assert(c3_acl_bis_gap_reasons(5200,3200,60000)==C3_ACL_GAP_LEADING);
+    assert(c3_acl_bis_gap_reasons(-5000,3200,60000)==C3_ACL_GAP_TRAILING);
+    assert(c3_acl_bis_gap_reasons(INT64_MIN,3200,60000)==C3_ACL_GAP_INVALID);
+    assert(c3_acl_bis_gap_reasons(500,100,1000)==(C3_ACL_GAP_LEADING|C3_ACL_GAP_TRAILING));
     assert(c3_acl_bis_gap_fits(10000,3200,60000));
     assert(c3_acl_bis_gap_fits(-50000,3200,60000));
     assert(!c3_acl_bis_gap_fits(-58000,3200,60000)); /* Previous ACL still busy. */

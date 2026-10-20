@@ -59,8 +59,8 @@ bool c3_bis_plan_build_index(const c3_biginfo_t *info,uint64_t start,
     return true;
 }
 
-bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
-                         uint64_t now, uint32_t lead)
+static bool advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
+                    uint64_t now,uint32_t lead,bool remaining,bool have_previous,uint64_t previous)
 {
     if (!plan || !info || now >= C3_BT_CLOCK_WRAP_HUS ||
         plan->anchor_hus >= C3_BT_CLOCK_WRAP_HUS ||
@@ -69,12 +69,23 @@ bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
         info->iso_interval > 3200 || info->bn != 1 || info->nse != plan->count ||
         plan->count == 0 || plan->count > C3_BIS_PLAN_SUBEVENTS) return false;
     uint64_t deadline = (now + lead) % C3_BT_CLOCK_WRAP_HUS;
-    uint64_t delta = (deadline + C3_BT_CLOCK_WRAP_HUS - plan->anchor_hus) % C3_BT_CLOCK_WRAP_HUS;
     uint64_t interval = (uint64_t)info->iso_interval * 2500u;
+    uint64_t tail=remaining?2u*(uint64_t)(plan->count-1u)*info->sub_interval_us:0;
+    if(tail>=interval || (have_previous && previous>=(UINT64_C(1)<<39)))return false;
+    uint64_t reference=(plan->anchor_hus+tail)%C3_BT_CLOCK_WRAP_HUS;
+    uint64_t delta = (deadline + C3_BT_CLOCK_WRAP_HUS - reference) % C3_BT_CLOCK_WRAP_HUS;
     uint64_t skipped = delta < C3_BT_CLOCK_WRAP_HUS / 2 ? (delta + interval - 1) / interval : 0;
     c3_bis_plan_t next = *plan;
     next.anchor_hus = (next.anchor_hus + skipped * interval) % C3_BT_CLOCK_WRAP_HUS;
     next.payload_count = (next.payload_count + skipped) & ((UINT64_C(1)<<39)-1u);
+    if(have_previous) {
+        uint64_t distance=(next.payload_count+(UINT64_C(1)<<39)-previous)&((UINT64_C(1)<<39)-1u);
+        if(distance>=(UINT64_C(1)<<38))return false;
+        if(!distance) {
+            next.anchor_hus=(next.anchor_hus+interval)%C3_BT_CLOCK_WRAP_HUS;
+            next.payload_count=(next.payload_count+1u)&((UINT64_C(1)<<39)-1u);
+        }
+    }
     next.event_counter = (uint16_t)next.payload_count;
     c3_bis_channel_t channels;
     if (!c3_bis_channel_event(&channels, info->channel_map, next.access_address,
@@ -86,6 +97,12 @@ bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
     *plan = next;
     return true;
 }
+
+bool c3_bis_plan_advance(c3_bis_plan_t *p,const c3_biginfo_t *i,uint64_t now,uint32_t lead)
+{ return advance(p,i,now,lead,false,false,0); }
+bool c3_bis_plan_advance_remaining(c3_bis_plan_t *p,const c3_biginfo_t *i,
+    uint64_t now,uint32_t lead,bool have_previous,uint64_t previous)
+{ return advance(p,i,now,lead,true,have_previous,previous); }
 
 bool c3_bis_plan_reselect(const c3_biginfo_t *info,c3_bis_plan_t *plan,uint8_t index)
 {

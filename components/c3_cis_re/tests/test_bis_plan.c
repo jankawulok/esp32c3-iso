@@ -29,6 +29,40 @@ int main(void)
     assert(c3_bis_plan_build(&info,0,&plan));anchor=plan.anchor_hus;
     assert(c3_bis_plan_advance(&plan,&info,anchor+20000,0));
     assert(plan.payload_count==0 && plan.event_counter==0);
+    /* A viable later copy must not be discarded with the first anchor. */
+    info.payload_count=1234;info.sub_interval_us=1198;
+    c3_bis_plan_t remaining,first;
+    assert(c3_bis_plan_build(&info,100000,&remaining));first=remaining;
+    uint64_t base=remaining.anchor_hus;
+    assert(c3_bis_plan_advance(&first,&info,base-1000,5000));
+    assert(c3_bis_plan_advance_remaining(&remaining,&info,base-1000,5000,false,0));
+    assert(first.payload_count==1235 && remaining.payload_count==1234);
+    assert(remaining.start_hus[2]==base+4792);
+    assert(c3_bis_plan_advance_remaining(&remaining,&info,base-1000,5000,true,1234));
+    assert(remaining.payload_count==1235); /* No duplicate ISO event attempt. */
+    c3_bis_plan_t unchanged=remaining;
+    assert(!c3_bis_plan_advance_remaining(&remaining,&info,base-1000,5000,true,1236));
+    assert(!memcmp(&remaining,&unchanged,sizeof remaining));
+    assert(!c3_bis_plan_advance_remaining(&remaining,&info,base,5000,true,UINT64_C(1)<<39));
+    info.payload_count=(UINT64_C(1)<<39)-1u;
+    assert(c3_bis_plan_build(&info,C3_BT_CLOCK_WRAP_HUS-7000,&remaining));
+    base=remaining.anchor_hus;
+    uint64_t now=(base+C3_BT_CLOCK_WRAP_HUS-1000u)%C3_BT_CLOCK_WRAP_HUS;
+    assert(c3_bis_plan_advance_remaining(&remaining,&info,now,5000,true,info.payload_count));
+    assert(remaining.payload_count==0 && remaining.event_counter==0);
+    c3_biginfo_t one=info;one.nse=one.irc=1;one.sub_interval_us=0;
+    assert(c3_bis_plan_build(&one,100000,&remaining));first=remaining;base=remaining.anchor_hus;
+    assert(c3_bis_plan_advance(&first,&one,base-1000,5000));
+    assert(c3_bis_plan_advance_remaining(&remaining,&one,base-1000,5000,false,0));
+    assert(!memcmp(&remaining,&first,sizeof remaining));
+    c3_biginfo_t bad=info;bad.sub_interval_us=10000;
+    assert(c3_bis_plan_build(&info,100000,&remaining));unchanged=remaining;
+    assert(!c3_bis_plan_advance_remaining(&remaining,&bad,base-1000,5000,false,0));
+    assert(!memcmp(&remaining,&unchanged,sizeof remaining));
+    /* Restore the original rollover test's input. */
+    assert(c3_bis_plan_build(&info,0,&plan));anchor=plan.anchor_hus;
+    assert(c3_bis_plan_advance(&plan,&info,anchor+20000,0));
+    info.sub_interval_us=354;
     c3_bis_plan_t saved=plan;
     plan.event_counter=1;
     assert(!c3_bis_plan_advance(&plan,&info,anchor+40000,0));

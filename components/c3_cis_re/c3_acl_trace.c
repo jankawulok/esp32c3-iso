@@ -6,8 +6,14 @@
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
 #include "c3_acl_bis_single.h"
 #define ORDER(k,a,b) c3_acl_bis_transition(k,a,b)
+#define BUDGET_START(e) c3_acl_bis_budget_start(e)
+#define BUDGET_PREPARED(e) c3_acl_bis_budget_prepared(e)
+#define BUDGET_FRAME(a,b,c) c3_acl_bis_budget_frame(a,b,c)
 #else
 #define ORDER(k,a,b) ((void)0)
+#define BUDGET_START(e) ((void)0)
+#define BUDGET_PREPARED(e) ((void)0)
+#define BUDGET_FRAME(a,b,c) ((void)0)
 #endif
 
 #include <inttypes.h>
@@ -288,8 +294,10 @@ trace_event_start(uintptr_t connection_env)
     event->event_counter_before = *(volatile const uint16_t *)(env + 124u);
     event->connection_selector_raw = env[142u];
 
+    BUDGET_START(connection_env);
     ORDER(1u,connection_env,0);
     result = __real_r_lld_con_evt_start_cbk_eco(connection_env);
+    BUDGET_PREPARED(connection_env);
     ORDER(2u,connection_env,result);
 
     event->event_counter_after = *(volatile const uint16_t *)(env + 124u);
@@ -308,6 +316,7 @@ __wrap_r_lld_con_frm_cbk(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2)
 {
     ORDER(3u,arg1,arg2);
     uintptr_t result = __real_r_lld_con_frm_cbk(arg0, arg1, arg2);
+    BUDGET_FRAME(arg0,arg1,arg2);
     ORDER(4u,arg1,arg2);
     trace_record_t record = {0};
 
