@@ -91,13 +91,13 @@ static DRAM_ATTR uint32_t acl_retirement_ok,acl_retirement_bad,acl_retirement_no
 static DRAM_ATTR uint32_t acl_retirement_delay_min,acl_retirement_delay_max;
 /* Published only by a qualified queue transition; invalidated at next start.
  * Task readers copy under mux. This is observation, never admission permission. */
-static DRAM_ATTR struct {uint32_t anchor,anchor_f,c,f,env;bool valid;} acl_completed;
+static DRAM_ATTR struct {uint32_t anchor,anchor_f,c,f,env,next_c,next_f;uint16_t event;bool valid;} acl_completed;
 void IRAM_ATTR c3_acl_bis_budget_start(uintptr_t env)
 {
     if(!atomic_load(&used))return;
     acl_completed.valid=false;
     acl_budget.valid=false;acl_budget.program_valid=false;
-    if((env&3u) || env<0x3fc80000u || env>0x3fce0000u-20u)return;
+    if((env&3u) || env<0x3fc80000u || env>0x3fce0000u-126u)return;
     acl_budget.env=env;acl_budget.c=*(volatile uint32_t *)(env+4u);
     acl_budget.f=*(volatile uint32_t *)(env+8u);acl_budget.duration=*(volatile uint32_t *)(env+16u);
     acl_budget.prepared=acl_budget.duration;acl_budget.slot=Q8(257);
@@ -186,7 +186,11 @@ static void IRAM_ATTR acl_retirement_after(void)
     if(!acl_retirement_ok || (uint32_t)delay>acl_retirement_delay_max)acl_retirement_delay_max=delay;
     ++acl_retirement_ok;
     acl_completed.anchor=acl_retirement.anchor;acl_completed.anchor_f=acl_budget.f;acl_completed.c=c;
-    acl_completed.f=f;acl_completed.env=acl_budget.env;acl_completed.valid=true;
+    acl_completed.f=f;acl_completed.env=acl_budget.env;
+    acl_completed.next_c=*(volatile const uint32_t *)(acl_budget.env+4u);
+    acl_completed.next_f=*(volatile const uint32_t *)(acl_budget.env+8u);
+    acl_completed.event=*(volatile const uint16_t *)(acl_budget.env+124u);
+    acl_completed.valid=true;
 }
 /* Rolling recent history. Masking serializes producers and task stop on C3.
  * Freeze on observed ownership disagreement; this grants no radio permission. */
@@ -432,6 +436,13 @@ static bool run(uint16_t handle,const c3_biginfo_t *info,const c3_bis_plan_t *ca
     unsigned remaining_selected=0;bool alternative_event=false;
     unsigned shadow_checks=0,shadow_rejected_polls=0,shadow_candidate_events=0;
     unsigned shadow_leading=0,shadow_lead_ok=0,shadow_receipt=0,shadow_identity=0,shadow_aligned=0;
+    unsigned shadow_next_match=0,shadow_next_bad=0,shadow_newer=0,shadow_displaced=0;
+    unsigned native_shadow_checks=0,native_shadow_polls=0,native_shadow_events=0,native_shadow_event_match=0;
+    uint64_t native_shadow_last=0;bool native_shadow_have=false;
+    int32_t shadow_displacement_min=0,shadow_displacement_max=0;
+    typedef struct {int32_t scheduled,next,age,residual;uint32_t anchor;uint16_t event;} anchor_history_sample_t;
+    anchor_history_sample_t shadow_samples[6];
+    unsigned shadow_sample_count=0;uint32_t shadow_sample_anchor=0;bool shadow_sample_valid=false;
     uint64_t shadow_last_payload=0;bool shadow_have_payload=false;
 #if C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE
     bool planning_paused=false;int32_t pause_first_lead=0,pause_last_lead=0;
@@ -488,13 +499,43 @@ again:
             }
         }
 #endif
-        uint32_t done_anchor,done_anchor_f,done_c,done_f,done_env;bool done_valid;
+        uint32_t done_anchor,done_anchor_f,done_c,done_f,done_env,done_next_c,done_next_f;
+        uint16_t done_event;bool done_valid;
         portENTER_CRITICAL(&mux);
         done_valid=acl_completed.valid;done_anchor=acl_completed.anchor;
         done_anchor_f=acl_completed.anchor_f;
         done_c=acl_completed.c;done_f=acl_completed.f;done_env=acl_completed.env;
+        done_next_c=acl_completed.next_c;done_next_f=acl_completed.next_f;done_event=acl_completed.event;
         portEXIT_CRITICAL(&mux);
-        bool shadow_poll=false;
+        /* Observe every planning poll, including phases with no leading
+         * conflict. This is independent of candidate selection counters. */
+        if(done_valid && done_env==acl.identity.link_env) {
+            uint64_t done_base=(uint64_t)done_anchor*625u+done_anchor_f;
+            int64_t scheduled=difference(acl_anchor,done_base);
+            if(scheduled!=0 && scheduled!=(int64_t)interval &&
+               scheduled>=-(int64_t)interval && scheduled<=2*(int64_t)interval) {
+                int32_t residual=(int32_t)(scheduled-(int64_t)interval);
+                if(!shadow_displaced || residual<shadow_displacement_min)shadow_displacement_min=residual;
+                if(!shadow_displaced || residual>shadow_displacement_max)shadow_displacement_max=residual;
+                ++shadow_displaced;
+                int64_t age=difference(now,(uint64_t)done_c*625u+done_f);
+                if(age<0)++shadow_newer;
+                if(done_next_c<=0x0fffffffu && done_next_f<625u) {
+                    uint64_t native_next=(uint64_t)done_next_c*625u+done_next_f;
+                    if(native_next==acl_anchor)++shadow_next_match;
+                    int64_t next_delta=difference(native_next,done_base);
+                    if(shadow_sample_count<6u && age>=INT32_MIN && age<=INT32_MAX &&
+                       next_delta>=INT32_MIN && next_delta<=INT32_MAX &&
+                       (!shadow_sample_valid || shadow_sample_anchor!=done_anchor)) {
+                        shadow_samples[shadow_sample_count++]=(anchor_history_sample_t){
+                            (int32_t)scheduled,(int32_t)next_delta,
+                            (int32_t)age,residual,done_anchor,done_event};
+                        shadow_sample_anchor=done_anchor;shadow_sample_valid=true;
+                    }
+                } else ++shadow_next_bad;
+            }
+        }
+        bool shadow_poll=false,native_shadow_poll=false;
         for(unsigned sub=0;sub<plan.count;++sub) {
             uint64_t target=(plan.start_hus[sub]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
             int64_t offset=difference(target,acl_anchor);
@@ -519,6 +560,16 @@ again:
                                scheduled,interval)){
                                 ++shadow_checks;shadow_poll=true;
                             }
+                            if(done_next_c<=0x0fffffffu && done_next_f<625u &&
+                               done_event==acl.identity.event_counter &&
+                               (uint64_t)done_next_c*625u+done_next_f==acl_anchor) {
+                                ++native_shadow_event_match;
+                                if(c3_acl_bis_native_next_shadow(difference(target,done_base),
+                                   difference(now,done_base),difference((uint64_t)done_c*625u+done_f,done_base),
+                                   scheduled,interval)){
+                                    ++native_shadow_checks;native_shadow_poll=true;
+                                }
+                            }
                         }
                     }
                 }
@@ -532,6 +583,12 @@ again:
             break;
         }
         if(!selected){
+            if(native_shadow_poll){
+                ++native_shadow_polls;
+                if(!native_shadow_have || native_shadow_last!=plan.payload_count){
+                    ++native_shadow_events;native_shadow_last=plan.payload_count;native_shadow_have=true;
+                }
+            }
             if(shadow_poll){
                 ++shadow_rejected_polls;
                 if(!shadow_have_payload || shadow_last_payload!=plan.payload_count){
@@ -661,6 +718,14 @@ again:
             shadow_checks,shadow_rejected_polls,shadow_candidate_events);
         ESP_LOGI("c3_acl_retired_shadow","leading=%u lead_ok=%u receipt=%u identity=%u aligned=%u",
             shadow_leading,shadow_lead_ok,shadow_receipt,shadow_identity,shadow_aligned);
+        ESP_LOGI("c3_acl_anchor_history","displaced=%u residual_min/max_hus=%" PRId32 "/%" PRId32 " native_next_match=%u invalid_next=%u receipt_newer=%u",
+            shadow_displaced,shadow_displacement_min,shadow_displacement_max,shadow_next_match,shadow_next_bad,shadow_newer);
+        ESP_LOGI("c3_acl_native_next_shadow","event_matches=%u candidate_checks=%u rejected_polls=%u distinct_candidate_events=%u (observation only)",
+            native_shadow_event_match,native_shadow_checks,native_shadow_polls,native_shadow_events);
+        for(unsigned n=0;n<shadow_sample_count;++n)
+            ESP_LOGI("c3_acl_anchor_history","sample=%u retired_anchor=%" PRIu32 " event=%u scheduled_delta_hus=%" PRId32 " native_next_delta_hus=%" PRId32 " receipt_age_hus=%" PRId32 " residual_hus=%" PRId32,
+                n,shadow_samples[n].anchor,shadow_samples[n].event,shadow_samples[n].scheduled,
+                shadow_samples[n].next,shadow_samples[n].age,shadow_samples[n].residual);
         ESP_LOGI("c3_acl_retirement","matched=%" PRIu32 " changed=%" PRIu32 " no_EOF=%" PRIu32 " EOF_to_retire_min/max_hus=%" PRIu32 "/%" PRIu32,
             acl_retirement_ok,acl_retirement_bad,acl_retirement_no_eof,acl_retirement_delay_min,acl_retirement_delay_max);
         ESP_LOGI("c3_acl_admission","polls=%u fully_rejected=%u candidate_reasons invalid/leading/trailing/lead=%u/%u/%u/%u ACL_duration_min/max_hus=%" PRIu32 "/%" PRIu32,

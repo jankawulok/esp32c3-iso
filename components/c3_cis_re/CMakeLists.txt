@@ -1065,6 +1065,11 @@ if(NOT C3_CIS_RE_ACL_BIS_AUDIO_SECONDS MATCHES "^[0-9]+$" OR C3_CIS_RE_ACL_BIS_A
     message(FATAL_ERROR "ACL audio duration must be1..120seconds")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_AUDIO_SECONDS=${C3_CIS_RE_ACL_BIS_AUDIO_SECONDS})
+set(C3_CIS_RE_ACL_BIS_INTERVAL_UNITS "24" CACHE STRING "ACL audio diagnostic requested interval:24=30ms,48=60ms")
+if(NOT C3_CIS_RE_ACL_BIS_INTERVAL_UNITS STREQUAL "24" AND NOT C3_CIS_RE_ACL_BIS_INTERVAL_UNITS STREQUAL "48")
+    message(FATAL_ERROR "ACL audio diagnostic interval must be24or48 units")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_INTERVAL_UNITS=${C3_CIS_RE_ACL_BIS_INTERVAL_UNITS})
 
 # A250us guard diagnostic caused rwble.c:513/FSMERR2. Keep the qualified
 # geometry fixed; reject stale experiment scripts rather than ignore the flag.

@@ -272,3 +272,129 @@ Normal saved stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d62
 restored. Short capture reached1,398valid/BIS,lost0/0,decode_errors0,radiofault0,
 I2Sdrops/errors0,underrun counter1. Serial closed. Diagnostic remains20s and
 late fixtureOFF. No continuous stereo+ACL capability enabled.
+
+
+## 2026-10-20 — Native next-anchor history
+
+The receipt now records the raw schedule coarse/fine words and event counter
+at native retirement, using already evidenced environment offsets +4/+8/+124.
+It remains invalidated on the next ACL start. All extra logging is task-side;
+only fixed fields are copied at retirement. No controller state is modified.
+
+Initial20s capture had no leading conflicts and therefore no displacement
+coverage (1,975valid,25selected losses,0unattempted,142GATT reads). Observation
+was moved to every planning poll, independent of whether a BIS candidate is
+rejected. This avoids conditioning the hardware-history evidence on bad phase.
+
+All-poll20s capture:2,364 displaced comparisons; all2,364 matched the exact raw
+schedule recorded at retirement,invalid-next0,receipt-newer-than-capture0.
+Residual from nominal interval ranged -45..273HUS (-22.5..136.5us). Six distinct
+retired-anchor examples had deltas60006/59998/59999/60001/60004/59999HUS for a
+nominal60000HUS interval; each exactly matched the later native snapshot. This
+confirms actual schedule displacement in this capture,not a failure of queue
+retirement pairing. The cause of each timing adjustment is not individually
+attributed (do not call all of it oscillator drift).
+
+The prior exact old-anchor-plus-interval test was too restrictive for observing
+the native next schedule. Added a second read-only shadow that requires exact
+receipt/native-next/event-counter agreement and uses that native next boundary.
+It retains1.25ms after confirmed retirement,1.5ms BIS reservation,1.25ms before
+native next anchor,and original publication lead. No tolerance is guessed and
+no shadow result changes radio admission. The nominal projection remains as a
+comparison. Host cases cover changed-next-boundary strictness,expiry,invalid
+range and leading clearance.
+
+All-poll run audio:1,315valid,687PLC (667unattempted+20selected losses),141GATT
+reads,ACL connected.667retirement matches,changed0,no_EOF0,23..24HUS EOF-to-
+retirement. Cleanup clean;decoder errors/drops/stale0,no observed assert/WDT.
+Imageb8e012c630e80bd4899ad626283bc593f70a925eb91d4224ab953f70f7746b79;
+seriald33f5a54bd3740fffcb47b69d1c5a9fc16db62883c1c7bd72595d01721e1218e;
+central03af906fbb9735d49d352c4e902f8d1c930854013b73e1ab3d1d7cb5caf3eb7c.
+
+
+Native-next shadow20s:3,849 exact receipt/event/native-next matches,zero extra
+candidate checks/polls/events with unchanged clearances.2,316 all-poll displaced
+snapshots all matched native schedule,residual -45..187HUS.667retirement matches,
+changed0,no_EOF0.1,317valid,684PLC (667unattempted+17selected losses);144GATT reads,
+ACL connected,cleanup clean,decoder errors/drops/stale0. This fixes the shadow's
+anchor assumption but does not recover audio or justify guard reduction.
+Image6aedc13d0f7231ae00a31e88ccfe3a4fb78273a9dfdc9822f285e598d7ec2dbc;
+serial2d543094e2507469a42925be65cdd0702d31e66591d98363aee14ae72446b2c8;
+central37f77d12578197ea9634fab0ef5835ab90ce33d3916cb0871f76cae073e38b26.
+Host gate and normal/diagnostic buildsPASS for this observation change.
+
+
+### Public GAP interval experiment
+
+Added `C3_CIS_RE_ACL_BIS_INTERVAL_UNITS` for the default-OFF audio coexistence
+example:24(default)=30ms or48=60ms; all other values rejected by CMake. It only
+requests parameters through normal NimBLE GAP,does not write controller internals
+and does not change guard times. Request now also runs when interval/latency
+need updating even if supervision timeout already exceeds4s; preserves a longer
+existing timeout. Non-diagnostic interval/latency behavior remains unchanged.
+Normal/diagnostic buildsPASS;focused CMake gate accepts24/48,rejects25/0/bad.
+
+60ms20s test:central accepted interval48,latency0,timeout400.2,001selected,
+1,980valid,21selected losses/PLC,0unattempted events.333retirement matches,
+changed0,no_EOF0;23..24HUS EOF-to-retirement. Mac93GATT reads/28s,connected;
+radio/backing/lease/worker clean,decoder errors/drops/stale0. This phase was
+favorable;do not attribute all difference versus30ms bad-phase tests to interval.
+Imagefca8f0e88ed46dac85c75ce6e9ff2a05821f9e67da310f524c6c606b517f8b02;
+seriald94ca16495068297c8a8e08bd320781241ebdc2e0828b5640bb2887cfc814f64;
+centralfb1e350e2328126ccb775d82099100e2174f9ef9bf404ab535c4bde34bf45331.
+
+
+60ms120s run:central accepted interval48,latency0,timeout400.12,001selected,
+11,860valid,141selected packet misses/PLC (1.1749%),0unattempted events;
+all selected receptions were first copies.2,001retirement matches,changed0,
+no_EOF0,23..24HUS EOF-to-retirement. Mac449GATT reads/130s,connected;radio,
+backing,lease and worker clean;decoder errors/drops/stale0;I2Sdrops/errors0,
+underrun counter1. Owner free stack1448bytes,decoder worker2652bytes.
+
+All10,110 displaced native-anchor observations matched the retirement schedule;
+residual -90..370HUS (-45..185us) at60ms. This independently supports using
+recorded next anchors rather than assuming exact interval addition. All12,001
+first-copy candidates fit the original admission geometry,so this phase did
+not exercise the native-next shadow's recovery branch. It is NOT a matched-
+phase causal comparison with30ms and does not prove60ms eliminates all future
+scheduling gaps. Keep diagnostic default30ms;normal stereo remains ACL-idle.
+
+Of141 selected packet misses,113 were on channels5..9. Attempt denominators per
+channel were not recorded;RF interference versus other cause remainsUNKNOWN.
+Do not infer a broken channel or modify PHY/channel map from this distribution.
+Separate sync diagnostic counters ended dropped0/48,snapshot_dropped6;those
+streams are incomplete and are not audio/retirement drop counts. No observed
+assert/WDT/FSMERR.
+
+Image802a02af7b88f4308cc5be96d6678a6f2090b4fe0727477226baf83f6163e76a;
+serial39e4f6691744bd69e2adfd971f180933d5389969942bbf8b6444444ef0772acd;
+central0d3a0baaa85e3368cbe0fa1c96e33c2e307cba29fca34dc21dd76753cbae8bb7.
+Diagnostic cache restored20s/interval24;late fixtureOFF. Next meaningful work:
+phase coverage for60ms,then integrate a shared scheduler backend for two BIS,
+including recovery copies;do not expose production ACL coexistence yet.
+
+
+## Restore check found an independent normal-player refusal
+
+Saved stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+was restored,then failed its regression observation:at~31.9s,groups2919,
+starts/releases15989/15989,rejected1,committed0,accepted/started/retired masks
+00/00/00,fault1,insert slot/status0/1. Valid SDUs stopped at2920per BIS and PLC
+continued. No controller assert was observed. This is a software fail-stop in
+an older saved image;it is not evidence that this turn's diagnostic changes
+caused a regression. It is also not a clean restore result.
+
+Source review:c3_split_radio_insert breaks on nonzero native insert status and
+retains its fault;no slot was marked accepted in this failed group. The raw1
+cause isUNKNOWN:no failed-anchor/time/arbiter snapshot was captured. Do not
+label it late insertion without that evidence,or force retirement/reuse.
+Failure capture SHA25617d4dc39b6a947ef96bebda15f9a156b67503e16923cdfa296a1cf31027e6b69.
+
+Performed a full controller reset using esptool chip-id read plus hard-reset;
+no firmware alteration/ownership bypass. Same saved image then reached4600valid
+per BIS,lost0/0,decode_errors0,radiofault0,I2Sdrops/errors0,underrun counter1 over
+a40s capture ending~48s uptime. Recovery captureSHA256
+2928f2b2a3ba5b76c41eb49b2960d9ae45da9f700affcd26d9e8eef04709d0c1.
+Serial closed. This is recovery,not a fix or long-run stability qualification.
+**Next priority:**capture native insertion-refusal timing and ownership in the
+normal split scheduler;resolve that before extending its two-BIS+ACL path.

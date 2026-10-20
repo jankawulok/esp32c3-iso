@@ -1750,3 +1750,29 @@ Normal saved stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d62
 restored. Short capture reached1,398valid/BIS,lost0/0,decode_errors0,radiofault0,
 I2Sdrops/errors0,underrun counter1. Serial closed. Diagnostic remains20s and
 late fixtureOFF. No continuous stereo+ACL capability enabled.
+
+
+## 2026-10-20 — Native anchor updates and 60ms GAP experiment
+
+Resolved the anchor mismatch:all2,364 displaced30ms observations matched raw
+schedule fields captured at retirement;nominal interval residual -22.5..136.5us.
+Native-next shadow now binds exact next-anchor and event-counter identity;
+3,849 matches in a20s run but no new eligible candidates with fixed guards.
+No radio admission or stop policy changed.
+
+Added diagnostic GAP interval selection24(default30ms) or48(60ms).60ms was
+accepted by the Mac.120s run:11,860valid,141selected losses/PLC (1.17%),zero
+unattempted events;ACL connected through449GATT reads.2,001retirement matches,
+no changed/no-EOF,decoder errors/drops/stale0,cleanup clean.10,110displaced
+60ms anchors matched native history. One phase only;not a general zero-skip
+claim or two-BIS+ACL support. Default remains30ms. Full evidence and hashes in
+[admission report](reverse_engineering/acl_budget_and_candidates.md).
+
+
+Restore regression found a separate software stop in saved normal stereo image:
+first split-slot insert returned raw1,accepted mask0,fault1 at~31.9s. SDU counters
+froze at2920/BIS;PLC continued. No assert observed;causeUNKNOWN (not confirmed
+late). No ownership bypass attempted. Full hard reset recovered same image;
+40s capture reached4600valid/BIS,lost0/0,decode_errors0,radiofault0. Serial closed.
+This remains unfixed. Next priority is a failed-insertion timing/ownership
+snapshot before extending the split scheduler to ACL. Details/hashes in report.

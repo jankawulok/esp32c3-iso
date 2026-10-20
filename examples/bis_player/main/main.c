@@ -615,21 +615,25 @@ gap_event(struct ble_gap_event *event, void *arg)
             start_passive_scan_test();
 #endif
             /* A 420 ms central timeout covers fewer than nine ACL intervals.
-             * Request a normal BLE timeout with more margin for RF gaps while
-             * preserving the negotiated interval and latency. */
+             * Request a normal BLE timeout with more margin for RF gaps.
+             * The audio coexistence diagnostic separately requests its
+             * configured interval and zero latency through normal GAP. */
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(connection_handle, &desc) == 0 &&
-                desc.supervision_timeout < 400u) {
+                (desc.supervision_timeout < 400u ||
+                 (C3_CIS_RE_ACL_BIS_AUDIO_PROBE &&
+                  (desc.conn_itvl != C3_CIS_RE_ACL_BIS_INTERVAL_UNITS || desc.conn_latency != 0u)))) {
                 struct ble_gap_upd_params params = {
-                    .itvl_min = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?24u:desc.conn_itvl,
-                    .itvl_max = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?24u:desc.conn_itvl,
-                    .latency = desc.conn_latency,
-                    .supervision_timeout = 400u,
+                    .itvl_min = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl,
+                    .itvl_max = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl,
+                    .latency = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?0u:desc.conn_latency,
+                    .supervision_timeout = desc.supervision_timeout<400u?400u:desc.supervision_timeout,
                     .min_ce_len = 0u,
                     .max_ce_len = 0u,
                 };
                 int rc = ble_gap_update_params(connection_handle, &params);
-                ESP_LOGI(TAG, "request ACL supervision timeout=4000ms; rc=%d", rc);
+                ESP_LOGI(TAG, "request ACL interval=%u*1.25ms latency=%u timeout=%u*10ms; rc=%d",
+                    params.itvl_min,params.latency,params.supervision_timeout,rc);
             }
         } else {
             ESP_LOGW(TAG, "connection failed; status=%d",

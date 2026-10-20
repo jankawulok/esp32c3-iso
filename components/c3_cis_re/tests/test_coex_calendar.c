@@ -86,6 +86,14 @@ static void run(uint32_t c,uint32_t f)
 }
 int main(void)
 {
+    assert(c3_acl_bis_native_next_shadow(6000,3000,2500,60006,60000));
+    assert(c3_acl_bis_native_next_shadow(54498,3000,2500,59999,60000));
+    assert(!c3_acl_bis_native_next_shadow(54499,3000,2500,59999,60000));
+    assert(!c3_acl_bis_native_next_shadow(4999,3000,2500,60000,60000));
+    assert(!c3_acl_bis_native_next_shadow(6000,2499,2500,60000,60000));
+    assert(!c3_acl_bis_native_next_shadow(6000,3000,2500,120001,60000));
+    assert(!c3_acl_bis_native_next_shadow(6000,3000,2500,0,60000));
+    assert(!c3_acl_bis_native_next_shadow(6000,60000,2500,60000,60000));
     assert(c3_acl_bis_retired_shadow(6000,3000,2500,60000,60000));
     assert(c3_acl_bis_retired_shadow(5000,3000,2500,0,60000));
     assert(!c3_acl_bis_retired_shadow(4999,3000,2500,0,60000));

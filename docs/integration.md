@@ -489,3 +489,10 @@ playback uses its existing planner. `C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE` is a
 separate default-OFF audio-diagnostic fixture;it pauses the planning task once
 before publication to exercise that branch. Leave itOFF for ordinary builds.
 [ACL duration,admission counters and later-copy qualification](reverse_engineering/acl_budget_and_candidates.md).
+
+
+The default-OFF mono ACL/BIS audio diagnostic can request either30ms(default,
+`C3_CIS_RE_ACL_BIS_INTERVAL_UNITS=24`) or60ms(`=48`) through normal GAP.
+Other values fail configuration. This is an example diagnostic preference;
+the central may reject it. It changes neither the fixed radio guards nor normal
+stereo's ACL-idle requirement. Actual accepted interval is logged.

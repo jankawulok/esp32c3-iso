@@ -34,3 +34,14 @@ static inline bool c3_acl_bis_retired_shadow(int64_t target,int64_t now,
        target>=(int64_t)interval)return false;
     return target>=retired+2500 && target+3000+2500<(int64_t)interval;
 }
+
+/* Alternate observation using the exact native next anchor, not a nominal
+ * interval projection. Caller must bind it to matching event identity and a
+ * receipt invalidated at the next ACL start. No scheduling authorization. */
+static inline bool c3_acl_bis_native_next_shadow(int64_t target,int64_t now,
+    int64_t retired,int64_t next,uint32_t interval)
+{
+    if(!interval || next<=0 || next>2*(int64_t)interval || retired<0 ||
+       now<retired || now>=next || target<now || target>=next)return false;
+    return target>=retired+2500 && target+3000+2500<next;
+}
