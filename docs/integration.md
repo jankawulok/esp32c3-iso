@@ -475,3 +475,9 @@ periodic sync trace. It samples up to32 native multi-entry programmer queue
 snapshots while the existing player runs. It does not enable ACL coexistence or
 change official ISO API coverage. Disable it for normal builds; see
 [hardware ownership evidence](reverse_engineering/acl_bis_ownership_investigation.md).
+
+
+An intermediate1ms trailing-only guard was investigated offline and in a bounded
+run,then removed:the newly available region was never selected,so its safety or
+benefit was not established. Keep the fixed1.25ms geometry. The long-run blocker
+is dominated by unattempted scheduling opportunities;see the ownership report.

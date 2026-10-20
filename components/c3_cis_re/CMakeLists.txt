@@ -1071,3 +1071,9 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_BIS_AUDIO_SECON
 if(DEFINED C3_CIS_RE_ACL_BIS_GUARD_HUS AND NOT C3_CIS_RE_ACL_BIS_GUARD_HUS STREQUAL "2500")
     message(FATAL_ERROR "Reduced ACL/BIS guard failed on hardware; only2500HUS is supported")
 endif()
+
+# Intermediate trailing-only experiment did not exercise its new region.
+# Reject stale scripts instead of silently ignoring an unqualified timing flag.
+if(DEFINED C3_CIS_RE_ACL_BIS_NEXT_GUARD_HUS AND NOT C3_CIS_RE_ACL_BIS_NEXT_GUARD_HUS STREQUAL "2500")
+    message(FATAL_ERROR "Intermediate next-ACL guard is unqualified and removed; only2500HUS is supported")
+endif()

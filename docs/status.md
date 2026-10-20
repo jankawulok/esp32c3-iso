@@ -1641,3 +1641,27 @@ unqualified. Full evidence and hashes in ownership investigation.
 Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
 restored after diagnostic. Short check1798valid/BIS,loss0/0,decode_errors0,
 scheduler fault0,I2S drops/errors0,underrun counter1. Serial closed.
+
+
+## 2026-10-20 — intermediate trailing guard experiment rejected for lack of coverage
+
+Tested a temporary1ms next-ACL clearance while retaining1.25ms before BIS and
+all stop/retirement guards. Initial20s run clean but lacked new-region coverage
+counter. Follow-up120s:10327valid,4selected misses+1671unattempted events=1675PLC,
+errors/drops/stale0,radio/worker/lease clean. Mac659 GATT reads/130s,connected.
+The new region was selected0times. Thus safety/benefit of smaller clearance is
+NOT established;experimental capability/helper changes reverted before commit.
+Stale NEXT_GUARD_HUS!=2500 is explicitly rejected. Fixed1.25ms geometry retained.
+
+Unattempted events account for13.923% of12002 output frames,selected-packet
+misses0.0387% of10331 attempts. No sampled ownership disagreement or asserts.
+Phase differs from prior run:do not attribute loss-rate differences to a guard
+which admitted no extra events. Next investigate nominal ACL duration versus
+actual native completion and why BIS anchors are rejected. Full hashes and
+confidence/limits in ownership report. This is not production BIS+ACL support.
+
+After rollback,diagnostic2500HUS buildPASS. Focused native-CMake execution of the
+new rejection clause accepts2500 and rejects2000/500;the timing capability was
+not retained. Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored;short observation2999valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,underrun counter1. Serial closed.

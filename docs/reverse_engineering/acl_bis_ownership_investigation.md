@@ -562,3 +562,85 @@ central SHA256 `37f77d12578197ea9634fab0ef5835ab90ce33d3916cb0871f76cae073e38b26
 Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
 restored after diagnostic. Short check1798valid/BIS,loss0/0,decode_errors0,
 scheduler fault0,I2S drops/errors0,underrun counter1. Serial closed.
+
+
+## Intermediate asymmetric guard experiment — 2026-10-20
+
+The leading guard is deliberately kept2500HUS(1.25ms). Native preparation lead
+is about931us,so reducing that side to1ms would leave only about69us after the
+previous nominal ACL duration before BIS preparation;actual cleanup margin is
+not established for that change. Instead only next-ACL clearance is optionally
+2000HUS(1ms),default2500HUS. This moves the earliest next ACL preparation estimate
+to BIS anchor+1.5ms+1ms-0.931ms=+1.569ms,versus sampled BIS retirement+1.032ms:
+about0.537ms estimated margin. Timing observations are bounded,not worst-case
+proof. No global-stop or retirement policy is changed.
+
+The temporary default2500 `C3_CIS_RE_ACL_BIS_NEXT_GUARD_HUS` accepted only2500/2000 and required
+the default-off single BIS/ACL diagnostic for2000. Legacy GUARD_HUS continues to
+reject every value except2500;the failed symmetric250us experiment is not enabled.
+Geometry helper tests preserve the leading boundary and verify the new strict
+trailing boundary,previous-interval projection and rejection of unsupported guards.
+The ordinary helper still uses symmetric1.25ms geometry. The reclaimed250us is
+admission clearance,not a change to1.5ms reservation or1ms receive deadline.
+
+
+### Initial20s intermediate result
+
+Image `52795b167003336154a484b72edfb8d6b388f7b909a5754c94e1bc4baddcff40`:
+1995selected/1992received,3selected misses+5unscheduled gaps=8PLC;
+clock1992accepted/0rejected,correction-1102HUS. Decoder errors/drops/stale0;
+radio/worker/backing/lease clean;Mac144 reads of255bytes/28s,connected at end.
+Identity3990matches/7980own-queue observations;remaining3990 have STATE/MULTIPLE
+reasons only,no queue/arbiter disagreement observed across18730 trace samples.
+This first image did not count admissions exclusive to the new trailing region,
+so it cannot establish that the smaller boundary was exercised. A following
+120s image adds `new_trailing_region_selected`,counting selected opportunities
+which the ordinary symmetric helper rejects. A clean run confirms retirement of
+those selections;after failure the selection counter alone is not publication
+or retirement proof. Longer duration addresses previously observed phase drift.
+Serial SHA256 `fe2ff5be81f47be2b6583552aba06b4fcfe5424dc21ed8e3869adf1e222fa195`;
+central SHA256 `37f77d12578197ea9634fab0ef5835ab90ce33d3916cb0871f76cae073e38b26`.
+
+
+###120s result — reduced boundary not exercised;option removed
+
+Image `8fdc7ae112d9f7c41daf06edae73729800eac5fecfeec5b1bf6693d5f0e53316`:
+10331selected/10327received,4selected misses+1671unscheduled gaps=1675PLC.
+The coverage counter was0:every selected opportunity also fit the ordinary
+symmetric1.25ms geometry. Therefore this run does NOT qualify the smaller guard,
+show that it improved admission,or reproduce the failed250us overlap. The
+experimental option/helper/counter changes were reverted before commit;current
+code still rejects reduced guard settings. Temporary images/logs stay outside Git.
+
+Valid fraction10327/12002=86.044%;PLC1675/12002=13.956%;unscheduled1671/12002=
+13.923%. Selected-packet misses4/10331=0.0387%. These counters distinguish radio
+reception from opportunities never admitted. Run-start phase differs from the
+previous120s baseline,so its lower PLC count cannot be attributed to a guard
+that admitted no additional events.
+
+Clock10327accepted/0rejected,correction-6766HUS;selected copies1/2/3=
+8148/1085/1094,no duplicate-copy recovery claim. Radio/worker/backing/lease clean,
+decoder errors/drops/stale0. Mac659 reads of255bytes/130s,connected at end.
+Recorder101949 transitions,no sampled arbiter disagreement;identity20659matches/
+41407 own-queue observations,other20748 state/multiple only. Existing sync
+observer trace loss remains distinct from packet loss. No assert,WDT or native
+error was observed. Normal and diagnostic builds and host gate passed before
+experiment;the timing capability is deliberately not retained without coverage.
+
+Next direction: measure actual ACL completion against its nominal reservation
+and the cause of rejected BIS anchors. Do not assume all admission skips require
+smaller guards or relaxing global stop. An actual native completion receipt may
+expose a usable gap earlier than the conservative nominal-duration model,but
+that identity/lifetime binding must be recovered and observed before use.
+
+I2S12002pushed/12002consumed,drops/errors0,underrun counter2. Source logs stay
+outside Git:serial SHA256
+`4dc9eeb41cff5b4b0f2a898ff9f8fd1f8ef351948d3ea98650e26c5a08754ee2`;
+central SHA256 `0ce2bfdf31830769d349433b0270a82b7603503612d38085a6f70325d75aa3c3`.
+Stale NEXT_GUARD_HUS values other than2500 are explicitly rejected,not ignored.
+
+After rollback,diagnostic2500HUS buildPASS. Focused native-CMake execution of the
+new rejection clause accepts2500 and rejects2000/500;the timing capability was
+not retained. Saved normal image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored;short observation2999valid/BIS,loss0/0,decode_errors0,scheduler fault0,
+I2S drops/errors0,underrun counter1. Serial closed.
