@@ -219,3 +219,56 @@ restored after the diagnostic. Short observation: cumulative 2,799 valid frames
 per BIS, lost0/0, decode_errors0, scheduler fault0, I2S drops/errors0, underrun
 counter1. PCM peak was zero in this capture (source silence); no audible-quality
 claim. Serial closed. Build-acl duration returned to20s,late fixtureOFF.
+
+
+## 2026-10-20 — Completed-ACL admission shadow
+
+Added a task-side hypothetical admission comparison. The ISR observer publishes
+anchor/fine, actual retirement time and ACL environment only after the verified
+queue transition; the next native ACL start invalidates it. C3 task readers copy
+under interrupt masking. Exact current-or-next scheduled anchor alignment is
+required, with offsets confined to one ACL interval. The hypothetical test keeps
+1.25ms after actual retirement, the existing 1.5ms BIS reservation and 1.25ms
+before the next ACL anchor. Original publication lead remains required.
+
+Only candidates rejected solely by the existing leading boundary are compared.
+Counters distinguish repeated candidate checks, fully-rejected polls with a
+hypothetical fit and distinct candidate payload events. A candidate event may
+later receive under the original policy: this is not a count of recovered or
+necessarily lost frames. No counter changes selection, guard, stop or ownership
+policy. Geometry boundary/stale-interval host cases added.
+
+
+### Shadow comparison live results
+
+First20s:1,319valid,683PLC (667unattempted +16selected misses),152GATT reads,
+ACL connected.667retirement matches,changed0,no_EOF0. Hypothetical candidates0.
+Image d7859d095ab2f5fc6f285e936752e8325a2c3db979614228cc4683d40afdc92f;
+serial3aaed6da7a2239f15d459ee14332363f9e558212275b3eb90048afbe36be54c7;
+central68ea0b8d88b8da4765bd10e54e5bbae8bf0c6b820aa1c04f8c9ccf3321233bfd.
+
+Second20s adds filter counters:1,888valid,114PLC (96unattempted +18selected
+misses),150GATT reads,ACL connected.667retirement matches,changed0,no_EOF0,
+21..24HUS EOF-to-retirement. Hypothetical candidate_checks1,rejected_polls1,
+distinct_candidate_events1. Filter chain leading2045,lead_ok2019,receipt2010,
+identity2010,exact anchor aligned221. The other1789 identity-matched comparisons
+failed exact current-or-next anchor alignment. Their displacement was not yet
+recorded; do not assume it is tiny drift or relax the equality test. The single
+hypothetical candidate was NOT scheduled using this policy and was not proven
+received. Different phase explains different run-level loss;no improvement is
+attributed to the observer.
+
+Both runs:radio/backing/lease/worker cleanup clean,decoder errors/drops/stale0,
+no observed assert/WDT. Host gate,normal and diagnostic buildsPASS.
+Second image14438a2c6db78c492d98e918e69cca151f24c2bbbd98500c273e710f0b92403b;
+seriale759811688f97e1c4b7e3d29a9204a576ebbde923a56dc6609b847fe20370db8;
+centralb87e3ab2bf8d7486a55a013624b62fb1be343d1ac5e02ae176f72dd50ec60bcf.
+
+Next:measure exact anchor displacement/history before attempting any
+receipt-based admission change. Fixed guards,lead and native ownership remain.
+
+
+Normal saved stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored. Short capture reached1,398valid/BIS,lost0/0,decode_errors0,radiofault0,
+I2Sdrops/errors0,underrun counter1. Serial closed. Diagnostic remains20s and
+late fixtureOFF. No continuous stereo+ACL capability enabled.

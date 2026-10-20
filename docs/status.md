@@ -1732,3 +1732,21 @@ restored after the diagnostic. Short observation: cumulative 2,799 valid frames
 per BIS, lost0/0, decode_errors0, scheduler fault0, I2S drops/errors0, underrun
 counter1. PCM peak was zero in this capture (source silence); no audible-quality
 claim. Serial closed. Build-acl duration returned to20s,late fixtureOFF.
+
+
+## 2026-10-20 — Read-only completed-ACL admission comparison
+
+Added hypothetical admission counters with unchanged guards and radio policy.
+Two20s runs clean;first found0 extra candidates,second found1. In second run,
+1789/2010 receipt/identity-qualified comparisons failed exact current-or-next
+anchor alignment. Displacement not yet measured;no tolerance introduced.
+Second run1,888valid+114PLC,ACL connected through150GATT reads;667retirement
+matches,zero changed/no-EOF,decoder errors/drops/stale0. Builds/host gatePASS.
+Next measure native anchor history;no production coexistence gain claimed.
+Details and hashes: [admission evidence](reverse_engineering/acl_budget_and_candidates.md).
+
+
+Normal saved stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211
+restored. Short capture reached1,398valid/BIS,lost0/0,decode_errors0,radiofault0,
+I2Sdrops/errors0,underrun counter1. Serial closed. Diagnostic remains20s and
+late fixtureOFF. No continuous stereo+ACL capability enabled.

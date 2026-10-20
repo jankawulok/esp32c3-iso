@@ -23,3 +23,14 @@ static inline unsigned c3_acl_bis_gap_reasons(int64_t offset,uint32_t duration,u
 
 static inline bool c3_acl_bis_gap_fits(int64_t offset,uint32_t duration,uint32_t interval)
 { return c3_acl_bis_gap_reasons(offset,duration,interval)==0u; }
+
+/* Read-only hypothetical policy. All offsets relative to the SAME confirmed
+ * retired ACL anchor. Never a radio ownership or scheduling authorization. */
+static inline bool c3_acl_bis_retired_shadow(int64_t target,int64_t now,
+    int64_t retired,int64_t scheduled,uint32_t interval)
+{
+    if(!interval || (scheduled!=0 && scheduled!=(int64_t)interval) ||
+       retired<0 || now<retired || now>=(int64_t)interval || target<now ||
+       target>=(int64_t)interval)return false;
+    return target>=retired+2500 && target+3000+2500<(int64_t)interval;
+}

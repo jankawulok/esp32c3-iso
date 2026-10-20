@@ -86,6 +86,14 @@ static void run(uint32_t c,uint32_t f)
 }
 int main(void)
 {
+    assert(c3_acl_bis_retired_shadow(6000,3000,2500,60000,60000));
+    assert(c3_acl_bis_retired_shadow(5000,3000,2500,0,60000));
+    assert(!c3_acl_bis_retired_shadow(4999,3000,2500,0,60000));
+    assert(!c3_acl_bis_retired_shadow(54500,3000,2500,0,60000));
+    assert(!c3_acl_bis_retired_shadow(6000,2499,2500,0,60000));
+    assert(!c3_acl_bis_retired_shadow(6000,60000,2500,0,60000));
+    assert(!c3_acl_bis_retired_shadow(6000,3000,2500,1,60000));
+    assert(!c3_acl_bis_retired_shadow(6000,3000,2500,0,0));
     /* Same safe gap expressed relative to current vs pending NEXT ACL anchor. */
     assert(c3_acl_bis_gap_reasons(10000,3200,60000)==0u);
     assert(c3_acl_bis_gap_reasons(5200,3200,60000)==C3_ACL_GAP_LEADING);
