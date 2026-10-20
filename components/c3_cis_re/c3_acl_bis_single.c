@@ -9,6 +9,7 @@
 #include "c3_bis_clock.h"
 #include "c3_acl_bis_gap.h"
 #include "c3_et_identity.h"
+#include "c3_queue_retirement.h"
 extern uint16_t lld_exp_sync_pos_tab[];
 #include "driver/gptimer.h"
 #include "esp_attr.h"
@@ -80,6 +81,14 @@ static DRAM_ATTR uint32_t budget_count,budget_unmatched,budget_status1,budget_du
 static DRAM_ATTR uint32_t budget_changed,budget_anchor_bad,budget_program_count,budget_program_min,budget_program_max,budget_program_unavailable;
 static DRAM_ATTR int32_t budget_program_slack_min,budget_program_slack_max;
 static DRAM_ATTR int32_t budget_span_min,budget_span_max,budget_slack_min,budget_slack_max;
+static DRAM_ATTR uint32_t budget_eof_sequence,budget_eof_c,budget_eof_f;
+static DRAM_ATTR struct {
+    c3_queue_retirement_t queue;
+    uint32_t anchor,sequence;
+    bool valid;
+} acl_retirement;
+static DRAM_ATTR uint32_t acl_retirement_ok,acl_retirement_bad,acl_retirement_no_eof;
+static DRAM_ATTR uint32_t acl_retirement_delay_min,acl_retirement_delay_max;
 void IRAM_ATTR c3_acl_bis_budget_start(uintptr_t env)
 {
     if(!atomic_load(&used))return;
@@ -138,6 +147,40 @@ void IRAM_ATTR c3_acl_bis_budget_frame(uintptr_t coarse,uintptr_t token,uintptr_
         ++budget_program_count;
     }
     ++budget_count;
+    budget_eof_c=c;budget_eof_f=f;++budget_eof_sequence;
+}
+static void IRAM_ATTR acl_retirement_before(void)
+{
+    acl_retirement.valid=false;
+    if(!atomic_load(&used) || !acl_budget.valid || !acl_budget.program_valid)return;
+    unsigned slot=Q8(256);
+    if(slot>=16u || slot!=acl_budget.slot ||
+       load32(sch_prog_env+16u*slot,0)!=acl_budget.c ||
+       load32(sch_prog_env+16u*slot,4)!=(uintptr_t)__wrap_r_lld_con_frm_cbk ||
+       load32(sch_prog_env+16u*slot,8)!=observed_handle)return;
+    acl_retirement.queue=(c3_queue_retirement_t){slot,Q8(257),Q8(258),Q8(16u*slot+12u)};
+    acl_retirement.anchor=acl_budget.c;
+    acl_retirement.sequence=budget_eof_sequence;acl_retirement.valid=true;
+}
+static void IRAM_ATTR acl_retirement_after(void)
+{
+    if(!acl_retirement.valid)return;
+    acl_retirement.valid=false;
+    if(budget_eof_sequence!=acl_retirement.sequence+1u ||
+       acl_budget.c!=acl_retirement.anchor){++acl_retirement_no_eof;return;}
+    unsigned slot=acl_retirement.queue.consumer;
+    c3_queue_retirement_t after={Q8(256),Q8(257),Q8(258),Q8(16u*slot+12u)};
+    if(!c3_queue_retirement_matches(acl_retirement.queue,after)){
+        ++acl_retirement_bad;return;
+    }
+    uint32_t c,f;time_read(&c,&f);
+    uint32_t dc=(c-budget_eof_c)&0x0fffffffu;
+    if(dc>1024u || f>=625u){++acl_retirement_bad;return;}
+    int32_t delay=(int32_t)(dc*625u)+(int32_t)f-(int32_t)budget_eof_f;
+    if(delay<0){++acl_retirement_bad;return;}
+    if(!acl_retirement_ok || (uint32_t)delay<acl_retirement_delay_min)acl_retirement_delay_min=delay;
+    if(!acl_retirement_ok || (uint32_t)delay>acl_retirement_delay_max)acl_retirement_delay_max=delay;
+    ++acl_retirement_ok;
 }
 /* Rolling recent history. Masking serializes producers and task stop on C3.
  * Freeze on observed ownership disagreement; this grants no radio permission. */
@@ -341,6 +384,7 @@ static void IRAM_ATTR canceled(void *arg)
 { (void)arg;atomic_store(&fault,true); }
 unsigned IRAM_ATTR c3_acl_bis_single_end_before(void)
 {
+    acl_retirement_before();
     c3_acl_bis_transition(8u,0,0);
     if(!queue_owned())return 0u;
     queue_slot=Q8(256);queue_count=Q8(258);queue_producer=Q8(257);
@@ -348,6 +392,7 @@ unsigned IRAM_ATTR c3_acl_bis_single_end_before(void)
 }
 void IRAM_ATTR c3_acl_bis_single_end_after(unsigned ticket)
 {
+    acl_retirement_after();
     c3_acl_bis_transition(9u,ticket,0);
     if(!ticket)return;
     bool ok=atomic_load(&eof) && !removal && !atomic_load(&fault) &&
@@ -568,6 +613,8 @@ again:
             planning_paused,pause_first_lead,pause_last_lead);
 #endif
         ESP_LOGI("c3_acl_admission","remaining_event_selected=%u",remaining_selected);
+        ESP_LOGI("c3_acl_retirement","matched=%" PRIu32 " changed=%" PRIu32 " no_EOF=%" PRIu32 " EOF_to_retire_min/max_hus=%" PRIu32 "/%" PRIu32,
+            acl_retirement_ok,acl_retirement_bad,acl_retirement_no_eof,acl_retirement_delay_min,acl_retirement_delay_max);
         ESP_LOGI("c3_acl_admission","polls=%u fully_rejected=%u candidate_reasons invalid/leading/trailing/lead=%u/%u/%u/%u ACL_duration_min/max_hus=%" PRIu32 "/%" PRIu32,
             polls,all_rejected,reason_counts[0],reason_counts[1],reason_counts[2],reason_counts[3],acl_duration_min,acl_duration_max);
         ESP_LOGI("c3_acl_budget","EOF_samples=%" PRIu32 " unmatched=%" PRIu32 " raw_status1=%" PRIu32 " duration_min/max_hus=%" PRIu32 "/%" PRIu32 " span_min/max_hus=%" PRId32 "/%" PRId32 " slack_min/max_hus=%" PRId32 "/%" PRId32,

@@ -154,3 +154,68 @@ unique rejected events before changing admission. The nominal/programmed duratio
 cannot by itself authorize earlier reuse. Qualify the remaining-copy planner
 across longer natural phase drift;the deliberately covered case establishes
 one functional path,not production continuous stereo+ACL support.
+
+## 2026-10-20 — Identity-bound ACL queue retirement
+
+Added a read-only observer around the existing native programmer-end wrapper.
+Before dispatch it requires the previously qualified ACL program slot, anchor,
+callback and public-handle context. After native dispatch it requires exactly
+one matching paired EOF observation, the old slot invalidated, consumer advanced
+modulo16, unchanged producer and count decremented exactly once. A component-
+format helper checks the queue geometry, including full/wrapped queues; it is
+not a native ABI definition. No observer result changes admission, guard times,
+radio writes or stop permissions.
+
+Short20s hardware run:2001 selected,1996valid,5packet misses/PLC,zero unscheduled.
+Selected received copies1331/665/0. Mac145255-byte GATT reads in28s,remained
+connected. All667 qualified retirement transitions matched,changed0,no_EOF0;
+EOF-handler-to-retirement observation21..24HUS=10.5..12us.668 paired EOFs included
+one program-unavailable case;the stricter receipt correctly excludes it.
+Decoder errors/drops/stale0,radio/backing/lease/worker clean. No controller
+assert/WDT observed. This qualifies observation,not permission to reclaim native
+ACL airtime early or production stereo coexistence.
+
+Imageacdaaaedd1c0250087a80e5c3d963e1612e099b8d38f06eda1b435a6f10cba14.
+Serial08e766f11a619e02317f1cc70bd863cab3df7c2e7920af3aa7923c5d250a1826.
+Centraled36ce752a6dfda3431ce0482a37ad16cdccfcbee1b5fe50885eda104453dd5c.
+Full host gate and focused retirement-helper UBSanPASS;normal and diagnostic
+firmware buildsPASS. Live capture files remain outside Git under
+`/tmp/c3-retirement-*`.
+
+
+### Longer natural-phase qualification
+
+Two-minute run, fixed guards and late-planning fixture OFF: 11,180 selected
+opportunities, 11,131 valid, 49 selected packet misses, 820 unattempted events;
+12,000 output frames including 869 PLC (7.2417%). Selected packet miss rate
+49/11,180 = 0.4383%. The bad initial phase gave way to nearly loss-free reception;
+this is not a constant RF loss rate. The later-event planner branch had coverage
+0 in this natural run, so it adds no further positive qualification of that
+branch beyond the prior deliberate fixture.
+
+3,999 qualified ACL retirement transitions matched; changed=0, no_EOF=0.
+EOF-to-retirement observation remained 21..24 HUS. 4,000 paired EOF observations
+included one unavailable program; qualified anchors all matched. Programmed
+range 3,126..3,854 HUS; handler-return span 475..5,914 HUS; minimum slack -2,780
+HUS. That further rules out using nominal duration alone as completion.
+Mac remained connected through 679 GATT reads in 130 seconds. Decoder errors,
+drops and stale frames were zero; radio/backing/lease/worker cleanup clean.
+I2S drops/errors zero, underrun counter 2; planner progress drops zero. Separate
+sync-probe diagnostic counters ended dropped=0/106 and snapshot_dropped=6;
+those diagnostic streams are incomplete, not packet-loss counters. The new
+retirement observer uses bounded aggregate counters and does not rely on them.
+No assert/WDT/FSMERR observed.
+
+Image: f2f346940590a6e6ea9b22b77cea260b80bee108e5c2b40e37233ad821d574b0.
+Serial: 0c5ad13b3a1fb4ad10af032ad9f37022d5eda35a778081a82785695a073a5077.
+Central: 1bc6047c3f4aa3ffc891e12787032f5e65e0de618ac265f7db5d842ed5a4e163.
+Diagnostic build returned to 20-second default. Next: read-only shadow
+admission using identity-bound completed ACL anchors, retaining next-ACL
+clearance and all radio ownership checks. No shorter guard was enabled.
+
+
+Saved normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
+restored after the diagnostic. Short observation: cumulative 2,799 valid frames
+per BIS, lost0/0, decode_errors0, scheduler fault0, I2S drops/errors0, underrun
+counter1. PCM peak was zero in this capture (source silence); no audible-quality
+claim. Serial closed. Build-acl duration returned to20s,late fixtureOFF.

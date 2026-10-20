@@ -1922,3 +1922,41 @@ Restored saved normal stereo image13609d10e41cf042b0449db9992c94670527d66a5ec6be
 Short observation reached cumulative11610valid/BIS,loss0/0,decode_errors0,
 scheduler fault0,I2S drops/errors0,underrun counter2. Serial closed. Next:identity-
 bound actual ACL retirement and longer natural-phase planner qualification.
+
+
+## 2026-10-20 — Native hardware identity investigation
+
+Read-only archive/disassembly pass recovered C3 `r_lld_core_init` full-word
+MMIO equality check: `0x60031004 == 0x09001b00`, mismatch invokes platform
+assertion (`lld.c:324`). Hardware compatibility signature LIKELY; instructions
+and expected value CONFIRMED, field encoding UNKNOWN. No live read performed.
+H4 input magic/version checks are RAM configuration checks, not hardware IDs.
+Equivalent H4 identity remains UNKNOWN after bounded direct-call/MMIO analysis;
+indirect initialization/ROM paths remain. No firmware changes or flashing.
+Artifacts pinned by hashes; [evidence](reverse_engineering/hardware_version_check.md).
+
+
+## 2026-10-20 — ACL programmer queue retirement observer
+
+Added identity-bound before/after observation to the existing native-end wrapper.
+Exact callback/context/anchor/slot,paired EOF and queue consumer/valid/count
+transition are required;this grants no scheduling or global-stop permission.
+Short20s live test:1996valid,5PLC,zero unattempted gaps,667retirement matches,
+zero changed/no-EOF cases,10.5..12us EOF-to-retirement observation. Mac145 GATT
+reads/28s,connected. Decoder errors/drops/stale0,resources clean. Host gate,
+focused UBSan and both buildsPASS. See [detailed evidence](reverse_engineering/acl_budget_and_candidates.md).
+
+
+Two-minute follow-up: 11,131 valid + 869 PLC / 12,000 frames (7.24%); 820
+unattempted events and 49 selected packet misses. ACL connected through 679
+GATT reads. All 3,999 qualified retirement transitions matched; zero changed
+or no-EOF cases. Decoder errors/drops/stale zero; cleanup clean. Phase-dependent
+admission remains the blocker; no guard or admission policy changed. Separate
+sync diagnostic streams dropped records, as detailed in the evidence report.
+
+
+Saved normal stereo image `13609d10e41cf042b0449db9992c94670527d66a5ec6be818b58d621ee90b211`
+restored after the diagnostic. Short observation: cumulative 2,799 valid frames
+per BIS, lost0/0, decode_errors0, scheduler fault0, I2S drops/errors0, underrun
+counter1. PCM peak was zero in this capture (source silence); no audible-quality
+claim. Serial closed. Build-acl duration returned to20s,late fixtureOFF.
