@@ -20,6 +20,42 @@ static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
 static DRAM_ATTR uint32_t s_policy_attempts,s_policy_empty,s_policy_retries,s_native_calls,s_policy_injected;
 static DRAM_ATTR uintptr_t s_retry_parent;
 #endif
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+#include "c3_native_reject.h"
+#include <stdatomic.h>
+extern uintptr_t *r_ip_funcs_p,*r_modules_funcs_p;
+extern uint8_t sch_prog_env[];
+static DRAM_ATTR c3_native_reject_evidence_t s_audit,s_first_proof;
+static DRAM_ATTR bool s_audit_ready,s_reject_absent;
+static DRAM_ATTR atomic_bool s_proof_ready;
+static DRAM_ATTR uint32_t s_native_proven,s_native_injected,s_native_unsupported;
+static bool s_proof_logged;
+static DRAM_ATTR atomic_bool s_rom_verified,s_rom_checked,s_rom_verifying;
+static uint64_t s_rom_signature;
+static uint8_t rom_byte(uintptr_t address)
+{
+    /* Aligned instruction-ROM data access; extraction avoids unaligned reads. */
+    uint32_t word=*(const volatile uint32_t *)(address&~(uintptr_t)3u);
+    return (uint8_t)(word>>((address&3u)*8u));
+}
+static void audit_verify_rom(void)
+{
+    if(atomic_load_explicit(&s_rom_checked,memory_order_acquire))return;
+    bool expected=false;
+    if(!atomic_compare_exchange_strong_explicit(&s_rom_verifying,&expected,true,
+        memory_order_acq_rel,memory_order_acquire))return;
+    uint64_t hash=UINT64_C(14695981039346656037);
+    for(uintptr_t p=0x40001500u;p<0x40001504u;++p)hash=(hash^rom_byte(p))*UINT64_C(1099511628211);
+    for(uintptr_t p=0x4002fc42u;p<0x4002ff2eu;++p)hash=(hash^rom_byte(p))*UINT64_C(1099511628211);
+    s_rom_signature=hash;
+    atomic_store_explicit(&s_rom_verified,hash==C3_NATIVE_ROM_INSERT_SIG,memory_order_release);
+    atomic_store_explicit(&s_rom_checked,true,memory_order_release);
+}
+static uintptr_t IRAM_ATTR expected_entry(void)
+{
+    uintptr_t address;__asm__ volatile("la %0, __real_r_sch_arb_insert":"=r"(address));return address;
+}
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
 #include <stdatomic.h>
 #include "c3_iso_scheduler.h"
@@ -45,18 +81,43 @@ static DRAM_ATTR uint8_t s_started,s_retired,s_accepted,s_canceled;
 static DRAM_ATTR bool s_live,s_committed,s_fault;
 static DRAM_ATTR uint32_t s_groups,s_starts,s_releases,s_rejects,s_insert_rc,s_insert_slot,s_cancel_count,s_cancel_bis[2];
 static portMUX_TYPE s_mux=portMUX_INITIALIZER_UNLOCKED;
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+static void IRAM_ATTR audit_capture(c3_native_insert_observation_t *r,unsigned slot)
+{
+    r->table=(uint32_t)(uintptr_t)r_ip_funcs_p;
+    r->modules=(uint32_t)(uintptr_t)r_modules_funcs_p;
+    r->time_get=r_modules_funcs_p?(uint32_t)r_modules_funcs_p[0x2c4u/4u]:0u;
+    r->entry=(uint32_t)expected_entry();
+    r->signature=atomic_load_explicit(&s_rom_verified,memory_order_acquire)?C3_NATIVE_ROM_INSERT_SIG:0;
+    for(unsigned j=0;j<5u;++j)r->env[j]=*(volatile uint32_t *)(sch_arb_env+j*4u);
+    r->queue=*(volatile uint8_t *)(sch_prog_env+256u)|
+        ((uint32_t)*(volatile uint8_t *)(sch_prog_env+257u)<<8)|
+        ((uint32_t)*(volatile uint8_t *)(sch_prog_env+258u)<<16);
+    for(unsigned j=0;j<33u;++j)r->node[j]=s_nodes[slot][j];
+    c3_rx_param_probe_time(&r->coarse,&r->fine);
+}
+#endif
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
-/* Caller holds s_mux. No native call or accepted node can be retired here. */
+/* Caller holds s_mux. No native node is removed here. Require zero calls or
+ * an independently proven pinned-ROM refusal before releasing local state. */
 static bool IRAM_ATTR abandon_empty(uintptr_t parent)
 {
-    if(s_native_calls || s_accepted || s_started || s_retired || s_canceled ||
+    bool no_owner=s_native_calls==0u;
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+    no_owner=no_owner || (s_native_calls==1u && s_reject_absent);
+#endif
+    if(!no_owner || s_accepted || s_started || s_retired || s_canceled ||
        !c3_iso_scheduler_abandon(&s_policy,s_policy.generation))return false;
     s_retry_parent=parent;s_parent=0;s_live=false;s_committed=false;
     ++s_policy_empty;return true;
 }
 bool IRAM_ATTR c3_split_radio_take_retry(uintptr_t parent)
 {
-    bool ok=parent && parent==s_retry_parent && !s_live && !s_fault && !s_native_calls;
+    bool no_owner=s_native_calls==0u;
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+    no_owner=no_owner || (s_native_calls==1u && s_reject_absent);
+#endif
+    bool ok=parent && parent==s_retry_parent && !s_live && !s_fault && no_owner;
     s_retry_parent=0;
     if(ok)++s_policy_retries;
     return ok;
@@ -151,6 +212,9 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
     s_parent=parent;s_started=s_retired=s_accepted=s_canceled=0u;s_committed=false;s_live=true;
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     s_native_calls=0;++s_policy_attempts;
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+    s_audit_ready=false;s_reject_absent=false;
+#endif
     uint32_t pc,pf;
     c3_rx_param_probe_time(&pc,&pf);
     uint64_t now=(uint64_t)pc*625u+pf;
@@ -217,6 +281,27 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
             s_fault=true;++s_policy_bad;break;
         }
 #endif
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+#if C3_CIS_RE_NATIVE_REJECT_EVERY > 0
+        bool forced_late=false;
+#endif
+        if(!s_native_calls && !s_accepted) {
+#if C3_CIS_RE_NATIVE_REJECT_EVERY > 0
+            if(s_policy_attempts%C3_CIS_RE_NATIVE_REJECT_EVERY==0u) {
+                if(expected_entry()==C3_NATIVE_ROM_INSERT_ENTRY &&
+                   r_modules_funcs_p && r_modules_funcs_p[0x2c4u/4u]==C3_NATIVE_ROM_CLOCK_ENTRY &&
+                   atomic_load_explicit(&s_rom_verified,memory_order_acquire)) {
+                    /* Test-owned unsubmitted node. Force ordinary fixed-time
+                     * lateness, not a register bit or a forged return value. */
+                    c3_rx_param_probe_time(&s_nodes[i][1],&s_nodes[i][2]);
+                    forced_late=true;
+                    ++s_native_injected;
+                } else ++s_native_unsupported;
+            }
+#endif
+            audit_capture(&s_audit.before,i);s_audit_ready=true;
+        } else s_audit_ready=false;
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
         uint32_t before_c,before_f;
         uint32_t requested_c=s_nodes[i][1],requested_f=s_nodes[i][2];
@@ -248,6 +333,34 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
                 ((uint32_t)*(volatile uint8_t *)(sch_prog_env+257u)<<8)|
                 ((uint32_t)*(volatile uint8_t *)(sch_prog_env+258u)<<16);
             atomic_store_explicit(&s_insert_failure_ready,1u,memory_order_release);
+        }
+#endif
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+#if C3_CIS_RE_NATIVE_REJECT_EVERY > 0
+        if(forced_late && !rc) {
+            /* Unexpected acceptance is not a successful fixture. Retain the
+             * exact accepted node and prevent its start from programming RF. */
+            s_accepted|=(uint8_t)(1u<<i);s_fault=true;++s_rejects;
+            (void)c3_iso_scheduler_uncertain(&s_policy,s_policy.generation,i+1u);
+            break;
+        }
+#endif
+        if(rc && s_audit_ready) {
+            audit_capture(&s_audit.after,i);
+            s_audit.status=rc;s_audit.calls=s_native_calls;s_audit.accepted=s_accepted;
+            s_audit.expected_entry=(uint32_t)expected_entry();s_audit.delay=rwip_prog_delay;
+            if(c3_native_late_reject_proven(&s_audit)) {
+                ++s_native_proven;
+                if(!atomic_load_explicit(&s_proof_ready,memory_order_relaxed)) {
+                    s_first_proof=s_audit;
+                    atomic_store_explicit(&s_proof_ready,true,memory_order_release);
+                }
+                if(c3_iso_scheduler_retire(&s_policy,s_policy.generation,i+1u,true)) {
+                    s_reject_absent=true;
+                    if(abandon_empty(parent))break;
+                }
+                s_fault=true;++s_policy_bad;break;
+            }
         }
 #endif
         if(rc){s_insert_rc=rc;s_insert_slot=i;s_fault=true;++s_rejects;
@@ -372,6 +485,21 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_NATIVE_REJECT_AUDIT
+    audit_verify_rom();
+    ESP_LOGI("c3_native_reject","proven=%" PRIu32 " injected=%" PRIu32 " unsupported=%" PRIu32 " entry=%08" PRIxPTR " signature=%016" PRIx64 " verified=%u time_get=%08" PRIx32,
+        s_native_proven,s_native_injected,s_native_unsupported,expected_entry(),
+        atomic_load_explicit(&s_rom_checked,memory_order_acquire)?s_rom_signature:0,
+        (unsigned)atomic_load_explicit(&s_rom_verified,memory_order_acquire),s_audit.before.time_get);
+    if(atomic_load_explicit(&s_proof_ready,memory_order_acquire) && !s_proof_logged) {
+        const c3_native_reject_evidence_t *e=&s_first_proof;
+        ESP_LOGI("c3_native_reject","first proof status=%" PRIu32 " calls=%" PRIu32 " accepted=%" PRIu32 " target=%" PRIu32 ",%" PRIu32 " before=%" PRIu32 ",%" PRIu32 " after=%" PRIu32 ",%" PRIu32 " queue=%06" PRIx32 "->%06" PRIx32 " empty_env=1 unchanged_node=1",
+            e->status,e->calls,e->accepted,e->before.node[1],e->before.node[2],
+            e->before.coarse,e->before.fine,e->after.coarse,e->after.fine,e->before.queue,e->after.queue);
+        s_proof_logged=true;
+    }
+#endif
+
 #if C3_CIS_RE_ISO_SCHED_METRICS
     c3_iso_metric_log();
 #endif

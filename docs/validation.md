@@ -2235,3 +2235,40 @@ capture `ec535597c3d252232ce21998971cb5bdfd01c53099a6b76c1ebb865a2d396c9b`.
 Next: classify native insertion refusals and assess partial-acceptance recovery
 without relaxing ownership, then protected ACL integration. The measured stack
 margin is not an exhaustive nesting or long-run stability qualification.
+
+
+## Verified native late-refusal recovery, 2026-10-21
+
+CONFIRMED on C3v0.4, ESP-IDF fff9895c82d744c7237be8847347bdd1b07c6643
+(dirty), controller51d9dfd: actual ROM insertion has no archive-style insert
+hook calls. Recovered its fixed-time late branch with ROM disassembly and
+read-only Ghidra; see [evidence](reverse_engineering/custom_scheduler.md#rom-fixed-time-refusal-recovery-2026-10-21).
+Added optional pinned-code/clock/ownership evidence capture and one bounded
+retry only after proven absence of native acceptance. No native list clearing.
+Other refusals and partial acceptance still retain ownership.
+
+Tests: full receiver host gate, ASan/UBSan predicate tests, audit-enabled target
+build and audit-disabled target regression build PASS. Ten-second forced-late
+fixture:15 real native refusals,15 proofs/retries,4954 starts/releases, clean
+shutdown, no scheduler fault. SDUs valid988/987, lost15/16 (intentional missing
+events included). No observed assert/watchdog/uncommanded reset.
+
+Restored normal unlimited two-BIS playback with custom dispatch and auditON,
+fixture0, metricsOFF. Thirty-second startup capture reached2798 valid SDUs per
+BIS, lost0/0, decoder errors0, PCM drops0. One I2S underrun was already present
+at startup and did not increase through the last I2S report. Latest scheduler
+snapshot:13951 starts/releases, fault0. ROM fingerprint and clock identity
+verified; no natural native refusal occurred in this capture. Serial closed.
+This is bounded validation, not full-duration stability or ACL coexistence.
+
+| Artifact | SHA256 |
+|---|---|
+| forced-late firmware | 7ad3704967045cc483cc2aa0d2e1e69c0b76aaf35d6a002026f77d9d484eda2d |
+| forced-late capture | 68d5b2527e6eb9767b7b4b1f7d55b2cf7701f0e1498851345359a2e40016cc0a |
+| installed normal firmware | 8ecfebb8e15e80314c6ce5943f26b37285cab25e25dd6070188904c9723a8337 |
+| normal capture | f0ae72ca0a641c57b5fde6bd0c66524bc9e6642655478d5f3c415241a427cf9a |
+
+UNKNOWN: generic native refusal ownership, partial acceptance recovery, full
+ISR WCET/stack qualification with audit, production continuous BIS+ACL.
+Next experiment: classify actual conflict/partial-admission paths before any
+further recovery; keep their current fail-closed guards. No CIS claim.

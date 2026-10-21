@@ -1,8 +1,9 @@
 # Custom ISO scheduler: recovered contracts and first implementation
 
-2026-10-21. The new core is implemented and host-tested. It is **not yet the
-radio scheduler**. Native arbitration/programming remains unchanged. No flash
-or hardware writes were performed in this investigation.
+2026-10-21. The core now selects and admits real ISO reservations through an
+opt-in adapter. Native global arbitration, timers and programming remain in use.
+The initial static investigation below preceded the live tests documented later.
+This is not a complete replacement of the controller scheduler.
 
 ## Tool and artifact evidence
 
@@ -349,3 +350,64 @@ Uninstrumented workspace follow-up reached2600 valid SDUs/BIS, loss0/0 and
 decoder errors0 in30s; no admission/scheduler fault or unexpected reset.
 One startup I2S underrun stayed flat, drops/errors0. Unlimited custom-dispatch
 firmware is installed with metricsOFF. The scratch improvement is retained.
+
+
+## ROM fixed-time refusal recovery, 2026-10-21
+
+CONFIRMED on C3v0.4, pinned IDF/controller: normal ROM insertion differs from
+`sch_arb.o`. The archive calls IP slot0x860 before/after insertion; the actual
+ROM body does not. Archive symbol names alone do not establish ROM hook use.
+The trampoline at0x40001500 jumps to0x4002fc42; body ends at0x4002ff2e.
+ROM map address0x40001ce0 for the insert hook contains zero in the rev3 ELF
+and live reads. The initial archive-hook guard therefore correctly refused to
+inject or recover anything (15 unsupported observations, zero injections).
+
+GNU disassembly and a focused read-only Ghidra export agree:
+
+| ROM address | Behavior |
+|---|---|
+| 0x4002fcc0..0x4002fcc8 | clock getter through modules+0x2c4 |
+| 0x4002fcca..0x4002fce0 | add coarse programming delay and1000HUS |
+| 0x4002fcee..0x4002fd12 | compare fixed candidate time with normalized reference |
+| 0x4002fd14 | raw status1 for late candidate |
+| 0x4002fd16..0x4002fd40 | critical exit and return, no post-hook |
+| 0x4002fd96 /0x4002febc | later list examination / mutation |
+
+Thus a verified late fixed-time call returns before list traversal/mutation.
+The recovered reference remains `now + delay*625 +1000HUS` modulo the clock.
+
+REA could not process this ROM artifact (provider unavailable/unsupported float
+ABI lane); no REA evidence ID exists. Installed Ghidra12.1.4 headless processed
+the original ROM ELF read-only; no ELF flags or provider configuration changed.
+The export is interpretation checked against disassembly, not a recovered C ABI.
+
+| Artifact | SHA256 |
+|---|---|
+| esp32c3_rev3_rom.elf, esp-rom-elfs20241011 | 19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c |
+| focused ROM Ghidra export | 761cbf8406ee8426a46adbc68ea73098a4a252e0a7364b09afa69f9edde93f12 |
+
+`C3_CIS_RE_NATIVE_REJECT_AUDIT` defaultsOFF. When enabled with custom dispatch,
+a task verifies the ROM trampoline and entire insertion body:752 bytes,
+FNV-1a64=a32a43332d035b42. Aligned word reads avoid instruction-ROM byte loads.
+This is a pinned code identity check, not cryptographic authentication.
+
+The component-owned evidence record is not a native structure declaration.
+Recovery requires exactly one call, raw status1, zero accepted jobs, exact ROM
+entry/fingerprint and clock getter0x400014b4, unchanged table pointers, five
+empty arbiter words, an unchanged empty programmer queue, all33 private node
+words unchanged, valid fixed-time parameters, a candidate already late before
+the call and bounded monotonic clock advancement. Failure of any gate retains
+ownership. No native list is cleared or object forcibly removed. Verified
+absence permits one retry through the existing future BIG planner. Partial
+acceptance and other native refusal paths remain unclassified/fail-closed.
+
+Test-only `C3_CIS_RE_NATIVE_REJECT_EVERY=64` makes an owned, unpublished node
+late before a real ROM call. It does not forge a return value. Unexpected native
+acceptance faults and retains ownership. The fixture requires the audit and
+custom dispatch; normal value is0. A ten-second two-BIS run produced15 real
+status1 refusals,15 verified retries,987 admitted groups and4954 started/released
+jobs, zero scheduler faults and clean retirement. Valid SDUs988/987, lost15/16;
+these include deliberate gaps, not a zero-loss qualification. First proof:
+target8033,52; before8033,69; after8033,87; queue000d0d unchanged.
+Host tests include rejected evidence, boundary/wrap cases and immutable inputs;
+ASan/UBSan pass. Full callback WCET and stack qualification remain outstanding.

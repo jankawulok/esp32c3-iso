@@ -139,3 +139,13 @@ passes link index in a0. Forwarding IRAM wrapper preserving raw a0 observed
 230ISR calls with count/index changes and zero drops. No source-level return
 semantics inferred; no extra EMI calls in ISR. Retry/no-retirement branch
 coverage remains UNKNOWN. See acl_retirement.md and linked disassembly.
+
+
+### ROM scheduler late rejection, 2026-10-21
+
+CONFIRMED for the pinned rev3 ROM body used on tested C3v0.4: insertion
+trampoline0x40001500 reaches0x4002fc42. Its fixed-time late branch returns1
+before list traversal/mutation and has no archive-style slot0x860 hook calls.
+This does not classify all status1 results. See [ROM evidence and strict
+recovery gates](custom_scheduler.md#rom-fixed-time-refusal-recovery-2026-10-21).
+No new undocumented function prototype was needed.

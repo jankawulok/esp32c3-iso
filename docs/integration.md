@@ -503,9 +503,13 @@ The internal `c3_iso_scheduler` core has an opt-in live adapter,
 reservations, including bootstrap from copy2 or3. Native global arbiter,
 timer and programmer remain in use; applications continue to use official ISO
 headers. This does not enable production ACL coexistence. The experimental
-adapter can retry a locally abandoned batch only with zero native submission
-calls and no unresolved model ownership, with one retry through the normal BIG
-planner. Raw native refusals and partial acceptance remain fail-closed. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
+adapter can retry a locally abandoned batch with zero native submission calls,
+or one independently verified ROM fixed-time late refusal, and no unresolved
+model ownership. Both use one retry through the normal BIG planner. Optional
+`C3_CIS_RE_NATIVE_REJECT_AUDIT` defaultsOFF and verifies pinned ROM code,
+clock identity and unchanged empty native ownership state. Unclassified raw
+refusals and partial acceptance remain fail-closed. The deliberate lateness
+fixture `C3_CIS_RE_NATIVE_REJECT_EVERY` must remain0 for normal playback. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
 native split insertion failure for task logging;its timing overhead must be
 considered. See [custom scheduler contracts](reverse_engineering/custom_scheduler.md).
 

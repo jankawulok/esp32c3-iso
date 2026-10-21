@@ -1020,6 +1020,19 @@ if(C3_CIS_RE_SPLIT_CANCEL_COPIES AND NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_CANCEL_COPIES=$<BOOL:${C3_CIS_RE_SPLIT_CANCEL_COPIES}>)
 option(C3_CIS_RE_ISO_SCHED_DISPATCH "Experimental custom ISO admission with native timer/programmer" OFF)
+target_sources(${COMPONENT_LIB} PRIVATE "c3_native_reject.c")
+option(C3_CIS_RE_NATIVE_REJECT_AUDIT "Qualify pinned-ROM fixed-time native late rejection" OFF)
+set(C3_CIS_RE_NATIVE_REJECT_EVERY "0" CACHE STRING "Test-only native late refusal every64 attempts;0 disables")
+if(C3_CIS_RE_NATIVE_REJECT_AUDIT AND NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
+    message(FATAL_ERROR "Native rejection audit requires custom dispatch")
+endif()
+if(NOT C3_CIS_RE_NATIVE_REJECT_EVERY MATCHES "^(0|64)$" OR
+   (NOT C3_CIS_RE_NATIVE_REJECT_AUDIT AND NOT C3_CIS_RE_NATIVE_REJECT_EVERY STREQUAL "0"))
+    message(FATAL_ERROR "Native rejection fixture requires audit and value0 or64")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_NATIVE_REJECT_AUDIT=$<BOOL:${C3_CIS_RE_NATIVE_REJECT_AUDIT}>
+    C3_CIS_RE_NATIVE_REJECT_EVERY=${C3_CIS_RE_NATIVE_REJECT_EVERY})
 option(C3_CIS_RE_ISO_SCHED_METRICS "Read-only cycle/ISR-stack extrema for custom ISO dispatch" OFF)
 if(C3_CIS_RE_ISO_SCHED_METRICS)
     if(NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
@@ -1033,6 +1046,10 @@ set(C3_CIS_RE_ISO_SCHED_EMPTY_EVERY "0" CACHE STRING "Test-only local empty admi
 if(NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY MATCHES "^(0|64)$" OR
    (NOT C3_CIS_RE_ISO_SCHED_DISPATCH AND NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY STREQUAL "0"))
     message(FATAL_ERROR "Empty-admission fixture requires custom dispatch and value0 or64")
+endif()
+if(NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY STREQUAL "0" AND
+   NOT C3_CIS_RE_NATIVE_REJECT_EVERY STREQUAL "0")
+    message(FATAL_ERROR "Run local and native rejection fixtures separately")
 endif()
 if(C3_CIS_RE_ISO_SCHED_DISPATCH)
     if(NOT C3_CIS_RE_SPLIT_RESERVATIONS OR NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH OR NOT C3_CIS_RE_SPLIT_CANCEL_COPIES)
