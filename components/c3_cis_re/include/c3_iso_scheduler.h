@@ -3,8 +3,9 @@
 #include <stdint.h>
 
 /* Internal component scheduler; applications keep using official ISO headers.
- * NOT a native ABI. Caller provides serialization. Currently task-side only;
- * ISR placement/WCET and the native dispatch adapter are not qualified.
+ * NOT a native ABI. Caller provides serialization.
+ * Experimental split dispatch uses IRAM code under controller serialization;
+ * callback WCET/stack bounds and general ACL coexistence remain unqualified.
  * Planning only: no MMIO, callbacks, native scheduler calls or allocation.
  * Clock is modulo (625 << 28) half-microseconds. Horizons must be < half-wrap.
  * Native ACL ranges are protected; this core never preempts or moves them.

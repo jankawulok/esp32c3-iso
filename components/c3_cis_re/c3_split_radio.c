@@ -9,6 +9,14 @@
 #include "freertos/portmacro.h"
 #include <inttypes.h>
 #include <string.h>
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+#include "c3_iso_scheduler.h"
+extern const uint8_t rwip_prog_delay;
+static DRAM_ATTR c3_iso_scheduler_t s_policy;
+static DRAM_ATTR c3_iso_sched_request_t s_requests[7];
+static DRAM_ATTR uint8_t s_first;
+static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
 #include <stdatomic.h>
 #include "c3_iso_scheduler.h"
@@ -64,7 +72,13 @@ static void IRAM_ATTR started(uintptr_t object)
     /* First opportunity prepares all seven jobs. The default publishes all
      * upfront; optional deferred publication submits each tail exactly once
      * from its own native start callback. */
-    if(i==0) {
+    if(i==
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+       s_first
+#else
+       0
+#endif
+       ) {
         if(*(volatile uint8_t *)(s_parent+42u)!=0u){s_fault=true;++s_rejects;return;}
         (void)c3_rx_param_start(s_parent);
     }
@@ -101,6 +115,32 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
     if(!c3_split_plan_build(specs,0u,2300u,2700u,&plan))return false;
     portENTER_CRITICAL(&s_mux);
     s_parent=parent;s_started=s_retired=s_accepted=s_canceled=0u;s_committed=false;s_live=true;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    uint32_t pc,pf;
+    c3_rx_param_probe_time(&pc,&pf);
+    uint64_t now=(uint64_t)pc*625u+pf;
+    /* Experimental publication margin, not a hardware timing constant. The
+     * native clock read occurs after our admission check and call overhead. */
+    uint32_t lead=(uint32_t)rwip_prog_delay*625u+1200u;
+    for(unsigned i=0;i<7u;++i)s_requests[i]=(c3_iso_sched_request_t){
+        .start_hus=(uint64_t)plan.window[i].coarse*625u+plan.window[i].fine,
+        .duration_hus=plan.window[i].duration_hus,.payload_count=specs[i].payload_count,
+        .token=i+1u,.bis=specs[i].bis_index,.copy=specs[i].copy_index};
+    uint32_t generation=s_policy.generation+1u;
+    if(!generation)generation=1u;
+    c3_iso_sched_request_t first;
+    bool prepared=c3_iso_scheduler_load(&s_policy,generation,s_requests,7,NULL,0,now,lead);
+#if C3_CIS_RE_ISO_SCHED_SKIP_PREFIX > 0
+    if(prepared)for(unsigned i=0;i<C3_CIS_RE_ISO_SCHED_SKIP_PREFIX;++i)
+        if(s_policy.entries[i].state==C3_ISO_JOB_PENDING)
+            (void)c3_iso_scheduler_cancel(&s_policy,generation,i+1u);
+#endif
+    if(!prepared || !c3_iso_scheduler_peek(&s_policy,now,lead,&first) || first.token>3u) {
+        s_fault=true;++s_policy_bad;portEXIT_CRITICAL(&s_mux);return false;
+    }
+    s_first=(uint8_t)(first.token-1u);
+    ++s_policy_batches;s_policy_omitted+=s_first;
+#endif
     for(unsigned i=0;i<7u;i++) {
         s_specs[i]=specs[i];s_tokens[i]=0u;
         for(unsigned j=0;j<33u;j++)s_nodes[i][j]=0;
@@ -110,7 +150,25 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
         s_nodes[i][5]&=0xffff3fffu;
         s_nodes[i][6]=(uint32_t)(uintptr_t)started;s_nodes[i][8]=(uint32_t)(uintptr_t)canceled;
     }
-    for(unsigned i=0;i<7u;i++) {
+    for(unsigned i=
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+        s_first
+#else
+        0u
+#endif
+        ;i<7u;i++) {
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+        c3_rx_param_probe_time(&pc,&pf);
+        if(!c3_iso_scheduler_publish_at(&s_policy,s_policy.generation,i+1u,
+            (uint64_t)pc*625u+pf,lead)) {
+            /* No native call has occurred for this prefix. Let a later copy
+             * bootstrap; after any acceptance retain ownership on failure. */
+            if(!s_accepted && i<2u && s_policy.entries[i].state==C3_ISO_JOB_EXPIRED) {
+                ++s_first;++s_policy_omitted;continue;
+            }
+            s_fault=true;++s_policy_bad;break;
+        }
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
         uint32_t before_c,before_f;
         uint32_t requested_c=s_nodes[i][1],requested_f=s_nodes[i][2];
@@ -135,10 +193,20 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
             atomic_store_explicit(&s_insert_failure_ready,1u,memory_order_release);
         }
 #endif
-        if(rc){s_insert_rc=rc;s_insert_slot=i;s_fault=true;++s_rejects;break;}
+        if(rc){s_insert_rc=rc;s_insert_slot=i;s_fault=true;++s_rejects;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+            (void)c3_iso_scheduler_uncertain(&s_policy,s_policy.generation,i+1u);
+#endif
+            break;}
         s_accepted|=(uint8_t)(1u<<i);
     }
-    s_committed=s_accepted==127u && !s_fault;
+    s_committed=s_accepted==
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+        (uint8_t)(127u&~((1u<<s_first)-1u))
+#else
+        127u
+#endif
+        && !s_fault;
     if(s_committed)++s_groups;
     bool ok=s_committed;portEXIT_CRITICAL(&s_mux);return ok;
 }
@@ -167,8 +235,32 @@ bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
     /* start callback proved native list pop; completed RX/queue receipts come
      * from the caller. A later owned dispatch may already occupy +8. */
     if(rc || (before==(uintptr_t)s_nodes[i] ? after!=0u : after!=before))return false;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    if(!c3_iso_scheduler_retire(&s_policy,s_policy.generation,i+1u,true)) {
+        s_fault=true;++s_policy_bad;return false;
+    }
+#endif
     s_retired|=(uint8_t)(1u<<i);++s_releases;return true;
 }
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+unsigned IRAM_ATTR c3_split_radio_first(uintptr_t parent)
+{ return c3_split_radio_running(parent) && s_committed && !s_fault?s_first:0u; }
+bool IRAM_ATTR c3_split_radio_omit_prefix(uintptr_t parent,c3_radio_jobs_t *pool,c3_radio_group_t *group)
+{
+    if(!c3_split_radio_running(parent) || !s_committed || s_fault || s_first>2u)return false;
+    for(unsigned i=0;i<s_first;++i) {
+        uint8_t bit=(uint8_t)(1u<<i);
+        if((s_accepted|s_started|s_retired|s_canceled)&bit || !s_tokens[i] ||
+           (s_policy.entries[i].state!=C3_ISO_JOB_EXPIRED &&
+            s_policy.entries[i].state!=C3_ISO_JOB_CANCELED) ||
+           !c3_radio_group_cancel_unpublished(group,pool,s_tokens[i],true)) {
+            s_fault=true;++s_policy_bad;return false;
+        }
+        s_canceled|=bit;s_retired|=bit;
+    }
+    return true;
+}
+#endif
 #if C3_CIS_RE_SPLIT_CANCEL_COPIES
 /* Caller excludes callbacks and publication across this complete operation. */
 static bool pending_mask(uint8_t *out)
@@ -202,11 +294,20 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
         s_fault=true;++s_rejects;return false;
     }
     s_canceled|=(uint8_t)(1u<<i);s_retired|=(uint8_t)(1u<<i);++s_cancel_count;++s_cancel_bis[i/3u];
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    if(!c3_iso_scheduler_retire(&s_policy,s_policy.generation,i+1u,true)) {
+        s_fault=true;++s_policy_bad;return false;
+    }
+#endif
     return true;
 }
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    ESP_LOGI("c3_iso_dispatch","batches=%" PRIu32 " omitted=%" PRIu32 " bad=%" PRIu32 " first=%u native_timer=1",
+        s_policy_batches,s_policy_omitted,s_policy_bad,s_first);
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
     if(!s_insert_failure_logged && atomic_load_explicit(&s_insert_failure_ready,memory_order_acquire)) {
         const split_insert_failure_t *r=&s_insert_failure;

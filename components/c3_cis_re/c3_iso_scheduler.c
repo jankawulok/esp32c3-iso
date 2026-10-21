@@ -1,36 +1,43 @@
 #include "c3_iso_scheduler.h"
 #include <stddef.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define SCHED_IRAM IRAM_ATTR
+#else
+#define SCHED_IRAM
+#endif
 
-static int64_t delta(uint64_t a,uint64_t b)
+static int64_t SCHED_IRAM delta(uint64_t a,uint64_t b)
 {
-    uint64_t d=(a+C3_ISO_SCHED_WRAP-b)%C3_ISO_SCHED_WRAP;
+    uint64_t d=a>=b?a-b:C3_ISO_SCHED_WRAP-(b-a);
     return d>=C3_ISO_SCHED_WRAP/2u?(int64_t)d-(int64_t)C3_ISO_SCHED_WRAP:(int64_t)d;
 }
-static bool interval(uint64_t start,uint32_t duration,uint64_t now)
+static bool SCHED_IRAM interval(uint64_t start,uint32_t duration,uint64_t now)
 {
     if(start>=C3_ISO_SCHED_WRAP || duration<625u || duration>400000u)return false;
     int64_t d=delta(start,now);
     return d>-(int64_t)(C3_ISO_SCHED_WRAP/2u) &&
         d+(int64_t)duration<(int64_t)(C3_ISO_SCHED_WRAP/2u);
 }
-static bool overlaps(uint64_t a,uint32_t al,uint64_t b,uint32_t bl,uint64_t now)
+static bool SCHED_IRAM overlaps(uint64_t a,uint32_t al,uint64_t b,uint32_t bl,uint64_t now)
 {
     int64_t x=delta(a,now),y=delta(b,now);
     return x<y+(int64_t)bl && y<x+(int64_t)al;
 }
-static c3_iso_sched_entry_t *find(c3_iso_scheduler_t *s,uint32_t g,uint32_t token)
+static c3_iso_sched_entry_t * SCHED_IRAM find(c3_iso_scheduler_t *s,uint32_t g,uint32_t token)
 {
     if(!s || s->generation!=g || !g || !token || s->count>C3_ISO_SCHED_CAPACITY)return NULL;
     for(unsigned i=0;i<s->count;++i)if(s->entries[i].request.token==token)return &s->entries[i];
     return NULL;
 }
-bool c3_iso_scheduler_native_earliest(uint32_t c,uint32_t f,uint8_t delay,uint64_t *out)
+bool SCHED_IRAM c3_iso_scheduler_native_earliest(uint32_t c,uint32_t f,uint8_t delay,uint64_t *out)
 {
     if(!out || c>0x0fffffffu || f>624u)return false;
-    *out=((uint64_t)c*625u+f+(uint32_t)delay*625u+1000u)%C3_ISO_SCHED_WRAP;
+    uint64_t value=(uint64_t)c*625u+f+(uint32_t)delay*625u+1000u;
+    *out=value>=C3_ISO_SCHED_WRAP?value-C3_ISO_SCHED_WRAP:value;
     return true;
 }
-bool c3_iso_scheduler_load(c3_iso_scheduler_t *s,uint32_t g,
+bool SCHED_IRAM c3_iso_scheduler_load(c3_iso_scheduler_t *s,uint32_t g,
     const c3_iso_sched_request_t *r,unsigned count,
     const c3_iso_sched_block_t *b,unsigned blocks,uint64_t now,uint32_t lead)
 {
@@ -62,7 +69,7 @@ bool c3_iso_scheduler_load(c3_iso_scheduler_t *s,uint32_t g,
     }
     *s=next;return true;
 }
-bool c3_iso_scheduler_peek(c3_iso_scheduler_t *s,uint64_t now,uint32_t lead,c3_iso_sched_request_t *out)
+bool SCHED_IRAM c3_iso_scheduler_peek(c3_iso_scheduler_t *s,uint64_t now,uint32_t lead,c3_iso_sched_request_t *out)
 {
     if(!s || !out || !s->generation || s->count>C3_ISO_SCHED_CAPACITY || now>=C3_ISO_SCHED_WRAP)return false;
     for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
@@ -81,14 +88,14 @@ bool c3_iso_scheduler_peek(c3_iso_scheduler_t *s,uint64_t now,uint32_t lead,c3_i
     if(!best)return false;
     *out=best->request;return true;
 }
-bool c3_iso_scheduler_publish(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+bool SCHED_IRAM c3_iso_scheduler_publish(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || e->state!=C3_ISO_JOB_PENDING)return false;
     for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
     e->state=C3_ISO_JOB_PUBLISHED;return true;
 }
-bool c3_iso_scheduler_publish_at(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,
+bool SCHED_IRAM c3_iso_scheduler_publish_at(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,
     uint64_t now,uint32_t lead)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
@@ -99,7 +106,7 @@ bool c3_iso_scheduler_publish_at(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,
     }
     return c3_iso_scheduler_publish(s,g,t);
 }
-bool c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+bool SCHED_IRAM c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || e->state!=C3_ISO_JOB_PUBLISHED)return false;
@@ -107,26 +114,26 @@ bool c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
         if(s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
     e->state=C3_ISO_JOB_ACTIVE;return true;
 }
-bool c3_iso_scheduler_uncertain(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+bool SCHED_IRAM c3_iso_scheduler_uncertain(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || (e->state!=C3_ISO_JOB_PENDING && e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE))return false;
     e->state=C3_ISO_JOB_UNCERTAIN;return true;
 }
-bool c3_iso_scheduler_retire(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,bool receipt)
+bool SCHED_IRAM c3_iso_scheduler_retire(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,bool receipt)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || !receipt || (e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE &&
                          e->state!=C3_ISO_JOB_UNCERTAIN))return false;
     e->state=C3_ISO_JOB_RETIRED;return true;
 }
-bool c3_iso_scheduler_cancel(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+bool SCHED_IRAM c3_iso_scheduler_cancel(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || e->state!=C3_ISO_JOB_PENDING)return false;
     e->state=C3_ISO_JOB_CANCELED;return true;
 }
-unsigned c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *s,uint32_t g,uint8_t bis,uint64_t payload)
+unsigned SCHED_IRAM c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *s,uint32_t g,uint8_t bis,uint64_t payload)
 {
     if(!s || s->generation!=g || !g || bis<1u || bis>2u || s->count>C3_ISO_SCHED_CAPACITY)return 0;
     unsigned count=0;

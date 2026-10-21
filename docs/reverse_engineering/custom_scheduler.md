@@ -173,3 +173,83 @@ admission gate; stale selected requests expire independently. Host sanitizer
 checks pass. The gate reserves model ownership before a prospective native
 call; rejection after that call still needs proven retirement or UNCERTAIN.
 It does not make native insertion atomic or bypass its own reference check.
+
+## Experimental live ISO admission adapter, 2026-10-21
+
+`C3_CIS_RE_ISO_SCHED_DISPATCH` (default OFF) now connects the new policy to
+real split reservations. This is a replacement of ISO admission/selection,
+not a replacement of the native global arbiter, timer, RF or programmer.
+Native ACL scheduling remains unchanged; the normal receiver still requires
+ACL idle. No public API changed.
+
+The adapter loads seven fixed requests under existing controller serialization,
+selects the first eligible BIS1 opportunity, and refreshes time before each
+native insertion. It adds an experimental200-HUS/100us publication margin
+above the recovered native minimum. This margin is policy, not a discovered
+silicon constant. If time advances before any acceptance, an expired prefix
+can be omitted; after acceptance, any failure retains unresolved ownership.
+A native refusal is marked UNCERTAIN. Full native partial-batch rollback is
+not implemented and no force-reuse is attempted.
+
+All seven backing records and metadata are prepared once from the original BIG
+anchor. The first eligible tail supplies the first actual packet descriptor,
+activity, token and deadline. Omitted prefix jobs never reach native arbiter or
+programmer; their group completion bits are recorded only after exact binding
+and group acquisition, with no accepted/started prefix bit. Later SDU duplicate
+cancellations still require native list removal and pool/group receipts. Model
+publication tracks admitted reservations; exact programmer queue and RX ownership
+remain in the existing backend. Model retirement follows independently verified
+backend removal; it is not used as its own hardware receipt.
+
+An isolated test option `C3_CIS_RE_ISO_SCHED_SKIP_PREFIX=0|1|2` can omit first
+opportunities. It is not an application setting. A missing first copy no longer
+prevents group bootstrap. Initialization also arms the first deadline against
+the selected tail instead of an already elapsed original opportunity.
+
+### Execution placement and bounds
+
+The pure core now uses IRAM entry points on ESP and fixed storage. Modulo
+clock difference and native-reference normalization use bounded conditional
+arithmetic instead of64-bit remainder. Object disassembly shows the core calls
+its own IRAM helpers and ROM memset, without remainder helpers. The linked map
+places load/publish_at/retire in IRAM. The new adapter's model and requests are
+preallocated DRAM. No callback logging or allocation was added.
+
+Observed core load stack frame432 bytes and split insert224 bytes do not
+establish a whole-call-chain stack bound; ISR stack configuration is1536 bytes.
+WCET and worst-case stack/coexistence remain unqualified. The earlier
+priority1 shadow timings are preempted task elapsed times, not callback WCET.
+
+### Experiments and failures
+
+1. Initial live admission, no added publication margin: first native insertion
+   returned1; accepted mask remained00. No crash/assert. Software retained
+   ownership. Exact native refusal reason UNKNOWN (no failure trace then).
+2. Instrumented run: final policy gate expired the first request before any
+   native insertion; again accepted00. CONFIRMED selection-to-publication time
+   can consume the remaining lead. Neither run authorizes reusing native state;
+   subsequent firmware starts used a full chip reset.
+3. Added100us margin and late-prefix continuation: ten-second run naturally
+   selected copy2 for1001 groups. All5007 started jobs released, zero rejects,
+   policy errors or scheduler faults. Final group masks accepted/started=7e,
+   retired=7f include never-published prefix accounting. Playback progress loss
+   stayed0/0 through998 SDUs per BIS; final drain had1001 valid/BIS and2 lost/BIS.
+   Shutdown receipt clean=1. Do not call this zero-loss end-to-end playback.
+4. Forced first two omissions:1001 groups,4012 started/released, zero policy/
+   scheduler errors, accepted/started=7c and retired=7f. Playback progress had
+   one BIS1 miss and none on BIS2; final drain1001/1002 valid,2/1 lost. Decoder
+   errors0 and clean=1. CONFIRMED copy3 can bootstrap the full receive group.
+
+Both tests were unencrypted/unframed two-BIS48k100/10ms, BN1/PTO0/NSE3/2M
+from the nRF source. Neither is an ACL coexistence or long-run qualification.
+Host gate, focused scheduler and dual-prefix group sanitizers pass. Initial
+unsigned-zero-loop build warning was fixed before flashing. Logs/images stay
+outside Git. See status/validation for firmware and capture hashes.
+
+Unlimited configuration follow-up also passed a35-second capture:3199 valid
+SDUs/BIS, loss0/0, decoder errors0,3241 policy batches and16383 starts/releases,
+no policy/native admission fault. Forced omissions and detailed tracing were
+disabled; admission naturally selected copy2. One startup I2S underrun stayed
+flat. This validates live later-copy dispatch without the shadow task, not
+long-run stability or a whole native scheduler replacement. The experimental
+unlimited image remains installed; option defaults remain OFF.

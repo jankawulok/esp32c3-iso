@@ -132,5 +132,27 @@ int main(void)
     assert(c3_radio_group_can_release(&group,&pool));
     assert(c3_radio_group_released(&group,&pool,true));
     assert(!c3_radio_group_cancel_unpublished(&group,&pool,token,true));
+#if C3_CIS_RE_DUAL_BIS_RECOVERY
+    /* First-eligible bootstrap: two unpublished prefix jobs are terminal,
+     * but neither pool nor reservation is reusable until every tail retires. */
+    pool=(c3_radio_jobs_t){0};group=(c3_radio_group_t){0};
+    c3_radio_job_spec_t seven[7];
+    for(unsigned i=0;i<7u;++i)seven[i]=(c3_radio_job_spec_t){
+        .coarse=100u+4u*i,.fine=0,.activity=i+1u,.subevent=i,.channel=i,
+        .bis_counter=7,.payload_count=7,.payload_count_valid=true,
+        .bis_index=i<6u?i/3u+1u:0u,.copy_index=i<6u?i%3u:0u};
+    assert(c3_radio_jobs_prepare_mapped(&pool,seven,7,0xfe));
+    assert(c3_radio_group_begin(&group,&pool));
+    assert(c3_radio_group_acquire(&group,true));
+    for(unsigned i=0;i<2u;++i) {
+        assert(c3_radio_group_cancel_unpublished(&group,&pool,group.token[i],true));
+        assert(!c3_radio_group_can_release(&group,&pool));
+    }
+    assert(group.eof_mask==3u && group.retired_mask==3u);
+    for(unsigned i=2;i<7u;++i) {publish(&pool,i,i);finish(&pool,&group,i);}
+    assert(group.eof_mask==127u && group.retired_mask==127u);
+    assert(c3_radio_group_can_release(&group,&pool));
+    assert(c3_radio_group_released(&group,&pool,true));
+#endif
     puts("radio group ownership tests passed");
 }

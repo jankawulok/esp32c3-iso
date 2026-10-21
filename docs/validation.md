@@ -2096,3 +2096,51 @@ Capture SHA256:
 `39e9a737316e0511b5bb96bea002e774f94515c989aa65307a86dc404f9e2fb3`.
 IDF/controller pin unchanged. Serial closed; diagnostic image remains installed.
 Next remains first-eligible group preparation and guarded backend submission.
+
+## Live custom ISO admission, 2026-10-21
+
+Implemented opt-in `C3_CIS_RE_ISO_SCHED_DISPATCH`: the custom policy now controls
+actual ISO reservation submission, retains later eligible copies and bootstraps
+from copy2 or3. Native arbiter/timer/programmer remain in use; native ACL policy
+and the normal ACL-idle gate are preserved. See
+[adapter and failure evidence](reverse_engineering/custom_scheduler.md).
+
+CONFIRMED bounded live results: copy2 bootstrap1001 groups/5007 started and
+released jobs; copy3 bootstrap1001 groups/4012 started and released jobs. Both
+cleanly stopped with zero policy/scheduler faults or decoder errors. Copy2
+progress loss0/0, final drain valid1001/1001 lost2/2. Copy3 progress loss1/0,
+final drain valid1001/1002 lost2/1. Boundary losses are not silently excluded.
+
+Initial no-margin runs failed closed before native acceptance (one raw native1,
+one local expiration). Full chip resets separated experiments; no forced
+retirement.100us publication margin plus independent late-prefix accounting
+resolved the tested path. Original raw1 cause remains UNKNOWN. Partial accepted
+batch failure still retains ownership; graceful unwind remains to implement.
+No observed assert/watchdog/unexpected reset in the captured experiments.
+
+C3v0.4; IDF `fff9895c82d744c7237be8847347bdd1b07c6643` controller `51d9dfd`.
+Copy2 firmware SHA256 `96a4d0be3fc877fd42b831e153411f21758bd8d9f21d6b58b97e87089fd15603`;
+capture `e7a1da61ddfe9401afa2bcba163d715959387852fa483141c78e5b9b4d576b56`.
+Copy3 firmware `e60ab35d6ac7d3964b49617add4d32179f1b3678de5c94b9913bbd6dbccdd588`;
+capture `87dd16b5d88e7131c5ddf25ce78cb6aa5f3ce3f5d3e99a6b55b6c2b4dc3fcda7`.
+Host receiver gate and ASan/UBSan scheduler/dual-prefix group checks PASS.
+Callback WCET/full stack bound, long runs and two-BIS+ACL remain unqualified.
+
+Unlimited follow-up: policyON, forced omissions0, shadow taskOFF, detailed
+insertion traceOFF, run_seconds0. A35-second capture reached3199 valid SDUs/BIS,
+loss0/0, decoder errors0, I2S drops/errors0 and one flat startup underrun.
+There were3241 policy batches, all starting at copy2,16383 starts/releases,
+and no rejection/policy/scheduler fault. No observed assert/watchdog/reset.
+This is a bounded observation of an unlimited configuration, not long-run
+qualification. Native first-copy bootstrap still occurs once before split
+admission begins. The source was silent for parts of the test; complex-audio
+and audible regression qualification remain separate.
+
+Installed unlimited firmware SHA256:
+`2abd2adef81bf26e68718a405f3043abcd6b0b66e8a1b2a446f738f3863e3033`;
+capture `08d02c2f9218343adb3e4b13b532447e638f5bd5c3b8737598f1285efbc9ea9e`.
+Feature-disabled target build also PASS. The experimental unlimited image is
+left installed, serial closed. Repository option defaults remain OFF.
+Next: exact native refusal classification/partial-acceptance recovery, complete
+callback timing/stack qualification, then protected native ACL integration.
+A global native scheduler replacement is not implemented by this adapter.

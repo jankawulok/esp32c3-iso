@@ -84,6 +84,7 @@ cases = {
     "bis_candidate": ["tests/test_bis_rx_candidate.c", "c3_bis_rx_candidate.c", "c3_base.c", "c3_biginfo.c"],
     "bis_profile": ["tests/test_bis_profile.c", "c3_bis_profile.c", "c3_bis_timing.c"],
     "radio_group": ["tests/test_radio_group.c", "c3_radio_group.c", "c3_radio_jobs.c"],
+    "radio_group_dual": ["tests/test_radio_group.c", "c3_radio_group.c", "c3_radio_jobs.c"],
     "radio_jobs": ["tests/test_radio_jobs.c", "c3_radio_jobs.c"],
     "bis_plan": ["tests/test_bis_plan.c", "c3_bis_plan.c", "c3_biginfo.c", "c3_bis_channel.c"],
     "bis_crypto": ["tests/test_bis_crypto.c", "c3_bis_crypto.c", "c3_biginfo.c",
@@ -148,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
             # Ownership must not be inferred from optional fallback silence policy.
             extra += ["-UC3_CIS_RE_RX_SILENCE_MS", "-DC3_CIS_RE_RX_SILENCE_MS=0",
                       "-DC3_ISO_RECEIVER_CHANNELS=1"]
-        if name in ("radio_seven", "coex_identity"):
+        if name in ("radio_seven", "coex_identity", "radio_group_dual"):
             extra += ["-DC3_CIS_RE_DUAL_BIS_RECOVERY=1"]
         subprocess.run([compiler, *(native_flags if use_native else flags), *extra,
                         *(str(component / source) for source in sources),

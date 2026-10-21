@@ -1887,6 +1887,16 @@ IRAM_ATTR uintptr_t c3_rx_param_start(uintptr_t env)
 #if C3_CIS_RE_RX_DEADLINE_PROBE
 #if C3_CIS_RE_RX_GROUP_PAIR
     s_pair_deadline = false;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    if(c3_split_radio_running(env)) {
+        unsigned first=c3_split_radio_first(env);
+        if(first) {
+            s_pair_deadline=true;
+            s_pair_deadline_coarse=s_bis_opportunities[first].coarse;
+            s_pair_deadline_fine=s_bis_opportunities[first].fine;
+        }
+    }
+#endif
 #endif
     if (atomic_load_explicit(&s_stage, memory_order_acquire) == 4u)
         deadline_arm();

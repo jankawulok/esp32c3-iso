@@ -435,6 +435,15 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
         ++s_group_bad;
         return false;
     }
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    unsigned first=0u;
+    if(c3_split_radio_running((uintptr_t)lld_test_env)) {
+        first=c3_split_radio_first((uintptr_t)lld_test_env);
+        if(!c3_split_radio_omit_prefix((uintptr_t)lld_test_env,&s_pool,&s_group)) {
+            ++s_group_bad;return false;
+        }
+    }
+#endif
 #if C3_CIS_RE_RX_OWNED_RETIREMENT
     s_stop_not_requeued=false;
 #endif
@@ -479,6 +488,16 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
 #endif
     words[0] = (uintptr_t)frame_callback;
     words[4] = s_current_token;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    if(first) {
+        /* Group/backing/metadata are prepared exactly once from the original
+         * BIG anchor. Publish the first eligible tail rather than slot0. */
+        for(unsigned i=0;i<8u;++i)words[i]=s_tail_program[first-1u][i];
+        s_active_job_index=(uint8_t)first;s_current_token=s_group.token[first];
+        c3_rx_param_probe_job_activate(specs[first].coarse,specs[first].fine,
+            specs[first].subevent,s_metadata[first].event);
+    }
+#endif
     return true;
 }
 

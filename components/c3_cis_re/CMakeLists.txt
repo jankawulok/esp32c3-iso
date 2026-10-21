@@ -1019,6 +1019,19 @@ if(C3_CIS_RE_SPLIT_CANCEL_COPIES AND NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH)
     message(FATAL_ERROR "Copy cancellation requires deferred split publication")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_CANCEL_COPIES=$<BOOL:${C3_CIS_RE_SPLIT_CANCEL_COPIES}>)
+option(C3_CIS_RE_ISO_SCHED_DISPATCH "Experimental custom ISO admission with native timer/programmer" OFF)
+set(C3_CIS_RE_ISO_SCHED_SKIP_PREFIX "0" CACHE STRING "Experimental omitted initial opportunities (0..2)")
+if(C3_CIS_RE_ISO_SCHED_DISPATCH)
+    if(NOT C3_CIS_RE_SPLIT_RESERVATIONS OR NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH OR NOT C3_CIS_RE_SPLIT_CANCEL_COPIES)
+        message(FATAL_ERROR "Custom ISO dispatch needs split reservations, deferred publication and verified cancellation")
+    endif()
+    if(NOT C3_CIS_RE_ISO_SCHED_SKIP_PREFIX MATCHES "^[012]$")
+        message(FATAL_ERROR "Custom ISO prefix test is restricted to 0..2")
+    endif()
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ISO_SCHED_DISPATCH=$<BOOL:${C3_CIS_RE_ISO_SCHED_DISPATCH}>
+    C3_CIS_RE_ISO_SCHED_SKIP_PREFIX=${C3_CIS_RE_ISO_SCHED_SKIP_PREFIX})
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_calendar.c")
 

@@ -182,3 +182,12 @@ snapshot identity, confirmed cancellation masks, explicit setup/tail guards,
 publication lead and controller-clock wrap checks. Geometric FIT never authorizes
 ACL activity; live admission remains disabled. See
 [calendar model and measured-input limits](docs/reverse_engineering/coexistence_calendar.md).
+
+### Experimental ISO scheduling policy
+
+An opt-in custom admission policy now submits real split ISO reservations and
+can begin reception with copy2 or3 when the first is omitted/late. Native global
+arbiter, timer, RF and programmer are retained. This does not enable normal
+BIS+ACL coexistence. Bounded two-BIS tests passed clean retirement; long-run and
+callback timing/stack qualification remain. See the
+[scheduler adapter report](docs/reverse_engineering/custom_scheduler.md).

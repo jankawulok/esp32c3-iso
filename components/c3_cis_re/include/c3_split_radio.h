@@ -6,6 +6,13 @@ bool c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7]);
 bool c3_split_radio_running(uintptr_t parent);
 bool c3_split_radio_active(uintptr_t parent,uintptr_t active);
 bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+#include "c3_radio_group.h"
+/* Controller-serialized bootstrap. Omitted jobs have never reached either
+ * native arbiter or programmer; account them only after group acquisition. */
+unsigned c3_split_radio_first(uintptr_t parent);
+bool c3_split_radio_omit_prefix(uintptr_t parent,c3_radio_jobs_t *,c3_radio_group_t *);
+#endif
 bool c3_split_radio_retire(uintptr_t parent,uint32_t token);
 bool c3_split_radio_retired(uintptr_t parent);
 void c3_split_radio_log(void);
