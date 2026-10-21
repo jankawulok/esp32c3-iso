@@ -280,3 +280,72 @@ in30s, with no policy/native scheduler fault or decoder error. FeatureOFF
 build also passes. Unlimited custom-dispatch firmware remains installed;
 serial closed. Retry receipts are invalidated at the beginning of every new
 admission attempt, including failures before model creation.
+
+## Callback cost and ISR stack investigation, 2026-10-21
+
+Added default-OFF `C3_CIS_RE_ISO_SCHED_METRICS`. Four phases record model-load,
+admission, native-insert and start elapsed CPU cycles, call/context counts and
+observed stack-pointer headroom. The source-backed bounds are exactly
+`StackType_t xIsrStack[portNUM_PROCESSORS][configISR_STACK_SIZE]` from IDF's
+`FreeRTOS-Kernel/portable/riscv/port.c:117`; `portSTACK_TYPE` is uint8_t and
+`configISR_STACK_SIZE=CONFIG_FREERTOS_ISR_STACKSIZE`,1536 here. No stack memory
+is scanned or changed. This samples specific stack-pointer locations, not
+whole-call-chain high-water or a proven worst-case bound.
+
+Extrema records use a preallocated32-entry ring under a short critical section;
+normal logging drains it. There is no callback allocation/logging. The counter
+snapshot is advisory, never admission/ownership permission. Cycle intervals
+exclude the closing probe's bookkeeping; outer intervals include nested probe
+overhead and may include higher-priority interrupt time. PM is disabled and
+CPU160MHz for these tests. Diagnostics can perturb admission and task logging.
+
+### Instrumentation failure and repair
+
+The first diagnostic used standard `rdcycle` (CSR0xc00). It caused an illegal
+instruction at MEPC40389af6, MTVALc00027f3 before admission. The23-second capture
+contains8 automatic panic/reboots. The device was then held in ROM bootloader;
+no further radio experiment ran until the cause was analyzed. This was a probe
+bug, not scheduler or baseband evidence. Bad firmware SHA256
+`5cd649e9b9ad8322f7475731df600779833ad7564154ca73a7317ae922af16e6`,
+capture `cfdf9f5d5dc0d09c7985d1af289849f1ea4026fcaad3b046c13a7c686ce5f0cd`.
+
+Replaced it with official `esp_cpu_get_cycle_count()`. C3 defines
+`SOC_CPU_HAS_CSR_PC=1`; `rv_utils_get_cycle_count()` selects machine performance
+CSR0x7e2, confirmed in the generated object. No counter configuration is changed.
+The corrected image ran and retired cleanly with no observed panic/reset.
+
+### Stack risk and fixed-scratch implementation
+
+The corrected probe found only64 bytes minimum observed ISR stack headroom in
+model load over1000 calls. Admission/native/start minima were720/496/1040 bytes.
+Max cycles4283/21362/1005/20503 respectively, approximately26.8/133.5/6.3/128.1us.
+All observed calls were ISR context; invalid bounds and ring drops were0.
+This small load headroom was treated as a software risk before further features.
+
+Added internal `c3_iso_scheduler_load_workspace`: caller supplies separate fixed
+scratch instead of placing a complete328-byte scheduler object on the ISR stack.
+The adapter owns this scratch in DRAM. Generic load retains its original API and
+local workspace for task-side callers. Model commits only after complete
+validation; scratch is unspecified on failure. Overlap with target, requests
+or protected blocks is rejected before scratch writes. Host sanitizers cover
+valid equivalence, aliases, null scratch and late malformed-input immutability.
+
+Same-profile ten-second retest:1002 admissions,6012 native insertion calls and
+5206 starts/releases; model/admission/native/start observed ISR minima
+640/960/736/1040 bytes. Model function's compiled frame is96 bytes. Max cycles
+4308/21134/1002/20521, approximately26.9/132.1/6.3/128.3us. No ring drops or
+invalid stack observations. No scheduler/policy faults, decoder errors or
+observed asserts/watchdogs/unexpected resets; shutdown clean=1. Progress loss
+stayed0/0; final drain1001 valid SDUs/BIS and6 losses/BIS. The earlier probe
+had1001 valid/BIS and1 final loss/BIS; these are bounded diagnostics, not a
+controlled RF loss comparison or proof that stop losses are fixed.
+
+CONFIRMED: substantially more observed stack headroom in this workload.
+UNKNOWN: worst-case nesting, unsampled callees, hard WCET and native refusal
+classification. Native/partial-acceptance failure handling is unchanged.
+Further raw return-code recovery requires independent native ownership evidence.
+
+Uninstrumented workspace follow-up reached2600 valid SDUs/BIS, loss0/0 and
+decoder errors0 in30s; no admission/scheduler fault or unexpected reset.
+One startup I2S underrun stayed flat, drops/errors0. Unlimited custom-dispatch
+firmware is installed with metricsOFF. The scratch improvement is retained.

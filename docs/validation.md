@@ -2191,3 +2191,47 @@ capture `060a48243541c113a2fe6a9d8ead9190caa357356fed2529a5fd3b663891750d`.
 The retry receipt is invalidated before every new attempt, including validation
 failure, so it cannot authorize a later unrelated attempt. This conservative
 stale-receipt guard was code-reviewed and included in the follow-up image.
+
+## ISR stack risk measured and reduced, 2026-10-21
+
+Added opt-in cycle/stack extrema tracing; see
+[measurement methods and failure record](reverse_engineering/custom_scheduler.md).
+An initial `rdcycle` probe bug caused8 automatic illegal-instruction panic/reboots
+in the23-second capture. Device held in ROM, then fixed using official
+`esp_cpu_get_cycle_count()` (C3 performance CSR0x7e2); no RF/PHY change.
+
+Corrected measurement found64 bytes observed ISR stack headroom in model load.
+Moved its328-byte transaction scratch into fixed component DRAM through an
+alias-checked internal workspace API. Model commits remain transactional.
+Retest observed640 bytes load headroom,960 admission,736 native insert,1040
+start; all sampled calls ISR, no invalid bounds or record drops. These are
+sampled positions, not a worst-case whole-call-chain stack bound. At160MHz,
+observed maxima were26.9us load,132.1us admission,6.3us native insert,128.3us start.
+
+Ten-second workspace test:1002 admissions,6012 insert calls,5206 started/released
+jobs, no scheduler/policy faults or decoder errors, clean shutdown. Progress
+loss0/0; final drain1001 valid SDUs and6 losses per BIS. No panic/assert/watchdog
+or unexpected reset after the probe fix. Full host gate and focused sanitizers
+PASS. Generic API and official public ISO headers unchanged. No new native
+refusal/partial-acceptance recovery was enabled.
+
+Baseline corrected-probe firmware SHA256
+`4075a3a3e19c37b4482b61b75ff9081bedf094bb0c3b4df94d3cafa0ba81ce8d`,
+capture `4c17bacaf66878ed08adefe0135c7bf9b5398ec92e9ff25c3f8e7812a45a0d4d`.
+Workspace measured firmware `72a41ceb5a062ff529bd7c6027ff5d0b29968aa5db98e6323ed194f5b9563037`,
+capture `b9900236b9809bf874d664a1e1ce64476caca69c4a4d38f6b3191ce05618abf3`.
+IDF/controller pins unchanged, C3v0.4; logs/images excluded from Git.
+
+Workspace follow-up with metricsOFF and run_seconds0:30-second capture reached
+2600 valid SDUs/BIS, loss0/0, decoder errors0, I2S drops/errors0 and one flat
+startup underrun. No admission/policy/scheduler fault or observed unexpected
+reset/assert/watchdog. Full host gate, focused ASan/UBSan tests and both measured
+and uninstrumented target builds PASS. Instrumentation remains disabled in the
+installed unlimited custom-dispatch image; serial closed.
+
+Installed firmware SHA256
+`7707fe276eeb98837d55ca2a226b7ef380b549dffaf1253a28b6de491bc07b4a`;
+capture `ec535597c3d252232ce21998971cb5bdfd01c53099a6b76c1ebb865a2d396c9b`.
+Next: classify native insertion refusals and assess partial-acceptance recovery
+without relaxing ownership, then protected ACL integration. The measured stack
+margin is not an exhaustive nesting or long-run stability qualification.

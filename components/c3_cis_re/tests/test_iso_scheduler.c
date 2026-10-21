@@ -113,5 +113,24 @@ int main(void)
     assert(c3_iso_scheduler_publish_at(&s,2,1,C3_ISO_SCHED_WRAP-8000,2875));
     assert(c3_iso_scheduler_activate(&s,2,1));saved=s;
     assert(!c3_iso_scheduler_abandon(&s,2) && !memcmp(&s,&saved,sizeof s));
+    c3_iso_scheduler_t scratch={0},other={0};
+    requests(r,10000);s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&other,1,r,7,NULL,0,7000,2875));
+    assert(c3_iso_scheduler_load_workspace(&s,1,r,7,NULL,0,7000,2875,&scratch));
+    assert(!memcmp(&s,&other,sizeof s));saved=s;
+    assert(!c3_iso_scheduler_load_workspace(&s,2,r,7,NULL,0,7000,2875,NULL));
+    assert(!c3_iso_scheduler_load_workspace(&s,2,r,7,NULL,0,7000,2875,&s));
+    assert(!memcmp(&s,&saved,sizeof s));
+    scratch.entries[0].request=r[0];
+    assert(!c3_iso_scheduler_load_workspace(&s,2,&scratch.entries[0].request,1,
+        NULL,0,7000,2875,&scratch));
+    assert(!c3_iso_scheduler_load_workspace(&s,2,r,7,
+        (const c3_iso_sched_block_t *)&scratch,1,7000,2875,&scratch));
+    assert(!memcmp(&s,&saved,sizeof s));
+    r[6].token=r[0].token;
+    assert(!c3_iso_scheduler_load_workspace(&s,2,r,7,NULL,0,7000,2875,&scratch));
+    assert(!memcmp(&s,&saved,sizeof s));
+    requests(r,10000);
+    assert(c3_iso_scheduler_load_workspace(&s,2,r,7,NULL,0,7000,2875,&scratch));
     puts("iso_scheduler: PASS");return 0;
 }

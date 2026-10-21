@@ -9,10 +9,11 @@
 #include "freertos/portmacro.h"
 #include <inttypes.h>
 #include <string.h>
+#include "c3_iso_sched_metrics.h"
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
 #include "c3_iso_scheduler.h"
 extern const uint8_t rwip_prog_delay;
-static DRAM_ATTR c3_iso_scheduler_t s_policy;
+static DRAM_ATTR c3_iso_scheduler_t s_policy,s_policy_workspace;
 static DRAM_ATTR c3_iso_sched_request_t s_requests[7];
 static DRAM_ATTR uint8_t s_first;
 static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
@@ -81,7 +82,7 @@ static int IRAM_ATTR index_of(uintptr_t object)
     for(unsigned i=0;i<7u;i++)if(object==(uintptr_t)s_nodes[i])return (int)i;
     return -1;
 }
-static void IRAM_ATTR started(uintptr_t object)
+static void IRAM_ATTR started_body(uintptr_t object)
 {
     int i=index_of(object);
     if(i<0 || !s_live || !s_committed || s_fault || ((s_started|s_canceled)&(1u<<i)) ||
@@ -107,6 +108,16 @@ static void IRAM_ATTR started(uintptr_t object)
     }
 #endif
 }
+static void IRAM_ATTR started(uintptr_t object)
+{
+#if C3_CIS_RE_ISO_SCHED_METRICS
+    uint32_t begin=c3_iso_metric_begin();
+#endif
+    started_body(object);
+#if C3_CIS_RE_ISO_SCHED_METRICS
+    c3_iso_metric_end(C3_METRIC_START,begin);
+#endif
+}
 static void IRAM_ATTR canceled(uintptr_t object)
 { (void)object;s_fault=true;++s_rejects; }
 bool IRAM_ATTR c3_split_radio_running(uintptr_t parent)
@@ -126,7 +137,7 @@ bool IRAM_ATTR c3_split_radio_reset(void)
        index_of(*(volatile uint32_t *)(sch_arb_env+8u))>=0))return false;
     s_live=false;s_committed=false;s_parent=0;return true;
 }
-bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7])
+static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t specs[7])
 {
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     /* A receipt belongs only to the immediately preceding failed attempt. */
@@ -153,7 +164,7 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
     uint32_t generation=s_policy.generation+1u;
     if(!generation)generation=1u;
     c3_iso_sched_request_t first;
-    bool prepared=c3_iso_scheduler_load(&s_policy,generation,s_requests,7,NULL,0,now,lead);
+    bool prepared=c3_iso_scheduler_load_workspace(&s_policy,generation,s_requests,7,NULL,0,now,lead,&s_policy_workspace);
 #if C3_CIS_RE_ISO_SCHED_SKIP_PREFIX > 0
     if(prepared)for(unsigned i=0;i<C3_CIS_RE_ISO_SCHED_SKIP_PREFIX;++i)
         if(s_policy.entries[i].state==C3_ISO_JOB_PENDING)
@@ -214,7 +225,13 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
         ++s_native_calls;
 #endif
+#if C3_CIS_RE_ISO_SCHED_METRICS
+        uint32_t native_begin=c3_iso_metric_begin();
+#endif
         uint32_t rc=insert_raw((uintptr_t)s_nodes[i]);
+#if C3_CIS_RE_ISO_SCHED_METRICS
+        c3_iso_metric_end(C3_METRIC_NATIVE,native_begin);
+#endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
         if(rc && !atomic_load_explicit(&s_insert_failure_ready,memory_order_relaxed)) {
             split_insert_failure_t *r=&s_insert_failure;
@@ -249,6 +266,17 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
         && !s_fault;
     if(s_committed)++s_groups;
     bool ok=s_committed;portEXIT_CRITICAL(&s_mux);return ok;
+}
+bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7])
+{
+#if C3_CIS_RE_ISO_SCHED_METRICS
+    uint32_t begin=c3_iso_metric_begin();
+#endif
+    bool ok=insert_body(parent,specs);
+#if C3_CIS_RE_ISO_SCHED_METRICS
+    c3_iso_metric_end(C3_METRIC_ADMIT,begin);
+#endif
+    return ok;
 }
 bool IRAM_ATTR c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool)
 {
@@ -344,6 +372,9 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_ISO_SCHED_METRICS
+    c3_iso_metric_log();
+#endif
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     ESP_LOGI("c3_iso_dispatch","batches=%" PRIu32 " omitted=%" PRIu32 " bad=%" PRIu32 " first=%u native_timer=1",
         s_policy_batches,s_policy_omitted,s_policy_bad,s_first);

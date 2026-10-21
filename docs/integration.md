@@ -508,3 +508,9 @@ calls and no unresolved model ownership, with one retry through the normal BIG
 planner. Raw native refusals and partial acceptance remain fail-closed. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
 native split insertion failure for task logging;its timing overhead must be
 considered. See [custom scheduler contracts](reverse_engineering/custom_scheduler.md).
+
+Custom admission now uses a component-owned fixed workspace, saving ISR stack
+while preserving transactional validation. Optional `C3_CIS_RE_ISO_SCHED_METRICS`
+(defaultOFF) records diagnostic cycle/SP extrema and changes callback overhead;
+it must not be treated as a hard timing or ownership proof. See scheduler report
+for the corrected counter helper and observed stack margin.

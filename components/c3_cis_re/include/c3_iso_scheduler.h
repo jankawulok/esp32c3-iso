@@ -37,6 +37,13 @@ typedef struct {
 bool c3_iso_scheduler_load(c3_iso_scheduler_t *,uint32_t generation,
     const c3_iso_sched_request_t *,unsigned count,
     const c3_iso_sched_block_t *,unsigned blocks,uint64_t now,uint32_t lead_hus);
+/* Same transaction with caller-owned fixed scratch, avoiding a whole scheduler
+ * object on the ISR stack. Scratch may change on failure; target does not.
+ * Scratch must not overlap target, request array or protected-block array. */
+bool c3_iso_scheduler_load_workspace(c3_iso_scheduler_t *,uint32_t generation,
+    const c3_iso_sched_request_t *,unsigned count,
+    const c3_iso_sched_block_t *,unsigned blocks,uint64_t now,uint32_t lead_hus,
+    c3_iso_scheduler_t *workspace);
 /* Expires only unsubmitted jobs. Picks earliest eligible request, then priority
  * and token for ties. Does not publish or transfer native ownership. */
 bool c3_iso_scheduler_peek(c3_iso_scheduler_t *,uint64_t now,uint32_t lead_hus,
