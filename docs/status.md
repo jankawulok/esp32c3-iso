@@ -1916,3 +1916,50 @@ left installed, serial closed. Repository option defaults remain OFF.
 Next: exact native refusal classification/partial-acceptance recovery, complete
 callback timing/stack qualification, then protected native ACL integration.
 A global native scheduler replacement is not implemented by this adapter.
+
+## Local empty-admission recovery, 2026-10-21
+
+CONFIRMED: custom dispatch can abandon an unsubmitted local batch and replan
+one future BIG event without reset. The backend requires zero native submission
+calls and no accepted/started/retired/canceled native-node bits; the model must
+also contain no published, active or uncertain jobs. Pending model entries are
+canceled transactionally. An exact-parent one-shot receipt authorizes one
+bounded retry through the existing BIG planner, advancing anchor, payload
+counter and channel selection together. The skipped logical event is counted.
+No native lists, timers, ACL records or ownership guards are overridden.
+
+Test-only `C3_CIS_RE_ISO_SCHED_EMPTY_EVERY=64` cancels the first three local
+opportunities before any insertion, exercising the empty-admission path. It
+is disabled by default and requires custom dispatch. A20-second C3v0.4/nRF
+run produced2000 attempts,31 injected empty plans,31 retries and1969 admitted
+groups. All10911 started jobs released; no rejects, policy/scheduler faults,
+decoder errors, observed asserts/watchdogs/resets. Shutdown receipt clean=1.
+Final valid SDUs1970/BIS, losses32/BIS;31 whole events were deliberately
+omitted. Do not describe this fixture as a loss-free reception test.
+
+Firmware SHA256 `7ff88f6a161eae6b63e0cecbbd954ccd3aa9cd44c1c00b0c6015ebd196f9fd42`;
+capture `e348135354c10b97dc009437e5eb7072cd4c011f081109793d98f09ee63f8eab`.
+IDF/controller pin unchanged (`fff9895c82d744c7237be8847347bdd1b07c6643` /
+`51d9dfd`), C3v0.4. ASan/UBSan scheduler tests and full host gate PASS; tests
+require unchanged state when abandoning published/active/uncertain/stale jobs.
+
+Native refusal after a call, partial acceptance and repeated local failure
+beyond the one-retry budget remain terminal/retained cases. This change does
+not classify raw native status1 or implement native rollback. Next: measure
+callback stack/timing, capture/classify native refusals, then protected ACL
+integration. Logs and binaries remain outside Git.
+
+Fault injection disabled follow-up: dispatchON, run_seconds0, empty_every0.
+The30-second capture reached2800 valid SDUs/BIS, loss0/0, decoder errors0,
+I2S drops/errors0 and two startup underruns that stayed flat. No observed
+assert/watchdog/reset, native rejection or policy/scheduler fault; empty/retry/
+injection counters stayed0. This is not long-run qualification. Feature-disabled
+and normal custom-dispatch target builds PASS. Serial closed; normal unlimited
+custom-dispatch image remains installed.
+
+Installed firmware SHA256:
+`625d607938aebad19ed17dc126e1fb2850443fe0b14827b8af23c5e27f5e80fe`;
+capture `060a48243541c113a2fe6a9d8ead9190caa357356fed2529a5fd3b663891750d`.
+The retry receipt is invalidated before every new attempt, including validation
+failure, so it cannot authorize a later unrelated attempt. This conservative
+stale-receipt guard was code-reviewed and included in the follow-up image.

@@ -55,6 +55,9 @@ bool c3_iso_scheduler_uncertain(c3_iso_scheduler_t *,uint32_t generation,uint32_
  * This function does not verify a native queue or authorize any radio write. */
 bool c3_iso_scheduler_retire(c3_iso_scheduler_t *,uint32_t generation,uint32_t token,bool receipt);
 bool c3_iso_scheduler_cancel(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
+/* Discard only an unsubmitted model batch. Does not prove native absence;
+ * backend must separately prove it made zero submission calls. */
+bool c3_iso_scheduler_abandon(c3_iso_scheduler_t *,uint32_t generation);
 unsigned c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *,uint32_t generation,
     uint8_t bis,uint64_t payload_count);
 /* Exact recovered native insert reference arithmetic; not sufficient for

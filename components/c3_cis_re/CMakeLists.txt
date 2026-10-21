@@ -1021,6 +1021,11 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_CANCEL_COPIES=$<BOOL:${C3_CIS_RE_SPLIT_CANCEL_COPIES}>)
 option(C3_CIS_RE_ISO_SCHED_DISPATCH "Experimental custom ISO admission with native timer/programmer" OFF)
 set(C3_CIS_RE_ISO_SCHED_SKIP_PREFIX "0" CACHE STRING "Experimental omitted initial opportunities (0..2)")
+set(C3_CIS_RE_ISO_SCHED_EMPTY_EVERY "0" CACHE STRING "Test-only local empty admission every64 attempts;0 disables")
+if(NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY MATCHES "^(0|64)$" OR
+   (NOT C3_CIS_RE_ISO_SCHED_DISPATCH AND NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY STREQUAL "0"))
+    message(FATAL_ERROR "Empty-admission fixture requires custom dispatch and value0 or64")
+endif()
 if(C3_CIS_RE_ISO_SCHED_DISPATCH)
     if(NOT C3_CIS_RE_SPLIT_RESERVATIONS OR NOT C3_CIS_RE_SPLIT_DEFERRED_PUBLISH OR NOT C3_CIS_RE_SPLIT_CANCEL_COPIES)
         message(FATAL_ERROR "Custom ISO dispatch needs split reservations, deferred publication and verified cancellation")
@@ -1031,6 +1036,7 @@ if(C3_CIS_RE_ISO_SCHED_DISPATCH)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ISO_SCHED_DISPATCH=$<BOOL:${C3_CIS_RE_ISO_SCHED_DISPATCH}>
+    C3_CIS_RE_ISO_SCHED_EMPTY_EVERY=${C3_CIS_RE_ISO_SCHED_EMPTY_EVERY}
     C3_CIS_RE_ISO_SCHED_SKIP_PREFIX=${C3_CIS_RE_ISO_SCHED_SKIP_PREFIX})
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_calendar.c")

@@ -16,6 +16,8 @@ static DRAM_ATTR c3_iso_scheduler_t s_policy;
 static DRAM_ATTR c3_iso_sched_request_t s_requests[7];
 static DRAM_ATTR uint8_t s_first;
 static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
+static DRAM_ATTR uint32_t s_policy_attempts,s_policy_empty,s_policy_retries,s_native_calls,s_policy_injected;
+static DRAM_ATTR uintptr_t s_retry_parent;
 #endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
 #include <stdatomic.h>
@@ -42,6 +44,23 @@ static DRAM_ATTR uint8_t s_started,s_retired,s_accepted,s_canceled;
 static DRAM_ATTR bool s_live,s_committed,s_fault;
 static DRAM_ATTR uint32_t s_groups,s_starts,s_releases,s_rejects,s_insert_rc,s_insert_slot,s_cancel_count,s_cancel_bis[2];
 static portMUX_TYPE s_mux=portMUX_INITIALIZER_UNLOCKED;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+/* Caller holds s_mux. No native call or accepted node can be retired here. */
+static bool IRAM_ATTR abandon_empty(uintptr_t parent)
+{
+    if(s_native_calls || s_accepted || s_started || s_retired || s_canceled ||
+       !c3_iso_scheduler_abandon(&s_policy,s_policy.generation))return false;
+    s_retry_parent=parent;s_parent=0;s_live=false;s_committed=false;
+    ++s_policy_empty;return true;
+}
+bool IRAM_ATTR c3_split_radio_take_retry(uintptr_t parent)
+{
+    bool ok=parent && parent==s_retry_parent && !s_live && !s_fault && !s_native_calls;
+    s_retry_parent=0;
+    if(ok)++s_policy_retries;
+    return ok;
+}
+#endif
 static uint32_t IRAM_ATTR insert_raw(uintptr_t object)
 {
     register uintptr_t a0 __asm__("a0")=object;
@@ -109,6 +128,10 @@ bool IRAM_ATTR c3_split_radio_reset(void)
 }
 bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7])
 {
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    /* A receipt belongs only to the immediately preceding failed attempt. */
+    s_retry_parent=0;
+#endif
     if(!parent || parent!=(uintptr_t)lld_test_env ||
        (s_live && !c3_split_radio_retired(parent)))return false;
     c3_split_plan_t plan;
@@ -116,6 +139,7 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
     portENTER_CRITICAL(&s_mux);
     s_parent=parent;s_started=s_retired=s_accepted=s_canceled=0u;s_committed=false;s_live=true;
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
+    s_native_calls=0;++s_policy_attempts;
     uint32_t pc,pf;
     c3_rx_param_probe_time(&pc,&pf);
     uint64_t now=(uint64_t)pc*625u+pf;
@@ -135,8 +159,19 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
         if(s_policy.entries[i].state==C3_ISO_JOB_PENDING)
             (void)c3_iso_scheduler_cancel(&s_policy,generation,i+1u);
 #endif
-    if(!prepared || !c3_iso_scheduler_peek(&s_policy,now,lead,&first) || first.token>3u) {
+#if C3_CIS_RE_ISO_SCHED_EMPTY_EVERY > 0
+    if(prepared && s_policy_attempts%C3_CIS_RE_ISO_SCHED_EMPTY_EVERY==0u) {
+        for(unsigned i=0;i<3u;++i)if(s_policy.entries[i].state==C3_ISO_JOB_PENDING)
+            (void)c3_iso_scheduler_cancel(&s_policy,generation,i+1u);
+        ++s_policy_injected;
+    }
+#endif
+    if(!prepared) {
         s_fault=true;++s_policy_bad;portEXIT_CRITICAL(&s_mux);return false;
+    }
+    if(!c3_iso_scheduler_peek(&s_policy,now,lead,&first) || first.token>3u) {
+        if(!abandon_empty(parent)){s_fault=true;++s_policy_bad;}
+        portEXIT_CRITICAL(&s_mux);return false;
     }
     s_first=(uint8_t)(first.token-1u);
     ++s_policy_batches;s_policy_omitted+=s_first;
@@ -166,6 +201,8 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
             if(!s_accepted && i<2u && s_policy.entries[i].state==C3_ISO_JOB_EXPIRED) {
                 ++s_first;++s_policy_omitted;continue;
             }
+            if(!s_native_calls && s_policy.entries[i].state==C3_ISO_JOB_EXPIRED &&
+               abandon_empty(parent))break;
             s_fault=true;++s_policy_bad;break;
         }
 #endif
@@ -173,6 +210,9 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
         uint32_t before_c,before_f;
         uint32_t requested_c=s_nodes[i][1],requested_f=s_nodes[i][2];
         c3_rx_param_probe_time(&before_c,&before_f);
+#endif
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+        ++s_native_calls;
 #endif
         uint32_t rc=insert_raw((uintptr_t)s_nodes[i]);
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
@@ -307,6 +347,8 @@ void c3_split_radio_log(void)
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     ESP_LOGI("c3_iso_dispatch","batches=%" PRIu32 " omitted=%" PRIu32 " bad=%" PRIu32 " first=%u native_timer=1",
         s_policy_batches,s_policy_omitted,s_policy_bad,s_first);
+    ESP_LOGI("c3_iso_dispatch","attempts=%" PRIu32 " empty=%" PRIu32 " retries=%" PRIu32 " injected=%" PRIu32,
+        s_policy_attempts,s_policy_empty,s_policy_retries,s_policy_injected);
 #endif
 #if C3_CIS_RE_SPLIT_INSERT_TRACE
     if(!s_insert_failure_logged && atomic_load_explicit(&s_insert_failure_ready,memory_order_acquire)) {

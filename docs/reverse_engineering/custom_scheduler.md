@@ -253,3 +253,30 @@ disabled; admission naturally selected copy2. One startup I2S underrun stayed
 flat. This validates live later-copy dispatch without the shadow task, not
 long-run stability or a whole native scheduler replacement. The experimental
 unlimited image remains installed; option defaults remain OFF.
+
+## Recovery before native submission
+
+The adapter now distinguishes a wholly local empty plan from a native refusal.
+`c3_iso_scheduler_abandon` refuses unresolved ownership and changes pending
+model jobs only after validating the complete batch. It is not a native receipt.
+The backend separately requires zero insertion calls and zero accepted/start/
+retirement bits. It can then release only its local admission state and issue
+an exact-parent one-shot retry receipt. The wrapper retries once via the BIG
+planner, with no recursion; time, payload count and channel calculations all
+advance normally. The omitted event is added to scheduled-skip statistics.
+Malformed plans, ambiguous native calls and partial acceptance still fail closed.
+Two consecutive empty attempts exceed the bounded budget; indefinite recovery
+or reacquisition is not implemented here.
+
+Fault injection (`EMPTY_EVERY=64`) is software preflight cancellation of BIS1's
+three model opportunities, not falsified native success/retirement. On hardware
+31 injected refusals yielded31 retries,1969 accepted groups and10911 verified
+job releases in20s; shutdown clean. Final32 lost SDUs/BIS includes the deliberate
+31 skipped events. Host sanitizer tests cover abandonment immutability for stale,
+published, active and uncertain ownership. See status for hashes and follow-up.
+
+Normal follow-up with injectionOFF reached2800 valid SDUs/BIS and loss0/0
+in30s, with no policy/native scheduler fault or decoder error. FeatureOFF
+build also passes. Unlimited custom-dispatch firmware remains installed;
+serial closed. Retry receipts are invalidated at the beginning of every new
+admission attempt, including failures before model creation.

@@ -498,9 +498,13 @@ the central may reject it. It changes neither the fixed radio guards nor normal
 stereo's ACL-idle requirement. Actual accepted interval is logged.
 
 
-The internal `c3_iso_scheduler` core is an offline/task-side replacement policy
-under development. It is compiled but not connected to native radio dispatch;
-applications continue to use official ISO headers. It does not enable production
-ACL coexistence. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
+The internal `c3_iso_scheduler` core has an opt-in live adapter,
+`C3_CIS_RE_ISO_SCHED_DISPATCH`. It selects and admits actual split ISO
+reservations, including bootstrap from copy2 or3. Native global arbiter,
+timer and programmer remain in use; applications continue to use official ISO
+headers. This does not enable production ACL coexistence. The experimental
+adapter can retry a locally abandoned batch only with zero native submission
+calls and no unresolved model ownership, with one retry through the normal BIG
+planner. Raw native refusals and partial acceptance remain fail-closed. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
 native split insertion failure for task logging;its timing overhead must be
 considered. See [custom scheduler contracts](reverse_engineering/custom_scheduler.md).

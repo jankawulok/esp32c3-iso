@@ -98,5 +98,20 @@ int main(void)
     assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
     assert(!c3_iso_scheduler_publish_at(&s,1,1,C3_ISO_SCHED_WRAP-7874,2875));
     assert(c3_iso_scheduler_publish_at(&s,1,3,C3_ISO_SCHED_WRAP-1875,2875));
+    saved=s;
+    assert(!c3_iso_scheduler_abandon(&s,1) && !memcmp(&s,&saved,sizeof s));
+    assert(c3_iso_scheduler_uncertain(&s,1,3));saved=s;
+    assert(!c3_iso_scheduler_abandon(&s,1) && !memcmp(&s,&saved,sizeof s));
+    assert(c3_iso_scheduler_retire(&s,1,3,true));
+    assert(c3_iso_scheduler_abandon(&s,1));
+    assert(s.entries[0].state==C3_ISO_JOB_EXPIRED);
+    for(unsigned i=1;i<7;++i)assert(s.entries[i].state==
+        (i==2u?C3_ISO_JOB_RETIRED:C3_ISO_JOB_CANCELED));
+    saved=s;
+    assert(!c3_iso_scheduler_abandon(&s,2) && !memcmp(&s,&saved,sizeof s));
+    assert(c3_iso_scheduler_load(&s,2,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(c3_iso_scheduler_publish_at(&s,2,1,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(c3_iso_scheduler_activate(&s,2,1));saved=s;
+    assert(!c3_iso_scheduler_abandon(&s,2) && !memcmp(&s,&saved,sizeof s));
     puts("iso_scheduler: PASS");return 0;
 }

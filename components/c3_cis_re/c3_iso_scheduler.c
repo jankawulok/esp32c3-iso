@@ -133,6 +133,19 @@ bool SCHED_IRAM c3_iso_scheduler_cancel(c3_iso_scheduler_t *s,uint32_t g,uint32_
     if(!e || e->state!=C3_ISO_JOB_PENDING)return false;
     e->state=C3_ISO_JOB_CANCELED;return true;
 }
+bool SCHED_IRAM c3_iso_scheduler_abandon(c3_iso_scheduler_t *s,uint32_t g)
+{
+    if(!s || !g || s->generation!=g || !s->count || s->count>C3_ISO_SCHED_CAPACITY)return false;
+    for(unsigned i=0;i<s->count;++i) {
+        c3_iso_job_state_t state=s->entries[i].state;
+        if(state<C3_ISO_JOB_PENDING || state>C3_ISO_JOB_UNCERTAIN ||
+           state==C3_ISO_JOB_PUBLISHED || state==C3_ISO_JOB_ACTIVE || state==C3_ISO_JOB_UNCERTAIN)
+            return false;
+    }
+    for(unsigned i=0;i<s->count;++i)
+        if(s->entries[i].state==C3_ISO_JOB_PENDING)s->entries[i].state=C3_ISO_JOB_CANCELED;
+    return true;
+}
 unsigned SCHED_IRAM c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *s,uint32_t g,uint8_t bis,uint64_t payload)
 {
     if(!s || s->generation!=g || !g || bis<1u || bis>2u || s->count>C3_ISO_SCHED_CAPACITY)return 0;

@@ -2013,8 +2013,14 @@ static uintptr_t IRAM_ATTR observed_insert(uintptr_t candidate)
 
 IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
 {
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    unsigned local_retries=0u;
+#endif
 #if C3_CIS_RE_PERIODIC_CHAIN_RESERVE
     c3_sync_probe_reserve_chain(candidate);
+#endif
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+replan_local_empty:
 #endif
     if (candidate != 0u && candidate == (uintptr_t)lld_test_env &&
         candidate >= 0x3fc80000u && candidate <= 0x3fce0000u - 44u &&
@@ -2255,7 +2261,21 @@ IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
 #if C3_CIS_RE_SPLIT_RESERVATIONS
     if(candidate==(uintptr_t)lld_test_env && s_insertions>1u) {
         c3_radio_job_spec_t specs[7];
-        return c3_rx_param_probe_planned_specs(specs) && c3_split_radio_insert(candidate,specs)?0u:1u;
+        if(!c3_rx_param_probe_planned_specs(specs))return 1u;
+        if(c3_split_radio_insert(candidate,specs))return 0u;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+        if(local_retries==0u && c3_split_radio_take_retry(candidate)) {
+            ++local_retries;
+            /* Re-enter the normal BIG planner, advancing time, payload count
+             * and channel selection together. No recursion or timer stealing. */
+            atomic_fetch_add_explicit(&s_bis_skips,1u,memory_order_relaxed);
+            atomic_fetch_add_explicit(&s_bis_skip_batches,1u,memory_order_relaxed);
+            if(!atomic_load_explicit(&s_bis_skip_max,memory_order_relaxed))
+                atomic_store_explicit(&s_bis_skip_max,1u,memory_order_relaxed);
+            goto replan_local_empty;
+        }
+#endif
+        return 1u;
     }
 #endif
     return observed_insert(candidate);

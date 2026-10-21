@@ -12,6 +12,8 @@ bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
  * native arbiter or programmer; account them only after group acquisition. */
 unsigned c3_split_radio_first(uintptr_t parent);
 bool c3_split_radio_omit_prefix(uintptr_t parent,c3_radio_jobs_t *,c3_radio_group_t *);
+/* One-shot receipt for local preflight abandonment with zero native calls. */
+bool c3_split_radio_take_retry(uintptr_t parent);
 #endif
 bool c3_split_radio_retire(uintptr_t parent,uint32_t token);
 bool c3_split_radio_retired(uintptr_t parent);
