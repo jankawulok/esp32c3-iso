@@ -2528,3 +2528,50 @@ remains installed and advertising; serial closed, Debian disconnected. Next bind
 one independently rechecked concrete ACL window to a controller-serialized BIG
 admission, including protection against later ACL anchors. ROM bypass coverage
 and whole-horizon coverage remain UNKNOWN; normal idle/ownership gates intact.
+
+
+## Whole-batch preflight before a concrete ACL anchor, 2026-10-21
+
+Implemented internal task-only `c3_acl_protection_before_anchor`: read-only
+preflight over a selected seven-job model. It requires matching tracked ACL
+snapshots, the ACL as the observed pending head, no active/secondary arbiter
+object, empty programmer observations with matching producer/consumer, valid
+model generation/selection and a final unchanged epoch. Every selected job must
+have publication lead and finish before the guarded concrete ACL start and
+within20,000HUS(10ms) from now. No next ACL anchor is projected. Boundary touching
+is allowed; one HUS past the bound is rejected. No model mutation, allocation,
+callback, native submission or ownership release occurs here.
+
+CONFIRMED host/sanitizer cases: end boundary, exceeded end/horizon, controller
+wrap, stale/mismatched snapshots, active/secondary/programmer ownership,
+producer/consumer disagreement, insufficient lead, wrong generation, a blocked
+initial copy, published ownership and epoch invalidation. Full receiver host
+gate, focused ASan/UBSan and diagnostic target build PASS.
+
+Added static task scratch for synthetic split-plan checks in the existing ACL
+identity diagnostic. Geometry:7 jobs spaced2396HUS, audio duration2300HUS,
+control2700HUS, publication lead3075HUS. Initial late copies expire normally.
+This phase is arbitrary relative to any actual broadcaster: fit ratios are
+not audio throughput/loss estimates. The explicit native_calls0 log describes
+this synthetic preflight, not normal ACL controller operation.
+
+C3v0.4/MT7925 Debian live observation: one connect/hold/requested-disconnect,
+32-second startup capture. Last logged cumulative fit/unfit108/33; tracked
+geometry pass/fail139/2. Both acceptance and refusal paths were exercised.
+Reasons for the two geometry failures are not individually attributed by this
+compact record. No observed panic/assert/watchdog/reset or stack overflow.
+Minimum observed task headroom sampler1148bytes/logger936bytes. No concurrent
+BIS receive/transmit was attempted. Dirty IDF/controller pins unchanged.
+
+SHA256 firmware5727e456ca041e0050189b804b1ad592d3e888132fcae49c37fbe0aa718a4f2a;
+serial83cbf63b1115b4fc12fbc43ac659cd1cad4c91da134f97f0e72c516d738e37b4;
+Debian955689a2d088a7b548b0743688eeefea6fc4c2c9231cc5a598c28ce24cd2c559.
+Read-only diagnostic firmware remains installed; serial closed, Debian
+connection released. No normal-playback restoration, as requested.
+
+UNKNOWN/unimplemented: a native controller-owned serialization/submit boundary
+and complete native bypass coverage. The task preflight itself cannot establish
+a lock or grant a radio lease; there is no native submission after this test's
+check. It is not connected to normal split admission and does not relax idle or
+partial-acceptance guards. Next bind these checks to an evidenced controller
+execution point and preserve the native ACL backing across receiver setup.

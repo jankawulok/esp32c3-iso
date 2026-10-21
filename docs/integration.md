@@ -557,3 +557,10 @@ read-only ACL diagnostic. It suppresses playback startup, advertises, and sample
 two snapshots plus tracked window geometry; it does not schedule BIS alongside
 ACL. Scratch is static, output uses the existing task-drained ring. Test firmware
 may remain installed between experiments; identity mode will not play audio.
+
+
+`c3_acl_protection_before_anchor` is an internal read-only whole-batch preflight:
+selected jobs must finish before the guarded next concrete ACL anchor and within
+one10ms horizon. It rejects active/queued observations and stale tickets. Caller
+serialization is a prerequisite, not supplied by the function. The diagnostic
+uses synthetic plans only; it does not authorize normal BIS+ACL scheduling.

@@ -45,3 +45,28 @@ bool c3_acl_protection_build_tracked(const c3_acl_timing_snapshot_t *a,
        !c3_acl_epoch_current(&after) || after!=before)return false;
     *out=result;return true;
 }
+
+bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t generation,
+    const c3_acl_timing_snapshot_t *a,const c3_acl_timing_snapshot_t *b,
+    uint16_t handle,uint64_t now,uint32_t age,uint32_t setup,uint32_t tail,uint32_t lead)
+{
+    c3_iso_sched_block_t protected;uint8_t first,omitted;uint32_t ticket;
+    if(lead>20000u || !c3_iso_scheduler_split_selection(s,generation,&first,&omitted) ||
+       !c3_acl_protection_build_tracked(a,b,handle,now,age,setup,tail,&protected))return false;
+    const c3_coex_identity_t *x=&a->identity,*y=&b->identity;
+    if(x->arbiter_pending!=x->link_env || y->arbiter_pending!=y->link_env ||
+       x->arbiter_active || y->arbiter_active || x->arbiter_secondary || y->arbiter_secondary ||
+       x->outstanding || y->outstanding || x->producer!=x->consumer || y->producer!=y->consumer)
+        return false;
+    uint64_t cutoff=elapsed(protected.start_hus,now);
+    if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return false;
+    if(cutoff>20000u)cutoff=20000u;
+    for(unsigned i=0;i<7u;++i) {
+        if(omitted&(1u<<i))continue;
+        const c3_iso_sched_request_t *r=&s->entries[i].request;
+        if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return false;
+        uint64_t start=elapsed(r->start_hus,now);
+        if(start<lead || start>cutoff || r->duration_hus>cutoff-start)return false;
+    }
+    return c3_acl_epoch_current(&ticket) && ticket==b->lifecycle_epoch;
+}

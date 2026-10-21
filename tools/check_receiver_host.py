@@ -41,8 +41,9 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "acl_preflight": ["tests/test_acl_preflight.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c", "c3_iso_scheduler.c"],
     "acl_epoch": ["tests/test_acl_epoch.c", "c3_acl_epoch.c"],
-    "acl_protection": ["tests/test_acl_protection.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c"],
+    "acl_protection": ["tests/test_acl_protection.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c", "c3_iso_scheduler.c"],
     "scheduler_protection": ["tests/test_scheduler_protect.c", "c3_iso_scheduler.c"],
     "native_refusal": ["tests/test_native_refusal.c", "c3_native_reject.c", "c3_iso_scheduler.c"],
     "iso_scheduler": ["tests/test_iso_scheduler.c", "c3_iso_scheduler.c"],

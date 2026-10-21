@@ -110,7 +110,8 @@ typedef struct {
     c3_acl_timing_snapshot_t timing;
 #if C3_CIS_RE_ACL_EPOCH_OBSERVE
     uint32_t epoch_second,epoch_current,epoch_previous,epoch_pass,epoch_fail;
-    uint8_t epoch_window,epoch_previous_invalid;
+    uint8_t epoch_window,epoch_previous_invalid,epoch_preflight;
+    uint32_t epoch_fit,epoch_unfit;
 #endif
 #endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
@@ -444,7 +445,9 @@ static void freeze_probe_step(uint16_t handle)
 /* Only the sample task owns this diagnostic scratch; avoid another complete
  * snapshot on its compact stack. No native writes or scheduler publication. */
 static c3_acl_timing_snapshot_t s_epoch_second;
-static uint32_t s_epoch_previous,s_epoch_pass,s_epoch_fail;
+static uint32_t s_epoch_previous,s_epoch_pass,s_epoch_fail,s_epoch_fit,s_epoch_unfit;
+static c3_iso_scheduler_t s_epoch_model,s_epoch_workspace;
+static c3_iso_sched_request_t s_epoch_requests[7];
 static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
 {
     uint32_t c,f,current=0;c3_iso_sched_block_t block;
@@ -460,6 +463,20 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     record->epoch_window=ok;
     if(ok)++s_epoch_pass;else ++s_epoch_fail;
     record->epoch_pass=s_epoch_pass;record->epoch_fail=s_epoch_fail;
+    /* Synthetic split geometry only, never native submission. First copies
+     * may already be expired, matching the model's later-copy bootstrap. */
+    uint64_t now=(uint64_t)c*625u+f;
+    for(unsigned i=0;i<7u;++i)s_epoch_requests[i]=(c3_iso_sched_request_t){
+        .start_hus=(now+i*2396u)%C3_ISO_SCHED_WRAP,.duration_hus=i<6u?2300u:2700u,
+        .token=i+1u,.bis=i<6u?i/3u+1u:0u,.copy=i<6u?i%3u:0u,.payload_count=1};
+    s_epoch_model=(c3_iso_scheduler_t){0};
+    bool ready=c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,7,
+        NULL,0,now,3075u,&s_epoch_workspace);
+    bool fits=ok && ready && c3_acl_protection_before_anchor(&s_epoch_model,1,
+        &record->timing,&s_epoch_second,handle,now,2000u,2500u,2500u,3075u);
+    record->epoch_preflight=fits;
+    if(fits)++s_epoch_fit;else ++s_epoch_unfit;
+    record->epoch_fit=s_epoch_fit;record->epoch_unfit=s_epoch_unfit;
     if(readable)s_epoch_previous=current;
 }
 #endif
@@ -598,6 +615,8 @@ log_task(void *arg)
                     " current=%" PRIu32 " previous=%" PRIu32 " old_invalid=%u geometry=%u pass/fail=%" PRIu32 "/%" PRIu32,
                     record.event_counter,t->lifecycle_epoch,record.epoch_second,record.epoch_current,
                     record.epoch_previous,record.epoch_previous_invalid,record.epoch_window,record.epoch_pass,record.epoch_fail);
+                ESP_LOGI(TAG,"ACL preflight synthetic=%u fit/unfit=%" PRIu32 "/%" PRIu32 " native_calls=0",
+                    record.epoch_preflight,record.epoch_fit,record.epoch_unfit);
 #endif
                 ESP_LOGI(TAG,"ACL duration hus=%" PRIu32 " stored_min=%" PRIu32 " ECO_calc=%" PRIu32
                     " valid=%u config21=%u update=%08" PRIx32,
