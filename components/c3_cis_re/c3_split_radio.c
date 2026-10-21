@@ -10,6 +10,9 @@
 #include <inttypes.h>
 #include <string.h>
 #include "c3_iso_sched_metrics.h"
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#endif
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
 #include "c3_iso_scheduler.h"
 extern const uint8_t rwip_prog_delay;
@@ -125,18 +128,32 @@ bool IRAM_ATTR c3_split_radio_take_retry(uintptr_t parent)
 #endif
 static uint32_t IRAM_ATTR insert_raw(uintptr_t object)
 {
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
     register uintptr_t a0 __asm__("a0")=object;
     __asm__ volatile("call __real_r_sch_arb_insert" : "+r"(a0) : :
         "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
-    return (uint32_t)a0;
+    uint32_t result=(uint32_t)a0;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
+    return result;
 }
 static uint32_t IRAM_ATTR remove_raw(uintptr_t object,uintptr_t mode)
 {
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
     register uintptr_t a0 __asm__("a0")=object;
     register uintptr_t a1 __asm__("a1")=mode;
     __asm__ volatile("call __real_r_sch_arb_remove" : "+r"(a0),"+r"(a1) : :
         "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
-    return (uint32_t)a0;
+    uint32_t result=(uint32_t)a0;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
+    return result;
 }
 static int IRAM_ATTR index_of(uintptr_t object)
 {
@@ -505,6 +522,11 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    uint32_t ticket=0;
+    bool readable=c3_acl_epoch_current(&ticket);
+    ESP_LOGI("c3_acl_epoch","readable=%u ticket=%" PRIu32,readable,ticket);
+#endif
 #if C3_CIS_RE_NATIVE_REJECT_AUDIT
     audit_verify_rom();
     ESP_LOGI("c3_native_reject","proven=%" PRIu32 " injected=%" PRIu32 " unsupported=%" PRIu32 " entry=%08" PRIxPTR " signature=%016" PRIx64 " verified=%u time_get=%08" PRIx32,

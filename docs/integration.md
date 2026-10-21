@@ -542,3 +542,11 @@ is NOT a scheduler lock: direct/ROM-internal calls can bypass observation.
 `c3_acl_protection_build_tracked` only adds diagnostic freshness checks; it
 must not bypass normal ACL-idle or native ownership admission guards. Counter
 exhaustion permanently invalidates tickets until reboot. No public ISO API change.
+
+
+The split backend now explicitly invalidates the opt-in epoch around its direct
+native arbiter insert/remove calls, including redundant-copy cancellation.
+The separate no-radio split-reservation fixture and ROM-internal calls remain
+outside that coverage. Observation tickets still grant no native admission.
+A bounded test image stops after its configured run duration; it may remain
+installed between experiments, as requested.

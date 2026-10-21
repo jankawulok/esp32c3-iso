@@ -2442,3 +2442,47 @@ pins and last tested C3v0.4 unchanged. No observed runtime crash/assert test her
 
 Final default-observer-OFF playback rebuild PASS; no compiler warnings/errors.
 Observer remains opt-in; no firmware was flashed.
+
+
+## Direct split-call epoch coverage and first live observer test, 2026-10-21
+
+CONFIRMED source change: split backend `insert_raw` and `remove_raw` explicitly
+bracket their direct `__real_r_sch_arb_insert/remove` calls with the opt-in
+observer. Both completion removal(mode1) and redundant-copy cancellation(mode0)
+share this path. Raw a0 results are saved before epoch exit, preserving their
+existing interpretation. No native return status, list mutation or ownership
+receipt rule changed. A normal-task logger reports readable/ticket only.
+
+Source inventory of explicit real arbiter calls: normal split backend is now
+bracketed directly; receive insert/remove wrapper bodies were already bracketed
+in the prior change; full trace and fallback epoch hooks bracket their real
+calls. The separate no-radio `c3_split_reservation_probe.c` fixture still has
+unobserved direct calls and was OFF in this test. ROM-internal calls remain
+UNKNOWN. This inventory is source evidence, not complete runtime coverage.
+
+Hardware test on C3v0.4, pinned dirty IDF/controller unchanged: observerON,
+custom dispatchON, synthetic blocksOFF, native rejection injection0, run10s.
+1002 groups,5014 starts/releases, scheduler/policy faults0 and clean shutdown.
+All sampled epoch tickets readable, advancing from4864 at startup through
+6870272 after shutdown (advertising also invalidates the global observer).
+Nested observation did not remain busy or latch failure in the capture.
+No observed panic/assert/watchdog/uncommanded reset. No ACL was connected in
+this test: ACL start/frame/connection-lifecycle coverage remains untested here.
+
+Playback reports reached998 valid SDUs/BIS, lost0/0 and decoder errors0.
+Final drain:1002 valid/BIS, lost2/2. I2S drops/errors0; underruns1 at startup,
+2 near the bounded stop and15 at I2S shutdown. These drain/underrun counters
+are reported separately; the test does not establish loss-free final drain or
+continuous playback latency. Do not attribute every final underrun to the
+observer without a matched measurement.
+
+Full host gate and focused epoch/protection ASan/UBSan tests PASS. ObserverON
+player target build PASS without compiler warnings/errors. Firmware SHA256
+2125260a5f86d2df473d138e2d11ffba7369945960d3f0547dacf28675bccca7;
+captureaf21dd0a0c00c5b56108495233e9247eeb827c89caa7f29c2b667f0ec03453d4.
+Per user instruction no normal-image restoration: the bounded10-second test
+image remains installed, so its completed audio session is stopped. Serial closed.
+
+Next: observe real ACL transitions and identify the controller-serialized
+recheck/horizon boundary. Epoch observation still grants no admission; normal
+ACL-idle and partial-acceptance guards remain. Two-BIS+ACL remains UNKNOWN.
