@@ -88,6 +88,17 @@ bool c3_iso_scheduler_publish(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
     for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
     e->state=C3_ISO_JOB_PUBLISHED;return true;
 }
+bool c3_iso_scheduler_publish_at(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,
+    uint64_t now,uint32_t lead)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || e->state!=C3_ISO_JOB_PENDING || now>=C3_ISO_SCHED_WRAP)return false;
+    for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    if(delta(e->request.start_hus,now)<(int64_t)lead) {
+        e->state=C3_ISO_JOB_EXPIRED;return false;
+    }
+    return c3_iso_scheduler_publish(s,g,t);
+}
 bool c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);

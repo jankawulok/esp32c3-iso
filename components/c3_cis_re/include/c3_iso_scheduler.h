@@ -41,6 +41,12 @@ bool c3_iso_scheduler_load(c3_iso_scheduler_t *,uint32_t generation,
 bool c3_iso_scheduler_peek(c3_iso_scheduler_t *,uint64_t now,uint32_t lead_hus,
     c3_iso_sched_request_t *out);
 bool c3_iso_scheduler_publish(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
+/* Backend gate: refresh time immediately before submission. A late pending job
+ * expires without consuming later copies. Success reserves software ownership
+ * conservatively; backend refusal needs an independent retirement receipt or
+ * UNCERTAIN state. No native submission or ownership proof occurs here. */
+bool c3_iso_scheduler_publish_at(c3_iso_scheduler_t *,uint32_t generation,
+    uint32_t token,uint64_t now,uint32_t lead_hus);
 bool c3_iso_scheduler_activate(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
 /* A backend refusal whose ownership is not yet proven stays UNCERTAIN. */
 bool c3_iso_scheduler_uncertain(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);

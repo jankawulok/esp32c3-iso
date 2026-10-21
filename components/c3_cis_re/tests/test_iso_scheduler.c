@@ -78,5 +78,25 @@ int main(void)
     assert(s.entries[0].state==C3_ISO_JOB_EXPIRED);
     assert(c3_iso_scheduler_peek(&s,7500,2875,&out) && out.token==2);
     assert(s.entries[3].state==C3_ISO_JOB_PENDING); /* BIS2 survives too. */
+    /* Selection and native publication are separate moments. Recheck the
+     * exact lead boundary and retain later copies when time has advanced. */
+    s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,7000,2875));
+    assert(c3_iso_scheduler_peek(&s,7000,2875,&out) && out.token==1);
+    saved=s;
+    assert(!c3_iso_scheduler_publish_at(&s,2,1,7126,2875) && !memcmp(&s,&saved,sizeof s));
+    assert(!c3_iso_scheduler_publish_at(&s,1,1,C3_ISO_SCHED_WRAP,2875) && !memcmp(&s,&saved,sizeof s));
+    assert(!c3_iso_scheduler_publish_at(&s,1,1,7126,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_EXPIRED);
+    assert(c3_iso_scheduler_peek(&s,7126,2875,&out) && out.token==2);
+    assert(c3_iso_scheduler_publish_at(&s,1,2,9521,2875));
+    assert(!c3_iso_scheduler_publish_at(&s,1,2,9521,2875));
+    assert(c3_iso_scheduler_uncertain(&s,1,2));
+    saved=s;
+    assert(!c3_iso_scheduler_publish_at(&s,1,3,0,2875) && !memcmp(&s,&saved,sizeof s));
+    requests(r,C3_ISO_SCHED_WRAP-5000);s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(!c3_iso_scheduler_publish_at(&s,1,1,C3_ISO_SCHED_WRAP-7874,2875));
+    assert(c3_iso_scheduler_publish_at(&s,1,3,C3_ISO_SCHED_WRAP-1875,2875));
     puts("iso_scheduler: PASS");return 0;
 }

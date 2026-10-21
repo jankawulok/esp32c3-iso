@@ -2058,3 +2058,17 @@ image is installed after an intentional USB reset to capture its startup result.
 UNKNOWN: custom radio dispatch, partial batch acceptance and two-BIS plus ACL
 production behavior. Next: first-eligible receive-group preparation and a backend
 adapter with fresh publication checks and independently verified retirement.
+
+Follow-up startup capture: after the intentional reset, the same image passed
+30 checks and reached999 valid SDUs/BIS, loss0/0, decoder errors0. Its replay
+maximum elapsed time was19,148us (task scheduling included), exceeding the
+first capture's10,237us. The observer has no real-time execution guarantee.
+
+Added `c3_iso_scheduler_publish_at` as an internal backend admission gate. It
+checks current lead immediately before recording publication intent, expires
+only the late pending job, preserves later copies and refuses stale generations,
+invalid clock values and uncertain ownership. Success does not submit anything
+to hardware. Target build and focused ASan/UBSan host tests pass. New tests
+exercise exact lead, one-HUS lateness, time advancing after selection, duplicate
+publication, uncertain-state immutability and wrap. This new gate is not wired
+to live dispatch and is not in the installed diagnostic image.

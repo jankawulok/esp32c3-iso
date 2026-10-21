@@ -165,3 +165,11 @@ was30 checks/812us. Live replay accepted356 snapshots alongside5,803
 valid SDUs per BIS and no reported steady-state losses. See status/validation
 for limits. Maximum elapsed task replay10,237us includes scheduling/preemption;
 do not transplant this whole-plan computation into callbacks.
+
+The subsequent startup capture measured19,148us maximum task-side replay
+elapsed time, including scheduling. This reinforces the task-only restriction.
+`c3_iso_scheduler_publish_at` now provides the future adapter's fresh-time
+admission gate; stale selected requests expire independently. Host sanitizer
+checks pass. The gate reserves model ownership before a prospective native
+call; rejection after that call still needs proven retirement or UNCERTAIN.
+It does not make native insertion atomic or bypass its own reference check.
