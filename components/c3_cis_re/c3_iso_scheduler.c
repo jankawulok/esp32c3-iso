@@ -183,3 +183,29 @@ unsigned SCHED_IRAM c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *s,uint32_
     }
     return count;
 }
+
+bool SCHED_IRAM c3_iso_scheduler_protect(c3_iso_scheduler_t *s,uint32_t generation,
+    const c3_iso_sched_block_t *blocks,unsigned count,uint64_t now)
+{
+    if(!s || !generation || s->generation!=generation || !s->count ||
+       s->count>C3_ISO_SCHED_CAPACITY || count>C3_ISO_SCHED_BLOCKS ||
+       (count && !blocks) || now>=C3_ISO_SCHED_WRAP)return false;
+    for(unsigned j=0;j<count;++j)
+        if(!interval(blocks[j].start_hus,blocks[j].duration_hus,now))return false;
+    /* Build only an eight-bit decision mask; do not copy the model on ISR stack. */
+    uint8_t blocked=0;
+    for(unsigned i=0;i<s->count;++i) {
+        const c3_iso_sched_entry_t *e=&s->entries[i];
+        if(e->state<C3_ISO_JOB_PENDING || e->state>C3_ISO_JOB_UNCERTAIN)return false;
+        for(unsigned j=0;j<count;++j) {
+            if(!overlaps(e->request.start_hus,e->request.duration_hus,
+                blocks[j].start_hus,blocks[j].duration_hus,now))continue;
+            if(e->state==C3_ISO_JOB_PUBLISHED || e->state==C3_ISO_JOB_ACTIVE ||
+               e->state==C3_ISO_JOB_UNCERTAIN)return false;
+            if(e->state==C3_ISO_JOB_PENDING)blocked|=(uint8_t)(1u<<i);
+        }
+    }
+    for(unsigned i=0;i<s->count;++i)
+        if(blocked&(1u<<i))s->entries[i].state=C3_ISO_JOB_BLOCKED;
+    return true;
+}

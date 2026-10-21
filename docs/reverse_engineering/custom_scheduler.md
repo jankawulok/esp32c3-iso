@@ -411,3 +411,29 @@ these include deliberate gaps, not a zero-loss qualification. First proof:
 target8033,52; before8033,69; after8033,87; queue000d0d unchanged.
 Host tests include rejected evidence, boundary/wrap cases and immutable inputs;
 ASan/UBSan pass. Full callback WCET and stack qualification remain outstanding.
+
+
+## Refreshable protected scheduler intervals, 2026-10-21
+
+Implemented internal `c3_iso_scheduler_protect`: serialized, allocation-free,
+transactional geometry refresh for up to two protected intervals. Pending ISO
+jobs overlapping a protected range become BLOCKED; later copies remain eligible.
+Overlap with PUBLISHED, ACTIVE or UNCERTAIN jobs rejects the entire refresh
+without changing ownership. Previously blocked jobs are not revived by an empty
+or newer snapshot. Uses an eight-bit decision mask, not a full ISR stack copy.
+
+CONFIRMED host tests cover exact endpoints, controller wrap, stale generation,
+invalid ranges, no mutation on ownership conflict, all three unresolved ownership
+states, and seven-job two-BIS selection preserving later copies/control. Full
+receiver host gate, focused ASan/UBSan and player target build PASS. No new
+undocumented ABI, register access, native hook, public API change or hardware
+flash. Installed working unlimited playback image remains unchanged.
+
+Integration boundary: live split admission currently supplies zero protected
+ranges and its completion checks expect all seven jobs. This helper is not yet
+wired to ACL capture and does not enable BIS+ACL. Next adapt skipped-job masks
+and completion/retirement as one transaction, then connect independently fresh
+ACL snapshots under controller serialization. Never reinterpret BLOCKED as a
+receipt for a job already submitted to the native scheduler. Freshness, guards
+and ACL coexistence remain UNKNOWN on hardware. IDF/controller and last tested
+chip pins unchanged from the preceding section; no crashes in host checks.

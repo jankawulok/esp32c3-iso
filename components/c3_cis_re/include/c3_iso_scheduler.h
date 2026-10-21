@@ -71,3 +71,11 @@ unsigned c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *,uint32_t generation
  * admission (priority/conflicts/hooks/ownership still apply). */
 bool c3_iso_scheduler_native_earliest(uint32_t coarse,uint32_t fine,
     uint8_t prog_delay,uint64_t *out);
+
+/* Refresh independently captured protected intervals before publication.
+ * Only PENDING jobs may become BLOCKED. A conflict with PUBLISHED, ACTIVE or
+ * UNCERTAIN ownership rejects the whole update without changing the model.
+ * BLOCKED jobs are not revived by a later snapshot. Geometry only: caller must
+ * validate ACL identity/freshness and serialize refresh with native submission. */
+bool c3_iso_scheduler_protect(c3_iso_scheduler_t *,uint32_t generation,
+    const c3_iso_sched_block_t *,unsigned blocks,uint64_t now);
