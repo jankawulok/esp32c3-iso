@@ -1,5 +1,6 @@
 #if C3_CIS_RE_ACL_EPOCH_OBSERVE
 #include "c3_acl_epoch.h"
+#include "c3_acl_protection.h"
 #endif
 #include "c3_rx_ring_probe.h"
 #include "c3_bt_probe.h"
@@ -107,6 +108,10 @@ typedef struct {
 #if C3_CIS_RE_ACL_IDENTITY_PROBE
     c3_coex_identity_t identity;
     c3_acl_timing_snapshot_t timing;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    uint32_t epoch_second,epoch_current,epoch_previous,epoch_pass,epoch_fail;
+    uint8_t epoch_window,epoch_previous_invalid;
+#endif
 #endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
     uint8_t freeze_state;
@@ -435,6 +440,30 @@ static void freeze_probe_step(uint16_t handle)
 }
 #endif
 
+#if C3_CIS_RE_ACL_IDENTITY_PROBE && C3_CIS_RE_ACL_EPOCH_OBSERVE
+/* Only the sample task owns this diagnostic scratch; avoid another complete
+ * snapshot on its compact stack. No native writes or scheduler publication. */
+static c3_acl_timing_snapshot_t s_epoch_second;
+static uint32_t s_epoch_previous,s_epoch_pass,s_epoch_fail;
+static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
+{
+    uint32_t c,f,current=0;c3_iso_sched_block_t block;
+    bool captured=c3_coex_acl_timing_capture(handle,&s_epoch_second);
+    record->epoch_second=captured?s_epoch_second.lifecycle_epoch:0;
+    c3_bt_probe_time_read(&c,&f);
+    bool ok=captured && c3_acl_protection_build_tracked(&record->timing,
+        &s_epoch_second,handle,(uint64_t)c*625u+f,2000u,2500u,2500u,&block);
+    bool readable=c3_acl_epoch_current(&current);
+    record->epoch_current=readable?current:0;
+    record->epoch_previous=s_epoch_previous;
+    record->epoch_previous_invalid=readable && s_epoch_previous && current!=s_epoch_previous;
+    record->epoch_window=ok;
+    if(ok)++s_epoch_pass;else ++s_epoch_fail;
+    record->epoch_pass=s_epoch_pass;record->epoch_fail=s_epoch_fail;
+    if(readable)s_epoch_previous=current;
+}
+#endif
+
 static void
 sample_task(void *arg)
 {
@@ -479,6 +508,9 @@ sample_task(void *arg)
             } else {
                 record.identity=record.timing.identity;
                 record.event_counter = record.identity.event_counter;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+                epoch_geometry_sample(handle,&record);
+#endif
             }
 #else
             record.event_counter = connection_event_counter_read(handle);
@@ -561,6 +593,12 @@ log_task(void *arg)
 #endif
                 const c3_coex_identity_t *s = &record.identity;
                 const c3_acl_timing_snapshot_t *t=&record.timing;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+                ESP_LOGI(TAG,"ACL epoch event=%" PRIu32 " first=%" PRIu32 " second=%" PRIu32
+                    " current=%" PRIu32 " previous=%" PRIu32 " old_invalid=%u geometry=%u pass/fail=%" PRIu32 "/%" PRIu32,
+                    record.event_counter,t->lifecycle_epoch,record.epoch_second,record.epoch_current,
+                    record.epoch_previous,record.epoch_previous_invalid,record.epoch_window,record.epoch_pass,record.epoch_fail);
+#endif
                 ESP_LOGI(TAG,"ACL duration hus=%" PRIu32 " stored_min=%" PRIu32 " ECO_calc=%" PRIu32
                     " valid=%u config21=%u update=%08" PRIx32,
                     t->duration_hus,t->minimum_hus,t->eco_formula_hus,t->calculation_valid,

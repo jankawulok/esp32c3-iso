@@ -2258,3 +2258,45 @@ image remains installed, so its completed audio session is stopped. Serial close
 Next: observe real ACL transitions and identify the controller-serialized
 recheck/horizon boundary. Epoch observation still grants no admission; normal
 ACL-idle and partial-acceptance guards remain. Two-BIS+ACL remains UNKNOWN.
+
+
+## Real ACL epoch/window observation, 2026-10-21
+
+Added task-only diagnostic sampling when both ACL identity probe and epoch
+observer are enabled. A static second-snapshot scratch avoids adding a complete
+snapshot to the sampler stack. Each connected sample attempts two coherent
+captures plus tracked geometry conversion with explicit experiment age2000HUS
+and setup/tail2500HUS each. Compact result/tickets/cumulative counters enter
+the existing fixed record ring; normal task logging drains them. It also compares
+the previous sample ticket with current ticket, showing when it is stale. No
+native scheduling, radio-record writes or ACL admission occurs in this helper.
+The guards are observation policy, not qualified safe coexistence margins.
+
+CONFIRMED hardware: C3v0.4 with Debian MT7925 controller28:D0:43:64:23:4D,
+SSH root@192.168.11.224, BlueZ5.82. Two successful ACL connect/hold/disconnect
+cycles, public handle1 reused. C3 connections at7366/20756ms and requested
+disconnects at19165/32164ms. Event counter advanced normally and reset on new
+connection while observer tickets remained newer. Last logged cumulative
+tracked geometry pass/fail231/0; logged later samples showed old_invalid1 and
+first/second/current ticket agreement for successful conversion. This confirms
+observation freshness on the sampled paths, not complete native hook coverage.
+
+48-second startup capture, no observed panic/assert/watchdog/reset or stack
+overflow. Task low-water headroom sampler1140bytes, logger1024bytes. Debian
+reported both connections successful and both requested disconnects completed.
+Full receiver host gate and target build PASS. Identity-diagnostic target emits
+two existing unused-function warnings in player main (receiver_service_entry,
+start_periodic_sync_probe); no compiler errors or new probe warnings.
+No BIS playback or concurrent BIS+ACL was run; identity mode deliberately
+suppresses receiver-owner launch and advertises for the diagnostic ACL.
+
+Pinned dirty IDF/controller unchanged. SHA256:
+- firmware7aa35c2aec8c491a9af63f92e45d8154f160aaa05d6420127ee8934230908dc5
+- serial46a5fbdeb36330cfac1366b5abff19f4113310838ff694a616e991262669c66e
+- Debian transcript a6619124fdc2d12be7dea8f4a4116a7a2ee2cb55081f422b55a0ef709739abc6
+
+Per user instruction no playback restoration: the read-only ACL diagnostic image
+remains installed and advertising; serial closed, Debian disconnected. Next bind
+one independently rechecked concrete ACL window to a controller-serialized BIG
+admission, including protection against later ACL anchors. ROM bypass coverage
+and whole-horizon coverage remain UNKNOWN; normal idle/ownership gates intact.

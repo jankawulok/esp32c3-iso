@@ -550,3 +550,10 @@ The separate no-radio split-reservation fixture and ROM-internal calls remain
 outside that coverage. Observation tickets still grant no native admission.
 A bounded test image stops after its configured run duration; it may remain
 installed between experiments, as requested.
+
+
+Combining `C3_CIS_RE_ACL_IDENTITY_PROBE=ON` and the epoch observer selects a
+read-only ACL diagnostic. It suppresses playback startup, advertises, and samples
+two snapshots plus tracked window geometry; it does not schedule BIS alongside
+ACL. Scratch is static, output uses the existing task-drained ring. Test firmware
+may remain installed between experiments; identity mode will not play audio.
