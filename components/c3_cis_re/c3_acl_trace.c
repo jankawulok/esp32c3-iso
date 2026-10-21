@@ -27,6 +27,15 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#define EPOCH_BEGIN() c3_acl_epoch_transition_begin()
+#define EPOCH_END() c3_acl_epoch_transition_end()
+#else
+#define EPOCH_BEGIN() ((void)0)
+#define EPOCH_END() ((void)0)
+#endif
+
 #define ACL_TRACE_DEPTH 8u
 #define ACL_TRACE_MASK (ACL_TRACE_DEPTH - 1u)
 #define ARB_INSERT_SUMMARY_SLOTS 4u
@@ -308,16 +317,20 @@ trace_event_start(uintptr_t connection_env)
 IRAM_ATTR uintptr_t
 __wrap_r_lld_con_evt_start_cbk_eco(uintptr_t connection_env)
 {
-    return trace_event_start(connection_env);
+    EPOCH_BEGIN();
+    uintptr_t result=trace_event_start(connection_env);
+    EPOCH_END();return result;
 }
 
 IRAM_ATTR uintptr_t
 __wrap_r_lld_con_frm_cbk(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2)
 {
+    EPOCH_BEGIN();
     ORDER(3u,arg1,arg2);
     uintptr_t result = __real_r_lld_con_frm_cbk(arg0, arg1, arg2);
     BUDGET_FRAME(arg0,arg1,arg2);
     ORDER(4u,arg1,arg2);
+    EPOCH_END();
     trace_record_t record = {0};
 
     record.frame.arg0_raw = (uint32_t)arg0;
@@ -497,7 +510,9 @@ __wrap_r_sch_arb_insert(uintptr_t candidate_raw)
         capture_arbiter_object(candidate_raw, insert);
     }
 
+    EPOCH_BEGIN();
     result = __real_r_sch_arb_insert(candidate_raw);
+    EPOCH_END();
 
     if (candidate_raw != 0u) {
         volatile const uint8_t *object =
@@ -578,7 +593,9 @@ __wrap_r_sch_prog_end_isr_hack(uintptr_t arg0_raw)
 IRAM_ATTR uintptr_t
 __wrap_r_sch_arb_remove(uintptr_t target_raw, uintptr_t mode_raw)
 {
+    EPOCH_BEGIN();
     uintptr_t result = __real_r_sch_arb_remove(target_raw, mode_raw);
+    EPOCH_END();
     trace_record_t record = {0};
     record.arb_remove.target_raw = (uint32_t)target_raw;
     record.arb_remove.mode_raw = (uint32_t)mode_raw;

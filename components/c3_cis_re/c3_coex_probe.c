@@ -1,5 +1,8 @@
 #include "c3_coex_identity.h"
 #include "c3_acl_timing.h"
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#endif
 #include "c3_bt_probe.h"
 #include "c3_sync_probe.h"
 #include "esp_cpu.h"
@@ -155,7 +158,15 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
     if(!out || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        !internal((uintptr_t)r_ip_funcs_p,860u))return false;
     c3_acl_timing_snapshot_t s={0};uint8_t flags;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    uint32_t epoch_before,epoch_after;
+    if(!c3_acl_epoch_current(&epoch_before))return false;
+#endif
     if(!capture(handle,&s.identity,&s) || !c3_acl_timing_classify(&s,handle,&flags))return false;
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    if(!c3_acl_epoch_current(&epoch_after) || epoch_before!=epoch_after)return false;
+    s.lifecycle_epoch=epoch_after;
+#endif
     *out=s;return true;
 }
 

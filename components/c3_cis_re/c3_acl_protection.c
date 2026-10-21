@@ -1,4 +1,5 @@
 #include "c3_acl_protection.h"
+#include "c3_acl_epoch.h"
 static uint64_t stamp(uint32_t coarse,uint32_t fine)
 {return (uint64_t)coarse*625u+fine;}
 static uint64_t elapsed(uint64_t after,uint64_t before)
@@ -30,5 +31,17 @@ bool c3_acl_protection_build(const c3_acl_timing_snapshot_t *a,
     uint64_t start=stamp(b->scheduled_coarse,b->scheduled_fine);
     uint64_t guarded=start>=setup?start-setup:C3_ISO_SCHED_WRAP-(setup-start);
     c3_iso_sched_block_t result={guarded,b->duration_hus+setup+tail};
+    *out=result;return true;
+}
+
+bool c3_acl_protection_build_tracked(const c3_acl_timing_snapshot_t *a,
+    const c3_acl_timing_snapshot_t *b,uint16_t handle,uint64_t now,
+    uint32_t age,uint32_t setup,uint32_t tail,c3_iso_sched_block_t *out)
+{
+    uint32_t before,after;c3_iso_sched_block_t result;
+    if(!a || !b || !out || !a->lifecycle_epoch || a->lifecycle_epoch!=b->lifecycle_epoch ||
+       !c3_acl_epoch_current(&before) || before!=a->lifecycle_epoch ||
+       !c3_acl_protection_build(a,b,handle,now,age,setup,tail,&result) ||
+       !c3_acl_epoch_current(&after) || after!=before)return false;
     *out=result;return true;
 }

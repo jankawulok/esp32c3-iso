@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#endif
 #include "c3_rx_ring_probe.h"
 #include "c3_bt_probe.h"
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
@@ -677,15 +680,27 @@ c3_bt_probe_start(void)
 void
 c3_bt_probe_link_up(uint16_t hci_handle)
 {
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
     portENTER_CRITICAL(&s_link_mux);
     s_hci_handle = hci_handle;
     portEXIT_CRITICAL(&s_link_mux);
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
 }
 
 void
 c3_bt_probe_link_down(void)
 {
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
     portENTER_CRITICAL(&s_link_mux);
     s_hci_handle = NO_CONNECTION_HANDLE;
     portEXIT_CRITICAL(&s_link_mux);
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
 }

@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#endif
 #include "c3_rx_ring_probe.h"
 #include "c3_split_radio.h"
 #include "c3_radio_callback_probe.h"
@@ -696,7 +699,7 @@ void IRAM_ATTR c3_radio_callback_probe_claim(uint8_t cursor, uint8_t activity)
     else ++s_retire_bad;
 }
 
-uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object, uintptr_t mode)
+static uintptr_t IRAM_ATTR c3_epoch_r_sch_arb_remove_body(uintptr_t object, uintptr_t mode)
 {
     bool observed = s_in_callback && object == (uintptr_t)lld_test_env && mode == 1u;
     uintptr_t active_before = observed ? *(volatile uint32_t *)(sch_arb_env + 8u) : 0u;
@@ -718,6 +721,18 @@ uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object, uintptr_t mode)
     }
     return av0;
 }
+uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object, uintptr_t mode)
+{
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
+    uintptr_t result=c3_epoch_r_sch_arb_remove_body(object,mode);
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
+    return result;
+}
+
 
 void IRAM_ATTR __wrap_r_lld_rxdesc_free(void)
 {

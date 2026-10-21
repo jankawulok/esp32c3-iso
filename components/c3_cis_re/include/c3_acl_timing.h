@@ -4,6 +4,7 @@
  * fields are copied from evidenced native consumers, without invoking start. */
 typedef struct {
     c3_coex_identity_t identity;
+    uint32_t lifecycle_epoch; /* component observer ticket;0=untracked */
     uint32_t captured_coarse,captured_fine;
     uint32_t scheduled_coarse,scheduled_fine,duration_hus;
     uint32_t start_callback,cancel_callback,frame_callback;

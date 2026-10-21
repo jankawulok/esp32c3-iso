@@ -2156,3 +2156,61 @@ last tested C3v0.4 unchanged; no new hardware test, crash or assert observation.
 
 Final bridge verification: full receiver host gate and warning-free player
 target rebuild PASS. Focused address/undefined-behavior sanitizer run PASS.
+
+
+## Observed lifecycle epoch, 2026-10-21
+
+Added internal defaultOFF `C3_CIS_RE_ACL_EPOCH_OBSERVE`. An atomic32-bit
+component counter packs observed transition generation and nesting depth.
+Entry/exit both invalidate prior tickets; no ticket can be read during nested
+transitions. Unbalanced exit, nesting overflow or generation exhaustion latches
+failure rather than wrapping/reusing an old ticket. Upper24-bit generation is
+finite: long observer runs must handle exhaustion; no automatic reset.
+No callback logging/allocation. This is not a native ABI, controller lock or
+allocator lease.
+
+Observation edges: existing ACL start/frame wrappers, wrapped arbiter
+insert/remove and component probe link-up/down publication. Full trace mode
+uses its current wrappers and requires remove tracing. A lightweight mode uses
+the same previously recovered raw callback ABI without the full trace logger;
+existing playback insert/remove bodies are enclosed so all early returns
+balance the epoch. Linker undefined roots retain these wrappers from the static
+component archive. The non-trace single-ACL callback probe combination is
+rejected to avoid duplicate callback owners.
+
+When enabled, existing ACL timing capture reads tickets before/after capture
+and rejects in-flight/change observations. `lifecycle_epoch=0` means untracked.
+New task-only `c3_acl_protection_build_tracked` requires both snapshots to carry
+the current matching ticket and rechecks after geometry conversion, preserving
+output on failure. Normal geometry-only API remains explicit and unchanged.
+
+CONFIRMED host tests: nested entry/exit, permanent failure on underflow/overflow
+and generation exhaustion, unchanged output on unreadable ticket, refusal during
+transition and after a completed transition, and successful tracked conversion.
+Full receiver host gate and focused ASan/UBSan PASS. Observer-enabled actual
+playback target build PASS; linked start/frame wrappers are in IRAM at
+403882b0/403882ce for this build; atomic compare-exchange helper is also in IRAM
+(4039715c). These addresses are build results, not native ABI constants.
+
+Build investigation: enabling full trace in the playback configuration hit
+existing mutually incompatible profile prerequisites; those gates were not
+relaxed. A separate minimal compile harness then exposed an unrelated existing
+`c3_bis_handoff.c` maybe-uninitialized warning in its unsupported all-features-off
+profile; no runtime test or workaround was attempted there. The qualified
+playback configuration with lightweight observation built successfully. Initial
+link failure from archive extraction was fixed with explicit wrapper roots.
+
+UNKNOWN coverage: ROM-internal calls and explicit `__real_` calls can bypass
+link wrappers, including current split backend native calls. Two matching
+tickets do not serialize native submission, prevent a later ACL transition or
+cover subsequent periodic ACL anchors. Therefore this observer is diagnostic
+invalidation only: NO normal ACL-idle gate or native ownership check was relaxed,
+and no live two-BIS+ACL admission is enabled. Next measure covered vs bypassed
+lifecycle edges and establish controller-side serialization/horizon coverage
+before consuming a protected window in native submission.
+
+No flash or hardware run in this step; installed image untouched. IDF/controller
+pins and last tested C3v0.4 unchanged. No observed runtime crash/assert test here.
+
+Final default-observer-OFF playback rebuild PASS; no compiler warnings/errors.
+Observer remains opt-in; no firmware was flashed.

@@ -1,4 +1,5 @@
 #include "c3_acl_protection.h"
+#include "c3_acl_epoch.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,5 +39,14 @@ int main(void)
     a.scheduled_coarse=0;a.scheduled_fine=100;b=a;b.captured_coarse=0;b.captured_fine=10;
     assert(c3_acl_protection_build(&a,&b,1,20,100,200,0,&out));
     assert(out.start_hus==C3_ISO_SCHED_WRAP-100 && out.duration_hus==2200);
+    a=fixture();b=a;
+    assert(!c3_acl_protection_build_tracked(&a,&b,1,62700,500,1000,500,&out));
+    assert(c3_acl_epoch_current(&a.lifecycle_epoch));b.lifecycle_epoch=a.lifecycle_epoch;
+    assert(c3_acl_protection_build_tracked(&a,&b,1,62700,500,1000,500,&out));
+    saved=out;c3_acl_epoch_transition_begin();
+    assert(!c3_acl_protection_build_tracked(&a,&b,1,62700,500,1000,500,&out));
+    c3_acl_epoch_transition_end();
+    assert(!c3_acl_protection_build_tracked(&a,&b,1,62700,500,1000,500,&out));
+    assert(!memcmp(&out,&saved,sizeof(out)));
     puts("ACL protection: PASS");
 }

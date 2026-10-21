@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+#include "c3_acl_epoch.h"
+#endif
 #include "c3_rx_record_re.h"
 #if C3_CIS_RE_RX_SPARSE_BACKING_PLAN
 #include "c3_rx_backing_plan.h"
@@ -2011,7 +2014,7 @@ static uintptr_t IRAM_ATTR observed_insert(uintptr_t candidate)
     return __real_r_sch_arb_insert(candidate);
 }
 
-IRAM_ATTR uintptr_t __wrap_r_sch_arb_insert(uintptr_t candidate)
+static IRAM_ATTR uintptr_t c3_epoch_r_sch_arb_insert_body(uintptr_t candidate)
 {
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     unsigned local_retries=0u;
@@ -2280,6 +2283,18 @@ replan_local_empty:
 #endif
     return observed_insert(candidate);
 }
+uintptr_t IRAM_ATTR __wrap_r_sch_arb_insert(uintptr_t candidate)
+{
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_begin();
+#endif
+    uintptr_t result=c3_epoch_r_sch_arb_insert_body(candidate);
+#if C3_CIS_RE_ACL_EPOCH_OBSERVE
+    c3_acl_epoch_transition_end();
+#endif
+    return result;
+}
+
 
 void c3_rx_param_probe_log(void)
 {

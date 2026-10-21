@@ -1154,3 +1154,24 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE=$<BOOL:${C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE}>)
 
 target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_protection.c")
+
+option(C3_CIS_RE_ACL_EPOCH_OBSERVE "Observe ACL lifecycle invalidation (not admission)" OFF)
+if(C3_CIS_RE_ACL_EPOCH_OBSERVE)
+    if(CONFIG_C3_CIS_RE_ACL_TRACE AND NOT CONFIG_C3_CIS_RE_ARB_REMOVE_TRACE)
+        message(FATAL_ERROR "ACL trace epoch observation requires arbiter-remove tracing")
+    endif()
+    if(NOT CONFIG_C3_CIS_RE_ACL_TRACE AND C3_CIS_RE_ACL_BIS_SINGLE_PROBE)
+        message(FATAL_ERROR "Epoch-only ACL callbacks do not combine with single-ACL callback probe")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch_hooks.c")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_lld_con_evt_start_cbk_eco" "-Wl,--wrap=r_lld_con_frm_cbk"
+        "-Wl,--wrap=r_sch_arb_insert" "-Wl,--wrap=r_sch_arb_remove"
+        "-Wl,--undefined=__wrap_r_lld_con_evt_start_cbk_eco"
+        "-Wl,--undefined=__wrap_r_lld_con_frm_cbk"
+        "-Wl,--undefined=__wrap_r_sch_arb_insert"
+        "-Wl,--undefined=__wrap_r_sch_arb_remove")
+endif()
+target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch.c")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_EPOCH_OBSERVE=$<BOOL:${C3_CIS_RE_ACL_EPOCH_OBSERVE}>)

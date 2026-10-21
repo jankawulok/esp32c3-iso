@@ -533,3 +533,12 @@ ACL timing observations into one guarded scheduler interval. This is geometry,
 not an allocator lease or admission permission. It is not connected to normal
 split dispatch; callers must independently provide controller serialization,
 lifecycle invalidation and coverage of later ACL events before live use.
+
+
+`C3_CIS_RE_ACL_EPOCH_OBSERVE` defaultsOFF. It adds lifecycle observation tickets
+and lightweight ACL callback wrappers, or reuses the full trace wrappers when
+configured. The single-ACL non-trace callback probe is incompatible. An epoch
+is NOT a scheduler lock: direct/ROM-internal calls can bypass observation.
+`c3_acl_protection_build_tracked` only adds diagnostic freshness checks; it
+must not bypass normal ACL-idle or native ownership admission guards. Counter
+exhaustion permanently invalidates tickets until reboot. No public ISO API change.
