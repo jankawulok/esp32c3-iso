@@ -526,3 +526,10 @@ and control; exact group binding accounts omitted jobs without native removal.
 `C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE` defaultsOFF and is only a synthetic protected
 window test. Keep it OFF for normal playback. This does not enable the normal
 player's ACL coexistence or relax partial-acceptance ownership guards.
+
+
+Internal task-only `c3_acl_protection_build` converts two matching fresh native
+ACL timing observations into one guarded scheduler interval. This is geometry,
+not an allocator lease or admission permission. It is not connected to normal
+split dispatch; callers must independently provide controller serialization,
+lifecycle invalidation and coverage of later ACL events before live use.

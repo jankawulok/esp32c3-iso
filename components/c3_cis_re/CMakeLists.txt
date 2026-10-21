@@ -1152,3 +1152,5 @@ if(C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE AND (NOT C3_CIS_RE_ACL_BIS_SINGLE_PROBE OR 
     message(FATAL_ERROR "Late planning probe requires the bounded BIS/ACL audio diagnostic")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE=$<BOOL:${C3_CIS_RE_ACL_BIS_LATE_PLAN_PROBE}>)
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_protection.c")

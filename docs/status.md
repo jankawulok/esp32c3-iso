@@ -2122,3 +2122,37 @@ unlimited run was not stopped for a final cleanup receipt. Serial closed.
 Installed firmware SHA256
 d4faa6eacd6ef71e2b05d5e30e90340b639aa32a8cb2a9e30b434cbb4daefd6c;
 capturebc6c0264978ca27185699f42bd2b21e051fa413ebf2e5f2e88b0fd46951cbf54.
+
+
+## ACL snapshot to protected-window bridge, 2026-10-21
+
+Added internal task-only `c3_acl_protection_build`, using existing evidence-backed
+ACL recording formats and classifier. Two snapshots must bind the same link,
+record, event counter, access address, CRC, PHY, control, concrete scheduled
+window, duration, priority/state and callbacks. Both must have identical known
+arbiter attribution, including pending/active/secondary ownership; an attribution
+transition is rejected. Clock samples and current time must advance within an
+explicit bounded age modulo controller wrap. No periodic anchor extrapolation.
+The output is one guarded component scheduler interval; failure preserves output.
+Guard and age values are experiment policy, not hardware timing constants.
+
+CONFIRMED host coverage: valid conversion, exact guard arithmetic, time wrap,
+stale/reversed samples, identity/event/time/duration/callback/PHY changes and
+arbiter-attribution transitions. Focused ASan/UBSan PASS. No undocumented native
+layout/prototype was added, no RF/PHY/MMIO writes and no callback changes.
+
+IMPORTANT integration limit: this task-only converter is not wired to live
+split admission. Matching snapshots cannot lock native scheduling or invalidate
+on subsequent ACL start/rescheduling/disconnection. A concrete native event
+also does not establish future recurring ACL windows. Until controller-side
+serialization and an epoch invalidation contract are established, conversion
+is geometry only and the normal ACL-idle gate remains. Next use the existing
+ACL lifecycle trace to establish that invalidation/recheck boundary; do not
+publish two-BIS jobs based on a task snapshot alone. No new radio claim.
+
+Per user instruction, future test firmware need not be restored to normal
+between experiments. This step performs no flash. Pinned IDF/controller and
+last tested C3v0.4 unchanged; no new hardware test, crash or assert observation.
+
+Final bridge verification: full receiver host gate and warning-free player
+target rebuild PASS. Focused address/undefined-behavior sanitizer run PASS.
