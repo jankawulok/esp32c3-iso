@@ -62,6 +62,18 @@ static bool self_test(void)
     CHECK(c3_iso_scheduler_load(&model,1,requests,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
     CHECK(!c3_iso_scheduler_load(&model,UINT32_MAX,requests,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
     CHECK(c3_iso_scheduler_peek(&model,C3_ISO_SCHED_WRAP-2000,2875,&selected) && selected.token==4);
+    fixture(10000);model=(c3_iso_scheduler_t){0};
+    CHECK(c3_iso_scheduler_load(&model,1,requests,7,NULL,0,7000,2875));
+    CHECK(c3_iso_scheduler_peek(&model,7000,2875,&selected) && selected.token==1);
+    CHECK(!c3_iso_scheduler_publish_at(&model,1,1,7126,2875));
+    CHECK(model.entries[0].state==C3_ISO_JOB_EXPIRED);
+    CHECK(c3_iso_scheduler_peek(&model,7126,2875,&selected) && selected.token==2);
+    CHECK(c3_iso_scheduler_publish_at(&model,1,2,9521,2875));
+    CHECK(!c3_iso_scheduler_publish_at(&model,1,2,9521,2875));
+    CHECK(c3_iso_scheduler_uncertain(&model,1,2));
+    saved=model;
+    CHECK(!c3_iso_scheduler_publish_at(&model,1,3,0,2875));
+    CHECK(!memcmp(&model,&saved,sizeof model));
     ESP_LOGI(TAG,"on-device policy self-test PASS checks=%u elapsed_us=%" PRId64 " scheduler_bytes=%u model_only=1",
         checks,esp_timer_get_time()-start,(unsigned)sizeof(model));
     return true;

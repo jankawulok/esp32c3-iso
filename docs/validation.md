@@ -2072,3 +2072,27 @@ to hardware. Target build and focused ASan/UBSan host tests pass. New tests
 exercise exact lead, one-HUS lateness, time advancing after selection, duplicate
 publication, uncertain-state immutability and wrap. This new gate is not wired
 to live dispatch and is not in the installed diagnostic image.
+
+## Fresh-publication gate device check, 2026-10-21
+
+CONFIRMED: diagnostic firmware with ten additional startup checks passed all
+40 checks on C3v0.4 in997us. The added checks execute the production
+`publish_at` gate: selection then lateness, later-copy survival, exact lead,
+duplicate publication and uncertain-owner immutability. Target build and
+focused sanitizer host test passed. No radio dispatch policy was changed.
+
+A45-second capture reached4,203 valid SDUs/BIS, loss0/0, decoder errors0,
+I2S drops/errors0, one startup underrun that stayed flat, and no native split
+reject/fault. Later-copy recovery reached33/48. Startup still reported15
+skipped logical events. No observed assert/watchdog/unexpected reset.
+Replay accepted307 snapshots, one had no future opportunity,306 retained
+later opportunities after expiration of the first. Maximum task-side elapsed
+replay11,951us includes possible preemption; minimum free stack2,192 bytes.
+This is model execution alongside native scheduling, not custom radio dispatch.
+
+Installed firmware SHA256:
+`15c7f02ed5004c02ba111de5fe70e815c04434404f7b569ee2cf393a9cdd713f`.
+Capture SHA256:
+`39e9a737316e0511b5bb96bea002e774f94515c989aa65307a86dc404f9e2fb3`.
+IDF/controller pin unchanged. Serial closed; diagnostic image remains installed.
+Next remains first-eligible group preparation and guarded backend submission.
