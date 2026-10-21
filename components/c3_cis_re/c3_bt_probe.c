@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+#include "c3_acl_controller_preflight.h"
+#endif
 #if C3_CIS_RE_ACL_EPOCH_OBSERVE
 #include "c3_acl_epoch.h"
 #include "c3_acl_protection.h"
@@ -475,6 +478,15 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     bool fits=ok && ready && c3_acl_protection_before_anchor(&s_epoch_model,1,
         &record->timing,&s_epoch_second,handle,now,2000u,2500u,2500u,3075u);
     record->epoch_preflight=fits;
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+    if(fits && c3_acl_controller_preflight_offer(handle,&s_epoch_second,&s_epoch_model)) {
+#if C3_CIS_RE_ACL_PREFLIGHT_WAKE
+        /* Supported read-only HCI RSSI roundtrip from this normal task. Merely
+         * prompt controller work; failure does not cancel/reuse the mailbox. */
+        (void)c3_coex_acl_barrier(handle);
+#endif
+    }
+#endif
     if(fits)++s_epoch_fit;else ++s_epoch_unfit;
     record->epoch_fit=s_epoch_fit;record->epoch_unfit=s_epoch_unfit;
     if(readable)s_epoch_previous=current;
@@ -615,6 +627,9 @@ log_task(void *arg)
                     " current=%" PRIu32 " previous=%" PRIu32 " old_invalid=%u geometry=%u pass/fail=%" PRIu32 "/%" PRIu32,
                     record.event_counter,t->lifecycle_epoch,record.epoch_second,record.epoch_current,
                     record.epoch_previous,record.epoch_previous_invalid,record.epoch_window,record.epoch_pass,record.epoch_fail);
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+                c3_acl_controller_preflight_drain();
+#endif
                 ESP_LOGI(TAG,"ACL preflight synthetic=%u fit/unfit=%" PRIu32 "/%" PRIu32 " native_calls=0",
                     record.epoch_preflight,record.epoch_fit,record.epoch_unfit);
 #endif

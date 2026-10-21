@@ -1,4 +1,7 @@
 #include "c3_controller_poll_probe.h"
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+#include "c3_acl_controller_preflight.h"
+#endif
 #include "c3_sync_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -47,6 +50,9 @@ void IRAM_ATTR __wrap_r_rwip_schedule(void)
     /* Native polling may occur around cache-off flash operations. All optional
      * task/snapshot helpers below require cache; skip without consuming request. */
     if(!spi_flash_cache_enabled())return;
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+    if(!xPortInIsrContext())c3_acl_controller_preflight_poll();
 #endif
     if(xPortInIsrContext() || !atomic_load_explicit(&pending,memory_order_acquire))return;
     unsigned expected=0u;

@@ -2347,3 +2347,62 @@ a lock or grant a radio lease; there is no native submission after this test's
 check. It is not connected to normal split admission and does not relax idle or
 partial-acceptance guards. Next bind these checks to an evidenced controller
 execution point and preserve the native ACL backing across receiver setup.
+
+
+## Controller-task serialized read-only recheck, 2026-10-22
+
+Added defaultOFF `C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT`, requiring identity/epoch
+and controller-poll observers. One fixed software mailbox copies a prepared
+snapshot/model from the sampler, consumes it once after native `r_rwip_schedule`
+dispatch, and publishes a compact result to the logger. State progression is
+EMPTY/WRITING/READY/RUNNING/DONE/EMPTY; busy offers are counted, not overwritten.
+No callback logging/allocation, scheduler insertion, RF programming or native
+ownership change. The callback rechecks epoch and captures fresh native ACL
+state under one FreeRTOS critical section, then evaluates the existing whole-
+batch before-anchor predicate. It preserves stock dispatch exactly once and
+skips during cache-off/ISR contexts using the existing poll guard.
+
+CONFIRMED passive test on C3v0.4 + Debian MT7925:14 controller checks ran on
+btController but all were stale and rejected before capture. Delay11..46 ticks
+at FreeRTOS1000Hz (11..46ms), cycles1187..1793. Passive polling is not a prompt
+notification and cannot satisfy the current1ms snapshot-age bound. No gate was
+relaxed to make this test pass.
+
+Added defaultOFF `C3_CIS_RE_ACL_PREFLIGHT_WAKE` diagnostic alternative: after a
+successful offer only, the normal sampler invokes the existing read-only HCI
+RSSI roundtrip (`ble_gap_conn_rssi` through `c3_coex_acl_barrier`). Never called
+from controller/ISR context. This prompts native controller work without taking
+vendor-offload signal1, which is coexistence-owned in this configuration.
+A failed HCI request does not reclaim/cancel a mailbox; normal controller drain
+still owns it. The HCI roundtrip is not a scheduling lock or admission receipt.
+
+CONFIRMED prompted hardware test:16/16 checks ran in btController, all captured
+fresh state and passed, with0 tick delay and unchanged epoch across the critical
+check. One ACL connect/hold/requested-disconnect; no observed panic/assert/reset,
+watchdog or stack overflow. Observed critical-check cost7021..14883cycles at
+160MHz with PM disabled (~43.9..93.0us); not a WCET bound. Sampler minimum
+headroom992bytes, logger928bytes; controller stack headroom not measured.
+Busy-offer counts are diagnostic mailbox backpressure, NOT lost audio packets.
+No BIS playback or native arbiter submission was attempted in either run.
+
+New host mailbox protocol test compiles actual mailbox code against explicit
+controller/clock/capture/predicate substitutes. Covers copied caller storage,
+backpressure, ISR deferral, exactly-once consumption/drain, stale refusal before
+capture, epoch change during capture and critical-section entry/exit around
+checks. It does not test native serialization. Full receiver host gate and
+focused ASan/UBSan PASS; both diagnostic target builds PASS. Native ABI and
+public official ISO headers unchanged. Pinned dirty IDF/controller unchanged.
+
+SHA256:
+- installed prompted firmware7be434a756c3c7231bb2cce33ebdc46f495be45e2b7269a3b9e8e8e1d873d276
+- passive serial330aeb488d5d245bb6df6a53a0ff6e6e5a32ed0b2249a388a3f83e45c3f0c063
+- prompted serial08e2158aef565552b7fb32dab8b65cb375c6099f249d0f6e72e6bc0e236a1477
+- passive Debian4ced5985f4a1b2983c1bddd1802491c2f5924aee2f36f85c370360a7e192e8ec
+- prompted Debian4196a30c9e79477294a4522b426c030ede48f0d662a68f74c2b2dc4441e17840
+
+Diagnostic image remains installed/advertising, no normal playback restoration;
+serial closed and Debian disconnected. UNKNOWN: full ROM bypass coverage,
+controller stack/WCET and native submission at this boundary. Next run one
+bounded no-radio native scheduler experiment after the same recheck, with
+independent acceptance/retirement receipts; do not jump to two-BIS RF submission.
+The normal ACL-idle and partial-acceptance guards remain intact.

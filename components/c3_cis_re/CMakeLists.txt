@@ -1175,3 +1175,20 @@ endif()
 target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch.c")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_EPOCH_OBSERVE=$<BOOL:${C3_CIS_RE_ACL_EPOCH_OBSERVE}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT "Read-only controller-task ACL preflight mailbox" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT)
+    if(NOT C3_CIS_RE_ACL_EPOCH_OBSERVE OR NOT C3_CIS_RE_ACL_IDENTITY_PROBE OR NOT C3_CIS_RE_CONTROLLER_POLL_PROBE)
+        message(FATAL_ERROR "Controller preflight requires epoch, identity and controller poll observers")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_controller_preflight.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT}>)
+
+option(C3_CIS_RE_ACL_PREFLIGHT_WAKE "Diagnostic read-only HCI RSSI kick after mailbox offer" OFF)
+if(C3_CIS_RE_ACL_PREFLIGHT_WAKE AND NOT C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT)
+    message(FATAL_ERROR "Preflight HCI kick requires controller preflight")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_PREFLIGHT_WAKE=$<BOOL:${C3_CIS_RE_ACL_PREFLIGHT_WAKE}>)

@@ -564,3 +564,13 @@ selected jobs must finish before the guarded next concrete ACL anchor and within
 one10ms horizon. It rejects active/queued observations and stale tickets. Caller
 serialization is a prerequisite, not supplied by the function. The diagnostic
 uses synthetic plans only; it does not authorize normal BIS+ACL scheduling.
+
+
+Optional `C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT` sends a copied synthetic plan through
+one fixed mailbox to the existing controller poll wrapper. Its critical-section
+recheck is diagnostic only and never inserts an arbiter node. It requires the
+identity/epoch/poll observers. Optional `C3_CIS_RE_ACL_PREFLIGHT_WAKE` prompts
+processing via a supported read-only HCI RSSI roundtrip from the normal sampler;
+it does not claim the coexistence offload slot. Both defaultOFF. Passive polling
+was too slow in the tested profile; prompted checks passed a bounded real-ACL
+run. No normal BIS+ACL permission or continuous timing guarantee follows.
