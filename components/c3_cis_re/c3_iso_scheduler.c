@@ -1,0 +1,129 @@
+#include "c3_iso_scheduler.h"
+#include <stddef.h>
+
+static int64_t delta(uint64_t a,uint64_t b)
+{
+    uint64_t d=(a+C3_ISO_SCHED_WRAP-b)%C3_ISO_SCHED_WRAP;
+    return d>=C3_ISO_SCHED_WRAP/2u?(int64_t)d-(int64_t)C3_ISO_SCHED_WRAP:(int64_t)d;
+}
+static bool interval(uint64_t start,uint32_t duration,uint64_t now)
+{
+    if(start>=C3_ISO_SCHED_WRAP || duration<625u || duration>400000u)return false;
+    int64_t d=delta(start,now);
+    return d>-(int64_t)(C3_ISO_SCHED_WRAP/2u) &&
+        d+(int64_t)duration<(int64_t)(C3_ISO_SCHED_WRAP/2u);
+}
+static bool overlaps(uint64_t a,uint32_t al,uint64_t b,uint32_t bl,uint64_t now)
+{
+    int64_t x=delta(a,now),y=delta(b,now);
+    return x<y+(int64_t)bl && y<x+(int64_t)al;
+}
+static c3_iso_sched_entry_t *find(c3_iso_scheduler_t *s,uint32_t g,uint32_t token)
+{
+    if(!s || s->generation!=g || !g || !token || s->count>C3_ISO_SCHED_CAPACITY)return NULL;
+    for(unsigned i=0;i<s->count;++i)if(s->entries[i].request.token==token)return &s->entries[i];
+    return NULL;
+}
+bool c3_iso_scheduler_native_earliest(uint32_t c,uint32_t f,uint8_t delay,uint64_t *out)
+{
+    if(!out || c>0x0fffffffu || f>624u)return false;
+    *out=((uint64_t)c*625u+f+(uint32_t)delay*625u+1000u)%C3_ISO_SCHED_WRAP;
+    return true;
+}
+bool c3_iso_scheduler_load(c3_iso_scheduler_t *s,uint32_t g,
+    const c3_iso_sched_request_t *r,unsigned count,
+    const c3_iso_sched_block_t *b,unsigned blocks,uint64_t now,uint32_t lead)
+{
+    if(!s || !g || (s->generation && (uint32_t)(g-s->generation)>=0x80000000u) ||
+       g==s->generation || !r || !count || count>C3_ISO_SCHED_CAPACITY ||
+       blocks>C3_ISO_SCHED_BLOCKS || (blocks && !b) || now>=C3_ISO_SCHED_WRAP ||
+       s->count>C3_ISO_SCHED_CAPACITY)return false;
+    /* One live radio: do not prepare another batch over any unresolved owner. */
+    for(unsigned i=0;i<s->count;++i)
+        if(s->entries[i].state<C3_ISO_JOB_PENDING || s->entries[i].state>C3_ISO_JOB_UNCERTAIN ||
+           s->entries[i].state==C3_ISO_JOB_PUBLISHED || s->entries[i].state==C3_ISO_JOB_ACTIVE ||
+           s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    for(unsigned j=0;j<blocks;++j)if(!interval(b[j].start_hus,b[j].duration_hus,now))return false;
+    c3_iso_scheduler_t next={.generation=g,.count=(uint8_t)count};
+    for(unsigned i=0;i<count;++i) {
+        if(!r[i].token || r[i].bis>2u || r[i].copy>2u || (!r[i].bis && r[i].copy) ||
+           r[i].payload_count>=(UINT64_C(1)<<39) ||
+           !interval(r[i].start_hus,r[i].duration_hus,now))return false;
+        for(unsigned j=0;j<i;++j)
+            if(r[i].token==r[j].token ||
+               (r[i].bis==r[j].bis && r[i].copy==r[j].copy && r[i].payload_count==r[j].payload_count) ||
+               overlaps(r[i].start_hus,r[i].duration_hus,r[j].start_hus,r[j].duration_hus,now))return false;
+        next.entries[i].request=r[i];next.entries[i].state=C3_ISO_JOB_PENDING;
+        if(delta(r[i].start_hus,now)<(int64_t)lead)next.entries[i].state=C3_ISO_JOB_EXPIRED;
+        else for(unsigned j=0;j<blocks;++j)
+            if(overlaps(r[i].start_hus,r[i].duration_hus,b[j].start_hus,b[j].duration_hus,now)) {
+                next.entries[i].state=C3_ISO_JOB_BLOCKED;break;
+            }
+    }
+    *s=next;return true;
+}
+bool c3_iso_scheduler_peek(c3_iso_scheduler_t *s,uint64_t now,uint32_t lead,c3_iso_sched_request_t *out)
+{
+    if(!s || !out || !s->generation || s->count>C3_ISO_SCHED_CAPACITY || now>=C3_ISO_SCHED_WRAP)return false;
+    for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    c3_iso_sched_entry_t *best=NULL;int64_t best_delta=0;
+    for(unsigned i=0;i<s->count;++i) {
+        c3_iso_sched_entry_t *e=&s->entries[i];
+        if(e->state!=C3_ISO_JOB_PENDING)continue;
+        int64_t d=delta(e->request.start_hus,now);
+        if(d<(int64_t)lead){e->state=C3_ISO_JOB_EXPIRED;continue;}
+        if(!best || d<best_delta || (d==best_delta &&
+           (e->request.priority>best->request.priority ||
+            (e->request.priority==best->request.priority && e->request.token<best->request.token)))) {
+            best=e;best_delta=d;
+        }
+    }
+    if(!best)return false;
+    *out=best->request;return true;
+}
+bool c3_iso_scheduler_publish(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || e->state!=C3_ISO_JOB_PENDING)return false;
+    for(unsigned i=0;i<s->count;++i)if(s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    e->state=C3_ISO_JOB_PUBLISHED;return true;
+}
+bool c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || e->state!=C3_ISO_JOB_PUBLISHED)return false;
+    for(unsigned i=0;i<s->count;++i)
+        if(s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    e->state=C3_ISO_JOB_ACTIVE;return true;
+}
+bool c3_iso_scheduler_uncertain(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || (e->state!=C3_ISO_JOB_PENDING && e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE))return false;
+    e->state=C3_ISO_JOB_UNCERTAIN;return true;
+}
+bool c3_iso_scheduler_retire(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,bool receipt)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || !receipt || (e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE &&
+                         e->state!=C3_ISO_JOB_UNCERTAIN))return false;
+    e->state=C3_ISO_JOB_RETIRED;return true;
+}
+bool c3_iso_scheduler_cancel(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || e->state!=C3_ISO_JOB_PENDING)return false;
+    e->state=C3_ISO_JOB_CANCELED;return true;
+}
+unsigned c3_iso_scheduler_cancel_copies(c3_iso_scheduler_t *s,uint32_t g,uint8_t bis,uint64_t payload)
+{
+    if(!s || s->generation!=g || !g || bis<1u || bis>2u || s->count>C3_ISO_SCHED_CAPACITY)return 0;
+    unsigned count=0;
+    for(unsigned i=0;i<s->count;++i) {
+        c3_iso_sched_entry_t *e=&s->entries[i];
+        if(e->state==C3_ISO_JOB_PENDING && e->request.bis==bis && e->request.payload_count==payload) {
+            e->state=C3_ISO_JOB_CANCELED;++count;
+        }
+    }
+    return count;
+}

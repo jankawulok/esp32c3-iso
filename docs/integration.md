@@ -496,3 +496,11 @@ The default-OFF mono ACL/BIS audio diagnostic can request either30ms(default,
 Other values fail configuration. This is an example diagnostic preference;
 the central may reject it. It changes neither the fixed radio guards nor normal
 stereo's ACL-idle requirement. Actual accepted interval is logged.
+
+
+The internal `c3_iso_scheduler` core is an offline/task-side replacement policy
+under development. It is compiled but not connected to native radio dispatch;
+applications continue to use official ISO headers. It does not enable production
+ACL coexistence. `C3_CIS_RE_SPLIT_INSERT_TRACE` defaultsOFF and only captures one
+native split insertion failure for task logging;its timing overhead must be
+considered. See [custom scheduler contracts](reverse_engineering/custom_scheduler.md).

@@ -1776,3 +1776,25 @@ late). No ownership bypass attempted. Full hard reset recovered same image;
 40s capture reached4600valid/BIS,lost0/0,decode_errors0,radiofault0. Serial closed.
 This remains unfixed. Next priority is a failed-insertion timing/ownership
 snapshot before extending the split scheduler to ACL. Details/hashes in report.
+
+
+## 2026-10-21 — Custom scheduler reconstruction and first core
+
+REA6.7.0 native adapter rejected relocatable RISC-V object;direct installed
+Ghidra12.1.4 headless fallback succeeded,checked against objdump/readelf. New
+confirmed native insert reference:now + rwip_prog_delay*625 +1000HUS. At delay3
+this is1.4375ms;late insertion remains an unproven cause of the saved-player fault.
+
+Implemented internal plain-C fixed8-entry ISO scheduler core:two BIS/three copies
+and control,protected ACL ranges,expired-opportunity selection,independent copy
+cancellation,generation/token checks and fail-closed uncertain ownership. It is
+host-tested policy,NOT yet the native radio scheduler or a full arbiter clone.
+Exact native lead helper and first-copy-late/two-BIS geometry cases pass ASan/
+UBSan. Integrated host gatePASS. Normal and opt-in trace-enabled buildsPASS.
+Prepared one-shot split insertion-refusal capture;task logging only,no forced
+reuse. Trace disabled again in both caches. No flashing/live dispatch/rejection
+reproduction in this phase;running board firmware unchanged.
+
+Next implement and qualify the native dispatch adapter,including preparation
+when slot0 is skipped,asynchronous cancellation and partial-acceptance retirement.
+[Contracts,hashes and implementation boundaries](reverse_engineering/custom_scheduler.md).

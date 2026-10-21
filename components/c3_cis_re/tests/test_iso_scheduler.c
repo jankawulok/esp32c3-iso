@@ -1,0 +1,82 @@
+#include "c3_iso_scheduler.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static void requests(c3_iso_sched_request_t r[7],uint64_t first)
+{
+    for(unsigned i=0;i<7;++i)r[i]=(c3_iso_sched_request_t){
+        .start_hus=(first+i*3000u)%C3_ISO_SCHED_WRAP,.payload_count=100,
+        .duration_hus=2000,.token=i+1,.bis=i<6?i/3u+1u:0u,
+        .copy=i<6?i%3u:0u,.priority=5};
+}
+int main(void)
+{
+    uint64_t ref=99;
+    assert(c3_iso_scheduler_native_earliest(10,0,3,&ref) && ref==6250+2875);
+    assert(c3_iso_scheduler_native_earliest(0x0fffffff,624,3,&ref) && ref==2874);
+    assert(!c3_iso_scheduler_native_earliest(0,625,3,&ref) && ref==2874);
+    assert(!c3_iso_scheduler_native_earliest(0x10000000,0,3,&ref));
+    c3_iso_scheduler_t s={0};c3_iso_sched_request_t r[7],out={0};requests(r,10000);
+    c3_iso_sched_block_t b={10000,2000};
+    assert(c3_iso_scheduler_load(&s,1,r,7,&b,1,7000,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_BLOCKED);
+    assert(c3_iso_scheduler_peek(&s,7000,2875,&out) && out.token==2);
+    assert(c3_iso_scheduler_publish(&s,1,2));
+    assert(!c3_iso_scheduler_cancel(&s,1,2));
+    assert(!c3_iso_scheduler_activate(&s,2,2));
+    assert(c3_iso_scheduler_activate(&s,1,2));
+    assert(c3_iso_scheduler_cancel_copies(&s,1,1,100)==1);
+    assert(s.entries[2].state==C3_ISO_JOB_CANCELED && s.entries[3].state==C3_ISO_JOB_PENDING);
+    c3_iso_scheduler_t saved=s;
+    assert(!c3_iso_scheduler_load(&s,2,r,7,NULL,0,7000,2875) && !memcmp(&s,&saved,sizeof s));
+    assert(!c3_iso_scheduler_retire(&s,1,2,false));
+    assert(c3_iso_scheduler_retire(&s,1,2,true));
+    assert(!c3_iso_scheduler_retire(&s,1,2,true));
+    assert(c3_iso_scheduler_load(&s,2,r,7,NULL,0,7000,2875));
+    assert(c3_iso_scheduler_peek(&s,12000,2875,&out) && out.token==3);
+    assert(s.entries[0].state==C3_ISO_JOB_EXPIRED && s.entries[1].state==C3_ISO_JOB_EXPIRED);
+    assert(c3_iso_scheduler_uncertain(&s,2,3));
+    saved=s;out.token=99;
+    assert(!c3_iso_scheduler_peek(&s,12000,2875,&out) && out.token==99);
+    assert(!c3_iso_scheduler_publish(&s,2,4));
+    assert(!c3_iso_scheduler_load(&s,3,r,7,NULL,0,12000,2875) && !memcmp(&s,&saved,sizeof s));
+    assert(c3_iso_scheduler_retire(&s,2,3,true));
+    assert(c3_iso_scheduler_publish(&s,2,4) && c3_iso_scheduler_activate(&s,2,4));
+    assert(c3_iso_scheduler_publish(&s,2,5) && !c3_iso_scheduler_activate(&s,2,5));
+    assert(c3_iso_scheduler_retire(&s,2,4,true) && c3_iso_scheduler_retire(&s,2,5,true));
+    assert(c3_iso_scheduler_load(&s,3,r,7,NULL,0,7000,2875));
+    saved=s;r[1].token=r[0].token;
+    assert(!c3_iso_scheduler_load(&s,4,r,7,NULL,0,7000,2875) && !memcmp(&s,&saved,sizeof s));
+    requests(r,10000);r[1].start_hus=11000;
+    assert(!c3_iso_scheduler_load(&s,4,r,7,NULL,0,7000,2875));
+    requests(r,10000);r[0].duration_hus=624;
+    assert(!c3_iso_scheduler_load(&s,4,r,7,NULL,0,7000,2875));
+    requests(r,C3_ISO_SCHED_WRAP-5000);
+    s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&s,UINT32_MAX,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(c3_iso_scheduler_peek(&s,C3_ISO_SCHED_WRAP-2000,2875,&out) && out.token==3);
+    assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(!c3_iso_scheduler_load(&s,UINT32_MAX,r,7,NULL,0,C3_ISO_SCHED_WRAP-8000,2875));
+    b=(c3_iso_sched_block_t){C3_ISO_SCHED_WRAP-2500,5000};
+    assert(c3_iso_scheduler_load(&s,2,r,7,&b,1,C3_ISO_SCHED_WRAP-8000,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_PENDING && s.entries[1].state==C3_ISO_JOB_BLOCKED &&
+           s.entries[2].state==C3_ISO_JOB_BLOCKED && s.entries[3].state==C3_ISO_JOB_PENDING);
+    assert(c3_iso_scheduler_cancel_copies(&s,2,2,100)==3);
+    assert(s.entries[6].state==C3_ISO_JOB_PENDING); /* Control never deduplicated. */
+    /* Existing two-BIS plan geometry:1198us spacing,1150us audio windows.
+     * A late first opportunity must not erase the remaining candidates. This
+     * models policy only; backend preparation after dropping slot0 is separate. */
+    requests(r,10000);
+    for(unsigned i=0;i<7;++i){r[i].start_hus=10000+i*2396u;r[i].duration_hus=i<6?2300:2700;}
+    s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,7125,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_PENDING); /* Exact native reference. */
+    assert(c3_iso_scheduler_load(&s,2,r,7,NULL,0,7126,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_EXPIRED); /* One HUS too late. */
+    s=(c3_iso_scheduler_t){0};
+    assert(c3_iso_scheduler_load(&s,1,r,7,NULL,0,7500,2875));
+    assert(s.entries[0].state==C3_ISO_JOB_EXPIRED);
+    assert(c3_iso_scheduler_peek(&s,7500,2875,&out) && out.token==2);
+    assert(s.entries[3].state==C3_ISO_JOB_PENDING); /* BIS2 survives too. */
+    puts("iso_scheduler: PASS");return 0;
+}

@@ -9,6 +9,20 @@
 #include "freertos/portmacro.h"
 #include <inttypes.h>
 #include <string.h>
+#if C3_CIS_RE_SPLIT_INSERT_TRACE
+#include <stdatomic.h>
+#include "c3_iso_scheduler.h"
+extern const uint8_t rwip_prog_delay;
+extern uint8_t sch_prog_env[];
+/* One frozen failure record; normal task logs it once. Not a native layout. */
+typedef struct {
+    uint32_t before_c,before_f,after_c,after_f,start_c,start_f,returned_c,returned_f;
+    uint32_t duration,flags,delay,slot,status,pending,active,secondary,queue;
+} split_insert_failure_t;
+static DRAM_ATTR split_insert_failure_t s_insert_failure;
+static DRAM_ATTR atomic_uint s_insert_failure_ready;
+static bool s_insert_failure_logged;
+#endif
 extern uint8_t sch_arb_env[];
 extern uint8_t *lld_test_env;
 extern uintptr_t c3_rx_param_start(uintptr_t parent);
@@ -97,7 +111,30 @@ bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t 
         s_nodes[i][6]=(uint32_t)(uintptr_t)started;s_nodes[i][8]=(uint32_t)(uintptr_t)canceled;
     }
     for(unsigned i=0;i<7u;i++) {
+#if C3_CIS_RE_SPLIT_INSERT_TRACE
+        uint32_t before_c,before_f;
+        uint32_t requested_c=s_nodes[i][1],requested_f=s_nodes[i][2];
+        c3_rx_param_probe_time(&before_c,&before_f);
+#endif
         uint32_t rc=insert_raw((uintptr_t)s_nodes[i]);
+#if C3_CIS_RE_SPLIT_INSERT_TRACE
+        if(rc && !atomic_load_explicit(&s_insert_failure_ready,memory_order_relaxed)) {
+            split_insert_failure_t *r=&s_insert_failure;
+            c3_rx_param_probe_time(&r->after_c,&r->after_f);
+            r->before_c=before_c;r->before_f=before_f;
+            r->start_c=requested_c;r->start_f=requested_f;
+            r->returned_c=s_nodes[i][1];r->returned_f=s_nodes[i][2];
+            r->duration=s_nodes[i][4];r->flags=s_nodes[i][5];r->delay=rwip_prog_delay;
+            r->slot=i;r->status=rc;
+            r->pending=*(volatile uint32_t *)(sch_arb_env+0u);
+            r->active=*(volatile uint32_t *)(sch_arb_env+8u);
+            r->secondary=*(volatile uint32_t *)(sch_arb_env+12u);
+            r->queue=*(volatile uint8_t *)(sch_prog_env+256u)|
+                ((uint32_t)*(volatile uint8_t *)(sch_prog_env+257u)<<8)|
+                ((uint32_t)*(volatile uint8_t *)(sch_prog_env+258u)<<16);
+            atomic_store_explicit(&s_insert_failure_ready,1u,memory_order_release);
+        }
+#endif
         if(rc){s_insert_rc=rc;s_insert_slot=i;s_fault=true;++s_rejects;break;}
         s_accepted|=(uint8_t)(1u<<i);
     }
@@ -170,6 +207,27 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_SPLIT_INSERT_TRACE
+    if(!s_insert_failure_logged && atomic_load_explicit(&s_insert_failure_ready,memory_order_acquire)) {
+        const split_insert_failure_t *r=&s_insert_failure;
+        ESP_LOGI("c3_split_insert","failure slot=%" PRIu32 " status=%" PRIu32 " target=%" PRIu32 ",%" PRIu32 " before=%" PRIu32 ",%" PRIu32 " after=%" PRIu32 ",%" PRIu32,
+            r->slot,r->status,r->start_c,r->start_f,r->before_c,r->before_f,r->after_c,r->after_f);
+        ESP_LOGI("c3_split_insert","duration=%" PRIu32 " flags=%08" PRIx32 " delay=%" PRIu32 " pending=%08" PRIx32 " active=%08" PRIx32 " secondary=%08" PRIx32 " queue=%06" PRIx32,
+            r->duration,r->flags,r->delay,r->pending,r->active,r->secondary,r->queue);
+        uint64_t earliest_before,earliest_after;
+        if(c3_iso_scheduler_native_earliest(r->before_c,r->before_f,(uint8_t)r->delay,&earliest_before) &&
+           c3_iso_scheduler_native_earliest(r->after_c,r->after_f,(uint8_t)r->delay,&earliest_after)) {
+            uint64_t target=(uint64_t)r->start_c*625u+r->start_f;
+            uint64_t b=(target+C3_ISO_SCHED_WRAP-earliest_before)%C3_ISO_SCHED_WRAP;
+            uint64_t a=(target+C3_ISO_SCHED_WRAP-earliest_after)%C3_ISO_SCHED_WRAP;
+            int64_t before=b>=C3_ISO_SCHED_WRAP/2u?(int64_t)b-(int64_t)C3_ISO_SCHED_WRAP:(int64_t)b;
+            int64_t after=a>=C3_ISO_SCHED_WRAP/2u?(int64_t)a-(int64_t)C3_ISO_SCHED_WRAP:(int64_t)a;
+            ESP_LOGI("c3_split_insert","native_reference_margin_hus before=%" PRId64 " after=%" PRId64 " returned=%" PRIu32 ",%" PRIu32,
+                before,after,r->returned_c,r->returned_f);
+        }
+        s_insert_failure_logged=true;
+    }
+#endif
     ESP_LOGI("c3_split_radio","groups=%" PRIu32 " starts=%" PRIu32 " releases=%" PRIu32
         " rejected=%" PRIu32 " committed=%u masks=%02x/%02x/%02x fault=%u canceled=%" PRIu32 " cancel_mask=%02x by_bis=%" PRIu32 "/%" PRIu32 " insert=%" PRIu32 "/%" PRIu32,
         s_groups,s_starts,s_releases,s_rejects,s_committed,s_accepted,s_started,s_retired,s_fault,s_cancel_count,s_canceled,s_cancel_bis[0],s_cancel_bis[1],s_insert_slot,s_insert_rc);
