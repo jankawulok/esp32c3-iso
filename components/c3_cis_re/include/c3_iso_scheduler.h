@@ -79,3 +79,10 @@ bool c3_iso_scheduler_native_earliest(uint32_t coarse,uint32_t fine,
  * validate ACL identity/freshness and serialize refresh with native submission. */
 bool c3_iso_scheduler_protect(c3_iso_scheduler_t *,uint32_t generation,
     const c3_iso_sched_block_t *,unsigned blocks,uint64_t now);
+
+/* Seven-job split adapter contract: ordered BIS1 copies0..2, BIS2 copies0..2,
+ * then control. Before any native submission, select pending jobs and record
+ * never-submitted terminal omissions. Requires a receive opportunity per BIS
+ * and control. Does not change state or authorize native ownership release. */
+bool c3_iso_scheduler_split_selection(const c3_iso_scheduler_t *,uint32_t generation,
+    uint8_t *first,uint8_t *omitted);

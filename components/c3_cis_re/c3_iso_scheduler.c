@@ -209,3 +209,23 @@ bool SCHED_IRAM c3_iso_scheduler_protect(c3_iso_scheduler_t *s,uint32_t generati
         if(blocked&(1u<<i))s->entries[i].state=C3_ISO_JOB_BLOCKED;
     return true;
 }
+
+bool SCHED_IRAM c3_iso_scheduler_split_selection(const c3_iso_scheduler_t *s,uint32_t g,
+    uint8_t *first,uint8_t *omitted)
+{
+    if(!s || !first || !omitted || first==omitted || !g || s->generation!=g || s->count!=7u)return false;
+    uint8_t mask=0,selected=0;
+    for(unsigned i=0;i<7u;++i) {
+        const c3_iso_sched_entry_t *e=&s->entries[i];
+        if(e->request.token!=i+1u || e->request.bis!=(i<6u?i/3u+1u:0u) ||
+           e->request.copy!=(i<6u?i%3u:0u) ||
+           e->request.payload_count!=s->entries[0].request.payload_count)return false;
+        if(e->state==C3_ISO_JOB_PENDING)selected|=(uint8_t)(1u<<i);
+        else if(e->state==C3_ISO_JOB_EXPIRED || e->state==C3_ISO_JOB_BLOCKED ||
+                e->state==C3_ISO_JOB_CANCELED)mask|=(uint8_t)(1u<<i);
+        else return false;
+    }
+    if(!(selected&7u) || !(selected&0x38u) || !(selected&0x40u))return false;
+    uint8_t start=0;while(!(selected&(1u<<start)))++start;
+    *first=start;*omitted=mask;return true;
+}

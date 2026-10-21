@@ -437,3 +437,44 @@ ACL snapshots under controller serialization. Never reinterpret BLOCKED as a
 receipt for a job already submitted to the native scheduler. Freshness, guards
 and ACL coexistence remain UNKNOWN on hardware. IDF/controller and last tested
 chip pins unchanged from the preceding section; no crashes in host checks.
+
+
+## Non-prefix split omissions, 2026-10-21
+
+CONFIRMED implementation: custom split dispatch now derives an explicit
+seven-bit never-submitted omission mask from scheduler state. Selection requires
+ordered matching BIS1/BIS2 copies and control for the same full payload count,
+at least one pending copy per BIS, and a pending control job. Published, active,
+uncertain, retired and malformed batches are not valid new selections. Selection
+is read-only and preserves outputs on failure. All128 omission masks and all
+three unresolved ownership states are covered by host checks.
+
+Only selected nodes reach native insertion. Commitment compares acceptance
+against the selected mask, not a contiguous tail. After binding the exact group
+tokens, `c3_split_radio_omit_unsubmitted` accounts EXPIRED/CANCELED/BLOCKED
+holes through the existing prepared-job discard receipt. It verifies that each
+omitted bit was never accepted/started/retired/canceled. Native accepted nodes
+still require normal completion/removal; omission is not native cancellation.
+A late initial job can bootstrap past a protected middle copy to copy3. Empty
+selection still uses the existing zero-call bounded retry guard.
+
+DefaultOFF `C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE` provides two protected ranges
+matching the middle-copy windows. This is synthetic geometry, not a captured
+ACL reservation or ACL scheduling permission. It requires custom dispatch.
+
+C3v0.4 hardware, same pinned dirty IDF/controller as preceding tests: ten-second
+fixture completed1002 groups,3269 starts/releases, scheduler/policy faults0,
+decoder errors0 and clean shutdown. Omitted3006 jobs: initial expired copy plus
+both protected middle copies per group; first selected index2. Final valid
+SDUs997/1002, lost6/1. This validates ownership/retirement, not zero-loss audio.
+No observed assert/watchdog/uncommanded reset. Firmware SHA256
+85435c5fe954746231b39f5aa42c27ba3b7cc798233573891699eeaba35c016f;
+capture23ebd633d0835bbae992800c9548593d11972332fff5886ddf39a1ad45968437.
+Full host gate, focused ASan/UBSan and fixture/normal target builds PASS.
+
+UNKNOWN: real two-BIS+ACL coexistence. Fresh ACL capture is not yet connected
+to these ranges. Calendar snapshots deliberately retain their conservative
+mask restriction: omitting first copies cannot silently authorize ACL admission.
+Next: bind a fresh, identity-checked ACL window to one BIG admission, with
+expiry at ACL rescheduling/start. Arbitrary native partial acceptance remains
+fail-closed. Official public headers unchanged; no RF/PHY changes.

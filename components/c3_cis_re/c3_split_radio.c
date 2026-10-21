@@ -15,7 +15,7 @@
 extern const uint8_t rwip_prog_delay;
 static DRAM_ATTR c3_iso_scheduler_t s_policy,s_policy_workspace;
 static DRAM_ATTR c3_iso_sched_request_t s_requests[7];
-static DRAM_ATTR uint8_t s_first;
+static DRAM_ATTR uint8_t s_first,s_omitted;
 static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
 static DRAM_ATTR uint32_t s_policy_attempts,s_policy_empty,s_policy_retries,s_native_calls,s_policy_injected;
 static DRAM_ATTR uintptr_t s_retry_parent;
@@ -211,7 +211,7 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
     portENTER_CRITICAL(&s_mux);
     s_parent=parent;s_started=s_retired=s_accepted=s_canceled=0u;s_committed=false;s_live=true;
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
-    s_native_calls=0;++s_policy_attempts;
+    s_native_calls=0;s_omitted=0;++s_policy_attempts;
 #if C3_CIS_RE_NATIVE_REJECT_AUDIT
     s_audit_ready=false;s_reject_absent=false;
 #endif
@@ -227,8 +227,17 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
         .token=i+1u,.bis=specs[i].bis_index,.copy=specs[i].copy_index};
     uint32_t generation=s_policy.generation+1u;
     if(!generation)generation=1u;
-    c3_iso_sched_request_t first;
     bool prepared=c3_iso_scheduler_load_workspace(&s_policy,generation,s_requests,7,NULL,0,now,lead,&s_policy_workspace);
+#if C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE
+    if(prepared) {
+        /* Test geometry only: protect the middle copy of each BIS. No ACL
+         * snapshot or permission to enable ACL coexistence is implied. */
+        c3_iso_sched_block_t blocked[2]={
+            {s_requests[1].start_hus,s_requests[1].duration_hus},
+            {s_requests[4].start_hus,s_requests[4].duration_hus}};
+        prepared=c3_iso_scheduler_protect(&s_policy,generation,blocked,2u,now);
+    }
+#endif
 #if C3_CIS_RE_ISO_SCHED_SKIP_PREFIX > 0
     if(prepared)for(unsigned i=0;i<C3_CIS_RE_ISO_SCHED_SKIP_PREFIX;++i)
         if(s_policy.entries[i].state==C3_ISO_JOB_PENDING)
@@ -244,12 +253,12 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
     if(!prepared) {
         s_fault=true;++s_policy_bad;portEXIT_CRITICAL(&s_mux);return false;
     }
-    if(!c3_iso_scheduler_peek(&s_policy,now,lead,&first) || first.token>3u) {
+    if(!c3_iso_scheduler_split_selection(&s_policy,generation,&s_first,&s_omitted)) {
         if(!abandon_empty(parent)){s_fault=true;++s_policy_bad;}
         portEXIT_CRITICAL(&s_mux);return false;
     }
-    s_first=(uint8_t)(first.token-1u);
-    ++s_policy_batches;s_policy_omitted+=s_first;
+    ++s_policy_batches;
+    for(unsigned i=0;i<7u;++i)if(s_omitted&(1u<<i))++s_policy_omitted;
 #endif
     for(unsigned i=0;i<7u;i++) {
         s_specs[i]=specs[i];s_tokens[i]=0u;
@@ -268,13 +277,22 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
 #endif
         ;i<7u;i++) {
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
+        if(s_omitted&(1u<<i))continue;
         c3_rx_param_probe_time(&pc,&pf);
         if(!c3_iso_scheduler_publish_at(&s_policy,s_policy.generation,i+1u,
             (uint64_t)pc*625u+pf,lead)) {
             /* No native call has occurred for this prefix. Let a later copy
              * bootstrap; after any acceptance retain ownership on failure. */
             if(!s_accepted && i<2u && s_policy.entries[i].state==C3_ISO_JOB_EXPIRED) {
-                ++s_first;++s_policy_omitted;continue;
+                s_omitted|=(uint8_t)(1u<<i);
+                s_first=(uint8_t)(i+1u);
+                while(s_first<3u && (s_omitted&(1u<<s_first)))++s_first;
+                ++s_policy_omitted;
+                if(s_first>=3u) {
+                    if(!abandon_empty(parent)){s_fault=true;++s_policy_bad;}
+                    break;
+                }
+                continue;
             }
             if(!s_native_calls && s_policy.entries[i].state==C3_ISO_JOB_EXPIRED &&
                abandon_empty(parent))break;
@@ -372,7 +390,7 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
     }
     s_committed=s_accepted==
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
-        (uint8_t)(127u&~((1u<<s_first)-1u))
+        (uint8_t)(127u&~s_omitted)
 #else
         127u
 #endif
@@ -426,14 +444,16 @@ bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
 unsigned IRAM_ATTR c3_split_radio_first(uintptr_t parent)
 { return c3_split_radio_running(parent) && s_committed && !s_fault?s_first:0u; }
-bool IRAM_ATTR c3_split_radio_omit_prefix(uintptr_t parent,c3_radio_jobs_t *pool,c3_radio_group_t *group)
+bool IRAM_ATTR c3_split_radio_omit_unsubmitted(uintptr_t parent,c3_radio_jobs_t *pool,c3_radio_group_t *group)
 {
     if(!c3_split_radio_running(parent) || !s_committed || s_fault || s_first>2u)return false;
-    for(unsigned i=0;i<s_first;++i) {
+    for(unsigned i=0;i<7u;++i) {
         uint8_t bit=(uint8_t)(1u<<i);
+        if(!(s_omitted&bit))continue;
         if((s_accepted|s_started|s_retired|s_canceled)&bit || !s_tokens[i] ||
            (s_policy.entries[i].state!=C3_ISO_JOB_EXPIRED &&
-            s_policy.entries[i].state!=C3_ISO_JOB_CANCELED) ||
+            s_policy.entries[i].state!=C3_ISO_JOB_CANCELED &&
+            s_policy.entries[i].state!=C3_ISO_JOB_BLOCKED) ||
            !c3_radio_group_cancel_unpublished(group,pool,s_tokens[i],true)) {
             s_fault=true;++s_policy_bad;return false;
         }

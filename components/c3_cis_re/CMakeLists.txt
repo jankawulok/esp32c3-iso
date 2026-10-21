@@ -1041,6 +1041,12 @@ if(C3_CIS_RE_ISO_SCHED_METRICS)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_sched_metrics.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ISO_SCHED_METRICS=$<BOOL:${C3_CIS_RE_ISO_SCHED_METRICS}>)
+option(C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE "Test-only protected middle copies of both BIS" OFF)
+if(C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE AND NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
+    message(FATAL_ERROR "Protected-middle fixture requires custom dispatch")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE=$<BOOL:${C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE}>)
 set(C3_CIS_RE_ISO_SCHED_SKIP_PREFIX "0" CACHE STRING "Experimental omitted initial opportunities (0..2)")
 set(C3_CIS_RE_ISO_SCHED_EMPTY_EVERY "0" CACHE STRING "Test-only local empty admission every64 attempts;0 disables")
 if(NOT C3_CIS_RE_ISO_SCHED_EMPTY_EVERY MATCHES "^(0|64)$" OR

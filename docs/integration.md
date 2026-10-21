@@ -518,3 +518,11 @@ while preserving transactional validation. Optional `C3_CIS_RE_ISO_SCHED_METRICS
 (defaultOFF) records diagnostic cycle/SP extrema and changes callback overhead;
 it must not be treated as a hard timing or ownership proof. See scheduler report
 for the corrected counter helper and observed stack margin.
+
+
+Custom split dispatch supports non-prefix never-submitted omissions. Internal
+`c3_iso_scheduler_split_selection` requires one remaining opportunity per BIS
+and control; exact group binding accounts omitted jobs without native removal.
+`C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE` defaultsOFF and is only a synthetic protected
+window test. Keep it OFF for normal playback. This does not enable the normal
+player's ACL coexistence or relax partial-acceptance ownership guards.

@@ -439,7 +439,7 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
     unsigned first=0u;
     if(c3_split_radio_running((uintptr_t)lld_test_env)) {
         first=c3_split_radio_first((uintptr_t)lld_test_env);
-        if(!c3_split_radio_omit_prefix((uintptr_t)lld_test_env,&s_pool,&s_group)) {
+        if(!c3_split_radio_omit_unsubmitted((uintptr_t)lld_test_env,&s_pool,&s_group)) {
             ++s_group_bad;return false;
         }
     }

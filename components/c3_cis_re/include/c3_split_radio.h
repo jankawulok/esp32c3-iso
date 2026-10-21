@@ -8,10 +8,11 @@ bool c3_split_radio_active(uintptr_t parent,uintptr_t active);
 bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
 #include "c3_radio_group.h"
-/* Controller-serialized bootstrap. Omitted jobs have never reached either
+/* Controller-serialized bootstrap, including non-prefix holes. Omitted jobs
+ * have never reached either
  * native arbiter or programmer; account them only after group acquisition. */
 unsigned c3_split_radio_first(uintptr_t parent);
-bool c3_split_radio_omit_prefix(uintptr_t parent,c3_radio_jobs_t *,c3_radio_group_t *);
+bool c3_split_radio_omit_unsubmitted(uintptr_t parent,c3_radio_jobs_t *,c3_radio_group_t *);
 /* One-shot receipt for zero calls, or a separately proven ROM late rejection. */
 bool c3_split_radio_take_retry(uintptr_t parent);
 #endif
