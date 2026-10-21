@@ -1,4 +1,7 @@
 #include "c3_native_iso_relay.h"
+#if C3_CIS_RE_ISO_SCHED_PROBE
+#include "c3_iso_scheduler_probe.h"
+#endif
 #include "c3_bis_audio_ingress.h"
 #include "c3_big_control_watch.h"
 #include "c3_big_control.h"
@@ -3003,6 +3006,9 @@ void
 app_main(void)
 {
     ESP_LOGI(TAG, "reset reason=%d", (int)esp_reset_reason());
+#if C3_CIS_RE_ISO_SCHED_PROBE
+    if(!c3_iso_scheduler_probe_start())return;
+#endif
 #if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
     if (!c3_bis_acquisition_init(&periodic_acquisition)) {
         ESP_LOGE(TAG,"Acquisition storage initialization refused");return;

@@ -148,3 +148,20 @@ Before enabling dispatch:
 A wholesale native arbiter replacement additionally requires every ACL/scan/
 advertising/sleep/coexistence priority, timer and callback contract. Those remain
 partially recovered. This core is the first stage, not completion of that task.
+
+## Hardware policy replay
+
+The optional `C3_CIS_RE_ISO_SCHED_PROBE` is now hardware-tested on C3v0.4.
+Enable it for the split-reservation player with
+`idf.py -D C3_CIS_RE_ISO_SCHED_PROBE=ON build`. It performs 30 startup checks
+and samples a coherent calendar every 137 ms using fixed storage and a
+3,072-byte priority-1 task. Each snapshot becomes a fresh hypothetical pending
+batch; native canceled slots are excluded. It does not infer that native jobs
+are pending, cancel actual jobs, or dispatch the model's selected request.
+
+The wrap test uses 2,396-HUS spacing: at wrap minus2,000 with2,875-HUS
+lead, opportunity4 is the earliest admissible one. Hardware startup PASS
+was30 checks/812us. Live replay accepted356 snapshots alongside5,803
+valid SDUs per BIS and no reported steady-state losses. See status/validation
+for limits. Maximum elapsed task replay10,237us includes scheduling/preemption;
+do not transplant this whole-plan computation into callbacks.

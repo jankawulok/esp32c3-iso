@@ -2026,3 +2026,35 @@ reproduction in this phase;running board firmware unchanged.
 Next implement and qualify the native dispatch adapter,including preparation
 when slot0 is skipped,asynchronous cancellation and partial-acceptance retirement.
 [Contracts,hashes and implementation boundaries](reverse_engineering/custom_scheduler.md).
+
+## On-device custom scheduler policy test, 2026-10-21
+
+CONFIRMED: opt-in `C3_CIS_RE_ISO_SCHED_PROBE` runs 30 explicit checks before
+BLE initialization, then replays coherent split-calendar snapshots in a static
+priority-1 task. It never publishes a radio job or modifies native scheduling.
+Tests cover native admission lead, clock/generation wrap, missed-first survival,
+protected ACL ranges, duplicate cancellation and unresolved ownership.
+
+C3 v0.4 passed all 30 checks in 812 us; scheduler state is 328 bytes. The
+55-second live capture ended at 5,803 valid SDUs per BIS, loss 0/0, decoder
+errors 0, I2S drops/errors 0 and two underruns that stayed flat. Native split
+scheduler showed 5,894 groups, no rejects/faults. Startup reported 15 skipped
+logical events; this is not zero-loss cold-start qualification. No observed
+assert, watchdog or unexpected reset.
+
+The model accepted 356 live snapshots; eight had no eligible future opportunity,
+and 348 retained a later opportunity after expiration of the first. These are
+hypothetical pending-plan decisions, not native queue ownership receipts or RF
+recovery measurements. Maximum task-side elapsed replay time was 10,237 us,
+including possible preemption; minimum free task stack was 2,192 bytes. This is
+not an ISR execution-time bound. The algorithm remains task-only.
+
+Firmware SHA256: `0740df909403c46393d94fb6476e8ff73abad4667a9ec9a9ec6d0fe3a76f19b5`.
+Capture SHA256: `ef22269882951251e215622fd717622e40a9e5006c996b6fe06b7543422336a9`.
+IDF/controller pin unchanged: `fff9895c82d744c7237be8847347bdd1b07c6643` /
+`51d9dfd`. Logs and images remain outside Git. Probe defaults OFF; the diagnostic
+image is installed after an intentional USB reset to capture its startup result.
+
+UNKNOWN: custom radio dispatch, partial batch acceptance and two-BIS plus ACL
+production behavior. Next: first-eligible receive-group preparation and a backend
+adapter with fresh publication checks and independently verified retirement.
