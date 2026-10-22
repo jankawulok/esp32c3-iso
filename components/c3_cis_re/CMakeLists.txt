@@ -1291,3 +1291,28 @@ if(C3_CIS_RE_ACL_STREAM_RECOVERY AND NOT C3_CIS_RE_ACL_CONTROLLER_STREAM)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_STREAM_RECOVERY=$<BOOL:${C3_CIS_RE_ACL_STREAM_RECOVERY}>)
+
+option(C3_CIS_RE_ACL_STREAM_PAIR_PROBE "One prequeued first-omitted/third-RX pair alongside ACL" OFF)
+if(C3_CIS_RE_ACL_STREAM_PAIR_PROBE AND NOT C3_CIS_RE_ACL_STREAM_RECOVERY)
+    message(FATAL_ERROR "Prequeued fallback probe requires stream recovery")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PAIR_PROBE=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_PROBE}>)
+
+option(C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST "Receive but deliberately discard first-copy payload before prequeued fallback" OFF)
+if(C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST AND NOT C3_CIS_RE_ACL_STREAM_PAIR_PROBE)
+    message(FATAL_ERROR "First RX loss injection requires the prequeued pair probe")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST}>)
+
+set(C3_CIS_RE_ACL_STREAM_PAIR_BIS "1" CACHE STRING "Selected BIS for one-batch fallback probe")
+if(NOT C3_CIS_RE_ACL_STREAM_PAIR_BIS MATCHES "^[12]$")
+    message(FATAL_ERROR "Fallback pair probe BIS must be1 or2")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PAIR_BIS=${C3_CIS_RE_ACL_STREAM_PAIR_BIS})
+
+option(C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST "Inject payload loss in first RX of bounded fallback probe" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST}>)

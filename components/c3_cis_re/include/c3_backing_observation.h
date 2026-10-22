@@ -42,3 +42,11 @@ bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *,
  * Validates staged identities/readback before changing activity2 AA/CRC/channel.
  * This neither acquires ownership nor publishes a programmer descriptor. */
 bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t channel);
+
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+/* Component receipt, not a native layout. Prepare under the staged lease;
+ * apply only after exact first-event retirement, before the second starts. */
+typedef struct {uintptr_t address;uint16_t before,after;bool ready;} c3_coex_channel_switch_t;
+bool c3_coex_channel_switch_prepare(uint16_t,uint8_t,c3_coex_channel_switch_t *);
+bool c3_coex_channel_switch_apply(c3_coex_channel_switch_t *);
+#endif

@@ -67,6 +67,9 @@ bool c3_acl_controller_preflight_offer(uint16_t handle,
 static c3_acl_timing_snapshot_t stream_second;
 static c3_iso_scheduler_t stream_model,stream_workspace;
 static c3_iso_sched_request_t stream_request;
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+static c3_iso_sched_request_t stream_pair[2];
+#endif
 static atomic_uint stream_checks,stream_fits,stream_stage[5];
 static uint32_t stream_generation;
 /* Immutable bounded prefix, controller task produces; logger reads only after
@@ -124,8 +127,17 @@ static void stream_poll(void)
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
     if(ok)atomic_fetch_add(&stream_stage[1],1u);
     if(++stream_generation==0u)++stream_generation;
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+    if(ok) {
+        stream_pair[0]=stream_request;
+        ok=c3_acl_controller_rx_pair_tail(&stream_request,&stream_pair[1]) &&
+            c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_pair,2u,
+                NULL,0u,now,3075u,&stream_workspace);
+    }
+#else
     if(ok)ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
         NULL,0u,now,3075u,&stream_workspace);
+#endif
     if(ok)atomic_fetch_add(&stream_stage[2],1u);
     if(ok) {
         ok=c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,

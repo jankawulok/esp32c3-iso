@@ -48,5 +48,30 @@ int main(void)
     c3_acl_epoch_transition_end();
     assert(!c3_acl_protection_build_tracked(&a,&b,1,62700,500,1000,500,&out));
     assert(!memcmp(&out,&saved,sizeof(out)));
+    /* A narrowly shaped forced-first-omitted/third-RX probe can be admitted
+     * as two native reservations, both before one observed ACL anchor. */
+    c3_iso_scheduler_t model={0};
+    c3_iso_sched_request_t pair[2]={
+        {.start_hus=66000,.duration_hus=625,.token=1,.bis=1,.copy=0,.payload_count=123},
+        {.start_hus=70792,.duration_hus=3000,.token=2,.bis=1,.copy=2,.payload_count=123}};
+    a=fixture();a.scheduled_coarse=130;
+    assert(c3_acl_epoch_current(&a.lifecycle_epoch));b=a;
+    assert(c3_iso_scheduler_load(&model,1,pair,2,NULL,0,62500,3075));
+    uint8_t first=99,omitted=99;
+    assert(c3_acl_protection_selection(&model,1,&first,&omitted));
+    assert(first==0 && omitted==0);
+    assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075));
+    b=a;b.scheduled_coarse=a.scheduled_coarse=115; /* Tail crosses protected ACL. */
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075));
+    model.entries[1].request.bis=2;
+    assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
+    model.entries[1].request.bis=1;model.entries[1].request.payload_count++;
+    assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
+    model.entries[1].request.payload_count=123;model.entries[1].state=C3_ISO_JOB_ACTIVE;
+    assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
+    model.entries[1].state=C3_ISO_JOB_PENDING;model.entries[0].request.duration_hus=3000;
+    assert(c3_acl_protection_selection(&model,1,&first,&omitted));
+    model.entries[0].request.duration_hus=3001;
+    assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
     puts("ACL protection: PASS");
 }

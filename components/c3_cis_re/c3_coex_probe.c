@@ -376,6 +376,26 @@ bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t cha
     }
     portEXIT_CRITICAL(&s_snapshot_mux);return valid;
 }
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+bool c3_coex_channel_switch_prepare(uint16_t handle,uint8_t channel,c3_coex_channel_switch_t *out)
+{
+    if(!out || channel>36u || !stage.held || !c3_activity_guard_acl_constructor_authorized(handle))return false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    for(unsigned i=0;i<45u;++i)if(record[i]!=stage.expected[0][i])return false;
+    *out=(c3_coex_channel_switch_t){.address=(uintptr_t)&record[11],.before=record[11],
+        .after=(uint16_t)((record[11]&~63u)|channel),.ready=true};return true;
+}
+bool IRAM_ATTR c3_coex_channel_switch_apply(c3_coex_channel_switch_t *value)
+{
+    if(!value || !value->ready || !stage.held ||
+       value->address!=stage.binding.targets[0].address+22u ||
+       stage.expected[0][11]!=value->before)return false;
+    volatile uint16_t *word=(volatile uint16_t *)value->address;
+    if(*word!=value->before)return false;
+    *word=value->after;stage.expected[0][11]=value->after;
+    value->ready=false;return *word==value->after;
+}
+#endif
 #endif
 
 #endif

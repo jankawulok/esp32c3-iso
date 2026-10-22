@@ -97,7 +97,12 @@ static void IRAM_ATTR started(uintptr_t object)
     bool empty=!(r->queue_before>>16) && (r->queue_before&255u)<16u &&
         (r->queue_before&255u)==((r->queue_before>>8)&255u);
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-    if((C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0) && r->before==(uintptr_t)node && empty) {
+    bool receive=C3_CIS_RE_ACL_STREAM_PAIR_PROBE?
+        (C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST || slot==1):(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0);
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+    if(slot==1 && c3_acl_controller_rx_pair_skip_tail())receive=false;
+#endif
+    if(receive && r->before==(uintptr_t)node && empty) {
         r->kind=2;
         if(!c3_acl_controller_rx_start(object)) {
             atomic_store(&states[slot],5u);atomic_store(&fault,true);
@@ -128,7 +133,8 @@ static void prepare_node(unsigned slot,uint64_t target,uint32_t flags)
     for(unsigned i=0;i<33u;++i)node[i]=0;
     node[1]=target/625u;node[2]=target%625u;node[4]=625u;
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-    if(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0)node[4]=C3_CIS_RE_ACL_CONTROLLER_BIS?3000u:2300u;
+    if(C3_CIS_RE_ACL_STREAM_PAIR_PROBE?(C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST || slot==1):(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0))
+        node[4]=C3_CIS_RE_ACL_CONTROLLER_BIS?3000u:2300u;
 #endif
     node[5]=flags&0xffff3fffu;
     node[6]=(uint32_t)(uintptr_t)started;node[8]=(uint32_t)(uintptr_t)canceled;
@@ -184,7 +190,7 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     if(omitted&1u){atomic_store(&fault,true);return;}
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
     if(rx_slot>=NOOP_SLOTS){atomic_store(&fault,true);return;}
-    planned=1u<<rx_slot;
+    planned=C3_CIS_RE_ACL_STREAM_PAIR_PROBE?3u:1u<<rx_slot;
 #else
     planned=1u;
 #endif
@@ -195,18 +201,18 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     atomic_fetch_or_explicit(&planned_mask,planned,memory_order_release);
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
-    if(!c3_acl_controller_rx_bind(timing->identity.link_id,&model->entries[0].request)) {
+    if(!c3_acl_controller_rx_bind(timing->identity.link_id,&model->entries[(C3_CIS_RE_ACL_STREAM_PAIR_PROBE && !C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST)?1u:0u].request)) {
         atomic_store(&fault,true);return;
     }
 #endif
     uint32_t flags=*(volatile uint32_t *)(timing->identity.link_env+20u);
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
         atomic_store_explicit(&states[i],1u,memory_order_relaxed);
-        prepare_node(i,model->entries[C3_CIS_RE_ACL_CONTROLLER_REPEAT?0u:i].request.start_hus,flags);
+        prepare_node(i,model->entries[(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE)?0u:i].request.start_hus,flags);
     }
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
         c3_rx_param_probe_time(&c,&f);
-        uint64_t now=(uint64_t)c*625u+f,target=model->entries[C3_CIS_RE_ACL_CONTROLLER_REPEAT?0u:i].request.start_hus;
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE)?0u:i].request.start_hus;
         uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
         publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
         if(lead<3075u || lead>=C3_ISO_SCHED_WRAP/2u) {
@@ -240,6 +246,19 @@ void c3_acl_controller_noop_drain(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     c3_acl_controller_rx_drain();
+#endif
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+    if(!atomic_load(&receipt_logged[0]) && atomic_load(&states[0])==4u && atomic_load(&states[1])==4u) {
+        atomic_store(&receipt_logged[0],true);
+        for(unsigned i=0;i<2u;++i) {
+            noop_receipt_t *r=&receipts[i];
+            ESP_LOGI("c3_acl_ctrl_pair","slot=%u state=%u kind=%" PRIu32 " insert=%" PRIu32
+                " lead_hus=%" PRIu32 " requested=%" PRIu32 ",%" PRIu32 " callback=%" PRIu32 ",%" PRIu32
+                " queue=%06" PRIx32 "->%06" PRIx32 " remove=%" PRIu32,
+                i,atomic_load(&states[i]),r->kind,insertion_rc[i],publication_lead[i],
+                r->requested_c,r->requested_f,r->callback_c,r->callback_f,r->queue_before,r->queue_after,r->remove_rc);
+        }
+    }
 #endif
     if(atomic_load_explicit(&fault,memory_order_acquire) && !fault_logged) {
         ESP_LOGE("c3_acl_ctrl_noop","fault latched; nodes retained and further submissions disabled");
@@ -345,11 +364,11 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
             atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
         if(!c3_acl_controller_rx_reported())return;
-        unsigned next_slot=rx_slot+1u;
+        unsigned next_slot=C3_CIS_RE_ACL_STREAM_PAIR_PROBE?NOOP_SLOTS:rx_slot+1u;
 #if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
-        next_slot%=NOOP_SLOTS;
-        bool recycle=atomic_load_explicit(&states[next_slot],memory_order_acquire)==4u;
+        if(!C3_CIS_RE_ACL_STREAM_PAIR_PROBE)next_slot%=NOOP_SLOTS;
+        bool recycle=next_slot<NOOP_SLOTS && atomic_load_explicit(&states[next_slot],memory_order_acquire)==4u;
 #else
         bool recycle=!recycled && next_slot==NOOP_SLOTS;
         if(recycled)next_slot=NOOP_SLOTS; /* One reuse only, not an unbounded loop. */

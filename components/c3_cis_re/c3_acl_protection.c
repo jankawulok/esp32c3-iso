@@ -50,6 +50,21 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
     uint8_t *first,uint8_t *omitted)
 {
     if(!s || !first || !omitted || first==omitted)return false;
+    if(s->count==2u) {
+        if(!generation || s->generation!=generation)return false;
+        const c3_iso_sched_entry_t *a=&s->entries[0],*b=&s->entries[1];
+        uint64_t distance=elapsed(b->request.start_hus,a->request.start_hus);
+        if(a->state!=C3_ISO_JOB_PENDING || b->state!=C3_ISO_JOB_PENDING ||
+           a->request.token!=1u || b->request.token!=2u ||
+           a->request.bis<1u || a->request.bis>2u || b->request.bis!=a->request.bis ||
+           a->request.copy!=0u || b->request.copy!=2u ||
+           a->request.payload_count>=(UINT64_C(1)<<39) ||
+           b->request.payload_count!=a->request.payload_count ||
+           (a->request.duration_hus!=625u && a->request.duration_hus!=3000u) || b->request.duration_hus!=3000u ||
+           a->request.start_hus>=C3_ISO_SCHED_WRAP || b->request.start_hus>=C3_ISO_SCHED_WRAP ||
+           distance<3000u || distance>20000u)return false;
+        *first=0u;*omitted=0u;return true;
+    }
     if(s->count!=1u)return c3_iso_scheduler_split_selection(s,generation,first,omitted);
     const c3_iso_sched_entry_t *e=&s->entries[0];
     if(!generation || s->generation!=generation || e->state!=C3_ISO_JOB_PENDING ||

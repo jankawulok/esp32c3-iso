@@ -736,3 +736,20 @@ normal logger only after stream completion. Refusals contain proposed RX time,
 capture time and scheduled ACL anchor/event. They show protection-check failure,
 not necessarily an actual RF overlap: state/freshness checks can also reject.
 The trace does not measure actual ACL event-end time or capture an audible click.
+
+### Bounded prequeued fallback probe
+
+The default-off `C3_CIS_RE_ACL_STREAM_PAIR_PROBE` queues exactly one first/third
+pair under the existing controller-stream prerequisites, then restores/releases
+its lease. It is not continuous playback. Optional
+`C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST` enables real first-copy RX;
+`C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST=ON` deliberately drops that payload to
+exercise deadline recovery. With discardOFF, a valid first copy causes the
+prequeued tail callback to retire without RF. `C3_CIS_RE_ACL_STREAM_PAIR_BIS`
+selects1 or2. Both reservations retain the existing ACL admission guards.
+See [design and ownership sequence](reverse_engineering/prequeued_fallback.md).
+
+`tools/check_controller_pair_capture.py CAPTURE --frames EXTERNAL_FRAMES` checks
+native receipts and100-byte source identity. Add `--first-rx` for intentional
+loss, or `--success-first` for first delivery with no-radio tail, and `--bis 2`
+when selecting BIS2. A passing probe is not a continuous-stereo quality gate.

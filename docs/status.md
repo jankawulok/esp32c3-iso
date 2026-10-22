@@ -2824,3 +2824,36 @@ Recovery remains defaultOFF; no reservation, ACL guard or RF settings reduced.
 The diagnostic image remains installed,20s/session exhausted; no normal firmware
 restore. Next: preprepare fallback opportunities while retaining exact native
 ownership/retirement, and independently resolve PCM output capacity failures.
+
+## 2026-10-22 — Prequeued fallback and successful-copy suppression
+
+CONFIRMED bounded hardware progression alongside one ACL:
+1. Queue a no-radio first appointment plus real third-copy RX beforehand:
+   BIS1 copy3 returned100bytes matching the external nRF tone fixture.
+2. Open first RX, deliberately discard its valid payload, wait for the1100us
+   deadline, confirm exact native queue pop, switch the checked staged channel
+   word and let the prequeued third appointment receive: PASS for BIS1 and BIS2.
+3. Keep a valid first copy instead: BIS2 copy1 delivered the source-matching
+  100bytes and the prequeued tail callback retired without RF/queue advancement.
+
+Both native nodes were accepted before the first requested start, retired exactly,
+and backing/lease restoration passed. No owner-task round trip or new insertion
+is needed between the failed first window and its fallback. ISR work is bounded
+bookkeeping, private alarm disable and one precomputed staged channel transition;
+no ISR logging/allocation. Capture checker checks identities, source bytes,
+first-to-third timing, native queue receipts and ACL lifetime; deliberate wrong
+copy/retirement/tail-RF alterations are rejected. Full host gate and probeOFF
+translation-unit compilation passed. Default playback and official ISO API unchanged.
+
+One BIS2 attempt failed to establish ACL (BlueZ local connection abort); no C3
+ACL callback occurred and no receive evidence was counted. Unchanged image retry
+passed. No observed native assert/watchdog/uncommanded reset in completed probes.
+
+LIMIT: exactly one two-event pair per boot, one selected BIS, controlled source.
+This does not establish continuous stereo recovery or fix the periodic ACL
+admission holes. Missing-first behavior is injected payload discard, not natural
+RF interference; pending tail removal is not implemented (tail skips RF at its
+normal start callback). Current speaker image is the bounded BIS2 success probe,
+not a continuous audio player. Next: fixed per-opportunity contexts/receipts for
+repeated two-channel groups, then continuous audio/ACL quality checks and further
+ACL admission work. [Design and exact switches](reverse_engineering/prequeued_fallback.md).

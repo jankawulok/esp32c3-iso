@@ -138,3 +138,13 @@ apart. Thus periodic admission holes are confirmed for those captured frames.
 Other losses remain, and the experimental recovery trial failed playback quality
 gates. Preparing a fallback in advance is the next step; this has not yet been
 implemented or qualified. See validation for counts and configuration differences.
+
+### Prequeued fallback proof
+
+The bounded follow-up now queues a third-copy appointment before opening the
+first window. With ACL connected, deliberately discarding the first payload
+then receiving the third worked for BIS1 and BIS2. A separate valid-first test
+kept the first packet and retired the tail without opening RX. Native timing
+executes the prepared appointments; there is no task scheduling round trip
+between copies. This is one pair per boot, not continuous stereo recovery or a
+fix for every ACL admission gap. See the [implementation and limits](reverse_engineering/prequeued_fallback.md).

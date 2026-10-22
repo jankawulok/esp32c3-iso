@@ -44,3 +44,13 @@ bool c3_acl_controller_stream_cancel_idle(void);
 void c3_acl_controller_stream_finish(bool clean);
 bool c3_acl_controller_stream_done(bool *clean);
 #endif
+
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+/* Internal one-batch probe: derive the already-calculated third opportunity. */
+bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *,c3_iso_sched_request_t *);
+#endif
+
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+/* Native tail callback may skip RF only after confirmed successful first EOF. */
+bool c3_acl_controller_rx_pair_skip_tail(void);
+#endif

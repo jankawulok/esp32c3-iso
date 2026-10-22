@@ -3440,3 +3440,66 @@ The pure-plan sanitizer test additionally confirms that1198us copy spacing and
 2500us planning lead force the next ISO event after a1100us missed receive.
 This supports preparing fallback work ahead of time; it does not authorize
 shortening native guards. Recovery remains defaultOFF, normal ISO path unchanged.
+
+## 2026-10-22 — Prequeued first/third pair alongside ACL
+
+C3v0.4, pinned IDF6.1/controller51d9dfd; existing controlled nRF two-BIS48kHz,
+100byte,10ms,2M,BN1/PTO0/NSE3 source. Both appointments must pass existing
+before-ACL guards and3075HUS publication lead. Source subinterval1198us;
+first-to-third spacing4792HUS (2396us). No new native ABI or RF/PHY register
+mapping; staged channel field/mask is the same as existing controller selection.
+
+### Omit first without radio, receive third
+
+BIS1 payload10812128, copy3, good100bytes matching external tone frames.
+Native node0 kind1/no-radio, node1 kind2/RX; both state4/insert0/remove0.
+Publication lead12475/17198HUS; requested times24753,304 and24761,96.
+First programmer queue000b0b unchanged; fallback000b0b->000c0c.
+Lease restoration and explicit ACL disconnect passed. Serial SHA256
+f233eb11767b7d6c89e9caf8761268c921807152d784763bd65276d5c4f1c34b.
+
+### Real first RX with injected payload loss, receive third
+
+BIS1 payload10838710: first window packets1/suppressed1/alarms1/stops1,
+retired1/channel switched1. Copy3 returned source-matching100bytes. Leads
+10281/15014HUS; requested29705,582 and29713,374. Queue000b0b->000c0c,
+then000c0c->000d0d. Restored/released lease, no observed native fault/reset.
+Image SHA256119f4a030d4df80c7c457d9253c2b6dab3b9ba11d929184f3650b28a5e825e48;
+serialadc0dc3fcce8af0aa88cece05db34779b076cd492b1b924e6f998ecdb0590afd.
+
+BIS2 payload10864700: same first packets/suppressed/alarms/stops=1/1/1/1,
+retired/switch=1/1. Copy3 matches external right-channel LC3 fixture100bytes.
+Leads11698/16430HUS; requested25227,120 and25234,537; queue000707->000808,
+then000808->000909. Restoration/ACL cleanup passed. Serial SHA256
+31f0520e956c4c1ff22cc4ae9a1215fa7653664b35cbff5f8e5d94963f533357.
+An earlier attempt on that unchanged image had no C3 ACL callback: BlueZ reported
+`le-connection-abort-by-local`; it was not counted as receiver evidence.
+
+### Keep successful first copy, skip RF in prequeued tail
+
+BIS2 payload10880470, copy1,100bytes matching the right-channel fixture.
+First packets1/suppressed0/alarms0/stops1, retired1/switched0. Node0 kind2/RX
+queue000a0a->000b0b; node1 kind1/no-radio queue000b0b unchanged. Both nodes
+state4/insert0/remove0, leads10340/15072HUS, requested24289,285 and24297,77.
+Source counters, queue state and no-radio tail prove one delivery without another
+receive; this is callback-time suppression, not removal of a pending node early.
+Image SHA256643394d865cb268f3410ad570889b36df210f8cf8c96695b360687a675e34e79;
+serial SHA256fda7545977f64ec07c810655ead1b1e88005b244c78dbfd1a8aae0aba7386fab.
+
+### Gates and interpretation
+
+`check_controller_pair_capture.py --frames EXTERNAL_FILE` PASS for omission,
+`--first-rx` PASS for both BIS loss injections, `--success-first --bis 2` PASS for
+successful-first suppression. Negative wrong-copy, unretired-node and unexpected
+tail-RF captures rejected. Pure ACL pair-policy test ASan/UBSan PASS; full receiver
+host gate PASS. ProbeOFF target compilation of RX, node, preflight and coex units
+PASS. Emitted staged-switch helper is in `.iram0.text`; tested configuration has
+`CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=1`, and pinned GPTimer header explicitly allows
+ISR alarm-action updates. No packet-path heap/logging introduced. Existing compiler
+unused-diagnostic-function warnings remain, no new build errors.
+
+One pair per boot, not a continuous player or a long-run stability/loss test.
+Both jobs precede one concrete ACL anchor; this does not qualify schedules
+crossing ACL or reduce the earlier observed PLC fraction. Generalized multi-BIS
+contexts, repeated groups, natural interference and early pending-node cancellation
+remain unfinished. Fixtures/captures/images remain outside Git.

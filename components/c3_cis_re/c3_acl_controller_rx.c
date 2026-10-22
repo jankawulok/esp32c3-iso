@@ -45,6 +45,12 @@ static DRAM_ATTR uint8_t payload[200];
 static DRAM_ATTR uint16_t packet_words[10];
 static DRAM_ATTR unsigned copied,packets,bad;
 static uint8_t selected_copy,selected_channel;
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+static DRAM_ATTR c3_coex_channel_switch_t pair_channel;
+static DRAM_ATTR uint32_t pair_first_packets,pair_first_alarms,pair_first_stops,pair_first_suppressed;
+static DRAM_ATTR bool pair_first_retired,pair_skip_tail;
+bool IRAM_ATTR c3_acl_controller_rx_pair_skip_tail(void){return pair_skip_tail;}
+#endif
 extern uintptr_t *r_plf_funcs_p;
 extern uint8_t *p_lld_env;
 extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t);
@@ -134,6 +140,11 @@ static bool IRAM_ATTR drain_rx(void)
         if(!(d[1]&15u) && len && len<=sizeof payload) {
             uintptr_t p=call1(r_plf_funcs_p[47],d[9]);
             if(p<0x3fc80000u || p>0x3fce0000u-len)return false;
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+            if(selected_copy==0u && C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST) {
+                ++pair_first_suppressed; /* Intentional payload loss, radio still runs. */
+            } else
+#endif
             if(!copied) {
                 for(unsigned i=0;i<10u;++i)packet_words[i]=d[i];
                 for(unsigned i=0;i<len;++i)payload[i]=((volatile uint8_t *)p)[i];
@@ -173,7 +184,16 @@ bool c3_acl_controller_rx_source_ready(void)
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 {
     if(!out || !c3_acl_controller_rx_source_ready())return false;
-#if C3_CIS_RE_ACL_STREAM_RECOVERY
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+    /* First opportunity is deliberately no-radio; the third is configured
+     * before either node is inserted. One batch only, no runtime retarget. */
+    if(!shifted_source(&owner_plan,C3_CIS_RE_ACL_STREAM_PAIR_BIS) || owner_plan.count!=3u ||
+       !c3_bis_plan_advance(&owner_plan,&source_info,now,5500u))return false;
+    *out=(c3_iso_sched_request_t){
+        .start_hus=(owner_plan.start_hus[0]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS,
+        .duration_hus=C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST?3000u:625u,.token=1,.bis=owner_plan.bis_index,.copy=0,
+        .payload_count=owner_plan.payload_count};return true;
+#elif C3_CIS_RE_ACL_STREAM_RECOVERY
     c3_bis_plan_t candidates[2];uint8_t copy;
     if(!shifted_source(&candidates[0],next_bis) ||
        !shifted_source(&candidates[1],next_bis==1u?2u:1u) ||
@@ -202,6 +222,17 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     return false;
 #endif
 }
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *first,c3_iso_sched_request_t *tail)
+{
+    if(!first || !tail || first->copy || first->token!=1u || owner_plan.count!=3u ||
+       first->bis!=owner_plan.bis_index || first->payload_count!=owner_plan.payload_count ||
+       (first->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS!=owner_plan.start_hus[0])return false;
+    *tail=*first;tail->token=2u;tail->copy=2u;tail->duration_hus=3000u;
+    tail->start_hus=(owner_plan.start_hus[2]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+    return true;
+}
+#endif
 bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *request)
 {
     if(!request || !c3_acl_controller_rx_source_ready())return false;
@@ -217,6 +248,10 @@ bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *req
        controller_plan.bis_index!=request->bis || controller_plan.start_hus[request->copy]!=packet)return false;
     bool ok=c3_coex_backing_select(handle,controller_plan.access_address,controller_plan.crc_init,
         controller_plan.channel[request->copy]);
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+    if(ok)ok=request->copy==0u && controller_plan.count==3u &&
+        c3_coex_channel_switch_prepare(handle,controller_plan.channel[2],&pair_channel);
+#endif
     if(ok){selected_copy=request->copy;selected_channel=controller_plan.channel[request->copy];}
     return ok;
 }
@@ -330,6 +365,32 @@ void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
     atomic_store_explicit(&retired,clean,memory_order_release);
     if(!clean)atomic_store(&fault,true);
     c3_acl_controller_noop_rx_retired(object,clean);
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+    if(clean && selected_copy==0u) {
+        /* No task round trip or new insertion: tail node and channel switch
+         * were prepared before either event. Exact native pop above is required. */
+        bool quiet=Q8(258)==0u && Q8(256)==Q8(257) && word(sch_arb_env,8)==0u;
+        bool good=copied==100u && !bad;
+        if(!quiet || (!good && (alarms!=1u || copied)) ||
+           gptimer_set_alarm_action(timer,NULL)!=ESP_OK) {
+            atomic_store(&fault,true);return;
+        }
+        pair_first_packets=packets;pair_first_alarms=alarms;pair_first_stops=stops;
+        pair_first_retired=true;
+        if(good) {
+            /* Keep the first immutable payload/receipt. Tail's already queued
+             * callback will retire its reservation without programming RF. */
+            pair_skip_tail=true;return;
+        }
+        if(!c3_coex_channel_switch_apply(&pair_channel)){atomic_store(&fault,true);return;}
+        selected_copy=2u;selected_channel=controller_plan.channel[2];
+        ++attempt;object=0;
+        for(unsigned i=0;i<8u;++i)program[i]=0;
+        removal=UINT32_MAX;frames=alarms=stops=last_status=packet_ends=0;
+        copied=packets=bad=0;
+        atomic_store(&published,false);atomic_store(&eof,false);atomic_store(&retired,false);
+    }
+#endif
 }
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 bool c3_acl_controller_stream_cancel_idle(void)
@@ -467,6 +528,16 @@ bool c3_acl_controller_rx_reported(void)
         }
         else atomic_fetch_add(&stream_missing[v->bis-1u],1u);
         atomic_fetch_add(good?&stream_copy_good[v->copy-1u]:&stream_copy_miss[v->copy-1u],1u);
+#if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+        ESP_LOGI("c3_acl_ctrl_pair","first_RX retired=%u packets=%" PRIu32 " suppressed=%" PRIu32
+            " alarms=%" PRIu32 " stops=%" PRIu32 " switched=%u",
+            pair_first_retired,pair_first_packets,pair_first_suppressed,pair_first_alarms,pair_first_stops,!pair_channel.ready);
+#endif
+        ESP_LOGI("c3_acl_ctrl_pair","RX bis=%u copy=%u payload=%" PRIu64 " good=%u bytes=%u",
+            v->bis,v->copy,v->payload_count,good,v->copied);
+        if(good)ESP_LOG_BUFFER_HEX("c3_acl_ctrl_pair",v->data,v->copied);
+#endif
         atomic_fetch_add(&stream_events,1u);
         atomic_fetch_add(&stream_packet_ends,packet_ends);
         if(stream_sink && !stream_sink(v->bis,v->payload_count,good?v->data:NULL,good?100u:0u,stream_context))
