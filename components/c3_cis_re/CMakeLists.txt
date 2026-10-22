@@ -1202,3 +1202,10 @@ if(C3_CIS_RE_ACL_CONTROLLER_NOOP)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_NOOP=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_NOOP}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH "One selected no-radio batch before ACL" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH AND NOT C3_CIS_RE_ACL_CONTROLLER_NOOP)
+    message(FATAL_ERROR "No-radio batch requires controller no-op mode")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH}>)

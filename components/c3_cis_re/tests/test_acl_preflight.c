@@ -37,7 +37,21 @@ static void run(uint64_t now)
     assert(!c3_acl_protection_before_anchor(&model,2,&a,&b,1,now,100,1000,1000,2000));
     a=snapshot(now,(now+1000)%C3_ISO_SCHED_WRAP);b=a;assert(!FIT());
     a=snapshot(now,(now+50000)%C3_ISO_SCHED_WRAP);b=a;assert(FIT());
-    model.entries[6].request.start_hus=(now+19500)%C3_ISO_SCHED_WRAP;assert(!FIT());model=saved;
+    model.entries[6].request.start_hus=(now+21500)%C3_ISO_SCHED_WRAP;assert(!FIT());model=saved;
+    /* All seven copies/control must fit when preparation lead is outside
+     * the event span, while a concrete earlier ACL still rejects the batch. */
+    for(unsigned i=0;i<7;++i)r[i]=(c3_iso_sched_request_t){
+        .start_hus=(now+4000+i*2396)%C3_ISO_SCHED_WRAP,.duration_hus=i<6?2300:2700,
+        .token=i+1,.bis=i<6?i/3+1:0,.copy=i<6?i%3:0,.payload_count=42};
+    model=(c3_iso_scheduler_t){0};assert(c3_iso_scheduler_load(&model,1,r,7,NULL,0,now,3075));
+    a=snapshot(now,(now+50000)%C3_ISO_SCHED_WRAP);b=a;
+    assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    b=a=snapshot(now,(now+20000)%C3_ISO_SCHED_WRAP);
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    a=b=snapshot(now,(now+50000)%C3_ISO_SCHED_WRAP);
+    model.entries[6].request.start_hus=(r[0].start_hus+20000)%C3_ISO_SCHED_WRAP;
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    model=saved;
     c3_acl_epoch_transition_begin();assert(!FIT());c3_acl_epoch_transition_end();assert(!FIT());
 #undef FIT
 }

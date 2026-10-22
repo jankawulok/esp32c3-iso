@@ -8,11 +8,21 @@
 /* Existing qualified raw132-byte node offsets, not a native C layout.
  * Same fixed-time flag mask as c3_split_radio; no programmer/EM/PHY calls. */
 extern uint8_t sch_arb_env[],sch_prog_env[];
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+#define NOOP_SLOTS 7u
+#else
 #define NOOP_SLOTS 3u
+#endif
 static DRAM_ATTR _Alignas(4) uint32_t nodes[NOOP_SLOTS][33];
 /* UNUSED/CALLING/ACCEPTED/CALLBACK/RETIRED/UNCERTAIN; never recycled. */
 static DRAM_ATTR atomic_uint states[NOOP_SLOTS],ready;
 static DRAM_ATTR atomic_bool fault;
+static DRAM_ATTR atomic_uint called_mask,accepted_mask;
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+static atomic_bool batch_claimed;
+static atomic_uint planned_mask;
+static uint32_t reported_retired=UINT32_MAX;
+#endif
 typedef struct {
     uint32_t requested_c,requested_f,callback_c,callback_f;
     uint32_t before,after,queue_before,queue_after,remove_rc,kind;
@@ -73,30 +83,19 @@ static void IRAM_ATTR canceled(uintptr_t object)
     atomic_store_explicit(&fault,true,memory_order_release);
     /* Never infer ownership absence from a cancel/defer callback. */
 }
-void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
-    const c3_acl_timing_snapshot_t *timing)
+static void prepare_node(unsigned slot,uint64_t target,uint32_t flags)
 {
-    uint8_t first,omitted;unsigned expected=0u;uint32_t c,f;
-    unsigned slot=0;
-    if(atomic_load_explicit(&fault,memory_order_acquire))return;
-    while(slot<NOOP_SLOTS && atomic_load_explicit(&states[slot],memory_order_acquire)==4u)++slot;
-    if(slot==NOOP_SLOTS)return;
     uint32_t *node=nodes[slot];
-    if(!model || !timing ||
-       !c3_iso_scheduler_split_selection(model,model->generation,&first,&omitted) ||
-       !atomic_compare_exchange_strong_explicit(&states[slot],&expected,1u,
-        memory_order_acquire,memory_order_relaxed))return;
-    c3_rx_param_probe_time(&c,&f);
-    if(!c3_acl_protection_before_anchor(model,model->generation,timing,timing,
-        timing->identity.link_id,(uint64_t)c*625u+f,2000u,2500u,2500u,3075u)) {
-        /* No native call; leave this slot unused. */
-        atomic_store_explicit(&states[slot],0u,memory_order_release);return;
-    }
-    uint64_t target=model->entries[first].request.start_hus;
     for(unsigned i=0;i<33u;++i)node[i]=0;
     node[1]=target/625u;node[2]=target%625u;node[4]=625u;
-    node[5]=*(volatile uint32_t *)(timing->identity.link_env+20u)&0xffff3fffu;
+    node[5]=flags&0xffff3fffu;
     node[6]=(uint32_t)(uintptr_t)started;node[8]=(uint32_t)(uintptr_t)canceled;
+    insertion_rc[slot]=UINT32_MAX;
+}
+static bool submit_node(unsigned slot,uint64_t target)
+{
+    uint32_t *node=nodes[slot];unsigned expected;
+    atomic_fetch_or_explicit(&called_mask,1u<<slot,memory_order_relaxed);
     c3_acl_epoch_transition_begin();
     register uintptr_t a0 __asm__("a0")=(uintptr_t)node;
     __asm__ volatile("call __real_r_sch_arb_insert":"+r"(a0)::
@@ -108,15 +107,81 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
        !atomic_compare_exchange_strong_explicit(&states[slot],&expected,2u,
         memory_order_release,memory_order_relaxed)) {
         atomic_store_explicit(&states[slot],5u,memory_order_release);
-        atomic_store_explicit(&fault,true,memory_order_release);
+        atomic_store_explicit(&fault,true,memory_order_release);return false;
     }
+    atomic_fetch_or_explicit(&accepted_mask,1u<<slot,memory_order_release);return true;
 }
+void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
+    const c3_acl_timing_snapshot_t *timing)
+{
+    uint8_t first,omitted;uint32_t c,f;
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+    if(!model || !timing || atomic_load_explicit(&fault,memory_order_acquire) ||
+       atomic_load_explicit(&batch_claimed,memory_order_acquire) ||
+       !c3_iso_scheduler_split_selection(model,model->generation,&first,&omitted))return;
+    c3_rx_param_probe_time(&c,&f);
+    if(!c3_acl_protection_before_anchor(model,model->generation,timing,timing,
+        timing->identity.link_id,(uint64_t)c*625u+f,2000u,2500u,2500u,3075u))return;
+    bool expected_batch=false;
+    if(!atomic_compare_exchange_strong_explicit(&batch_claimed,&expected_batch,true,
+        memory_order_acq_rel,memory_order_relaxed))return;
+    unsigned planned=127u&~omitted;
+    atomic_store_explicit(&planned_mask,planned,memory_order_release);
+    uint32_t flags=*(volatile uint32_t *)(timing->identity.link_env+20u);
+    for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
+        atomic_store_explicit(&states[i],1u,memory_order_relaxed);
+        prepare_node(i,model->entries[i].request.start_hus,flags);
+    }
+    for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
+        c3_rx_param_probe_time(&c,&f);
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[i].request.start_hus;
+        uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
+        if(lead<3075u || lead>=C3_ISO_SCHED_WRAP/2u) {
+            atomic_store_explicit(&states[i],5u,memory_order_release);
+            atomic_store_explicit(&fault,true,memory_order_release);return;
+        }
+        if(!submit_node(i,target))return;
+    }
+#else
+    unsigned expected=0u,slot=0;
+    if(atomic_load_explicit(&fault,memory_order_acquire))return;
+    while(slot<NOOP_SLOTS && atomic_load_explicit(&states[slot],memory_order_acquire)==4u)++slot;
+    if(slot==NOOP_SLOTS)return;
+    if(!model || !timing ||
+       !c3_iso_scheduler_split_selection(model,model->generation,&first,&omitted) ||
+       !atomic_compare_exchange_strong_explicit(&states[slot],&expected,1u,
+        memory_order_acquire,memory_order_relaxed))return;
+    c3_rx_param_probe_time(&c,&f);
+    if(!c3_acl_protection_before_anchor(model,model->generation,timing,timing,
+        timing->identity.link_id,(uint64_t)c*625u+f,2000u,2500u,2500u,3075u)) {
+        /* No native call; leave this slot unused. */
+        atomic_store_explicit(&states[slot],0u,memory_order_release);return;
+    }
+    uint64_t target=model->entries[first].request.start_hus;
+    prepare_node(slot,target,*(volatile uint32_t *)(timing->identity.link_env+20u));
+    (void)submit_node(slot,target);
+#endif
+}
+
 void c3_acl_controller_noop_drain(void)
 {
     if(atomic_load_explicit(&fault,memory_order_acquire) && !fault_logged) {
         ESP_LOGE("c3_acl_ctrl_noop","fault latched; nodes retained and further submissions disabled");
         fault_logged=true;
     }
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+    uint32_t retired=0;
+    for(unsigned i=0;i<NOOP_SLOTS;++i)
+        if(atomic_load_explicit(&states[i],memory_order_acquire)==4u)retired|=1u<<i;
+    if(atomic_load_explicit(&batch_claimed,memory_order_acquire) && retired!=reported_retired) {
+        ESP_LOGI("c3_acl_ctrl_noop","batch planned=%02x called=%02x accepted=%02x retired=%02" PRIx32 " fault=%u",
+            atomic_load_explicit(&planned_mask,memory_order_acquire),
+            atomic_load_explicit(&called_mask,memory_order_acquire),
+            atomic_load_explicit(&accepted_mask,memory_order_acquire),retired,
+            atomic_load_explicit(&fault,memory_order_acquire));
+        reported_retired=retired;
+    }
+#endif
     for(unsigned i=0;i<NOOP_SLOTS;++i) {
         unsigned status=atomic_load_explicit(&states[i],memory_order_acquire);
         if(status && !submit_logged[i]) {

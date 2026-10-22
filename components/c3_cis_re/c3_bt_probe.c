@@ -469,8 +469,13 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     /* Synthetic split geometry only, never native submission. First copies
      * may already be expired, matching the model's later-copy bootstrap. */
     uint64_t now=(uint64_t)c*625u+f;
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+    const uint32_t prepare_hus=5000u; /* Exercise all seven pending slots. */
+#else
+    const uint32_t prepare_hus=0u;
+#endif
     for(unsigned i=0;i<7u;++i)s_epoch_requests[i]=(c3_iso_sched_request_t){
-        .start_hus=(now+i*2396u)%C3_ISO_SCHED_WRAP,.duration_hus=i<6u?2300u:2700u,
+        .start_hus=(now+prepare_hus+i*2396u)%C3_ISO_SCHED_WRAP,.duration_hus=i<6u?2300u:2700u,
         .token=i+1u,.bis=i<6u?i/3u+1u:0u,.copy=i<6u?i%3u:0u,.payload_count=1};
     s_epoch_model=(c3_iso_scheduler_t){0};
     bool ready=c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,7,

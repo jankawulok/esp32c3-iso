@@ -2701,3 +2701,51 @@ at the controller boundary, NOT concurrent BIS RF reception, whole seven-job
 publication or partial-acceptance recovery. Next qualify a selected no-radio
 batch at that boundary, then integrate independent BLE activity backing while
 preserving ACL state. Normal RF admission/ownership guards remain intact.
+
+
+## Seven-node controller-boundary batch (2026-10-22)
+
+CONFIRMED on C3 v0.4, pinned dirty ESP-IDF commit
+`fff9895c82d744c7237be8847347bdd1b07c6643`, controller `51d9dfd`:
+the opt-in `C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH` prepares seven distinct static
+nodes before publishing them in one controller-task critical section. It checks
+lead again before each insertion. No packet programmer, exchange-memory or RF
+configuration is touched. All options remain off by default.
+
+A conservative software bound was corrected: the 10 ms event envelope now has
+its publication lead in addition to that envelope. Previously the lead consumed
+the same 10 ms horizon. The complete modeled envelope must still fit 10 ms and
+the concrete guarded next ACL anchor remains the earlier hard cutoff. This is
+a planning-policy correction, not evidence of a changed hardware limit.
+
+43-second capture with two Debian MT7925 connect/hold/requested-disconnect cycles:
+- planned/called/accepted/retired masks all `7f`, fault=0;
+- seven inserts returned 0, seven exact-own callbacks removed with return 0;
+- all seven states RETIRED(4); each active pointer became zero;
+- packed empty programmer queue `000707` stayed unchanged in each receipt;
+- callback minus requested time -1861 HUS for six nodes, -1860 HUS for one
+  (-930.5/-930 us): native preparation callbacks, not on-air timestamps;
+- no observed assert, panic, watchdog, cancellation or unexpected reboot;
+- 25 reported controller checks cost 10357..37308 cycles (64.7..233.2 us at
+  fixed 160 MHz), not a WCET bound; sampler/logger low-water 992/800 bytes.
+
+Full receiver host gate, focused ASan/UBSan preflight tests (including seven-job
+geometry, guarded ACL rejection and wrap), batch-ON and batch-OFF target builds
+PASS. Partial-acceptance failure and node reuse remain unqualified: ambiguous
+ownership latches failure and retains storage. Busy mailbox offers are not RF
+packet losses. Controller/ISR stack usage remains unqualified.
+
+Installed firmware SHA256:
+`b28aa4a21032d40c6ff4ce128299e2a460f554f5cb7692e55b783f3f232db6e3`.
+Serial capture SHA256:
+`e6acc24476cea37c5feb9207f27a1bc0719dfe800b69b2dd5c0e026e13ebbc54`.
+Debian transcript SHA256:
+`9adc8863ff189dfbfb5acd5a1e96bfb4b4da712cb263acfb9fa7cc43609b8636`.
+Logs and firmware are outside Git. Diagnostic image stays installed, its one
+batch quota exhausted; serial closed, Debian disconnected, audio disabled.
+
+UNKNOWN: actual concurrent two-BIS RF reception with ACL. This test retires
+nodes at preparation and does not occupy the radio for their declared duration.
+Next experiment: audit independent BLE activity backing and packet-programming
+ownership with ACL preserved, then qualify a bounded RX event. No normal
+BIS+ACL admission guard is relaxed by this result.

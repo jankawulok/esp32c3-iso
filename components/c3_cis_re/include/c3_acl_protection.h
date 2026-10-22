@@ -23,7 +23,8 @@ bool c3_acl_protection_build_tracked(const c3_acl_timing_snapshot_t *,
 
 /* Task-only preflight, NOT radio authorization. The whole selected split batch
  * must finish before the next concrete pending ACL anchor (minus setup guard),
- * and within one10ms planning horizon. No future ACL anchor is projected.
+ * and within publication lead plus one10ms event horizon. The complete model
+ * event span must also fit10ms. No future ACL anchor is projected.
  * Requires empty observed programmer/active/secondary state and stable epoch.
  * Caller must hold its independently established controller serialization for
  * the recheck/submission boundary. Does not change model or publish any job. */

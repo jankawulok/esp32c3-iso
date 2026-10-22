@@ -60,11 +60,18 @@ bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t genera
         return false;
     uint64_t cutoff=elapsed(protected.start_hus,now);
     if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return false;
-    if(cutoff>20000u)cutoff=20000u;
+    /* Event span and publication lead are distinct. Keep one10ms event,
+     * allowing its preparation lead before that event rather than consuming
+     * the event's own horizon. Concrete ACL cutoff always takes precedence. */
+    if(cutoff>20000u+lead)cutoff=20000u+lead;
+    uint64_t anchor=s->entries[0].request.start_hus;
+    if(anchor>=C3_ISO_SCHED_WRAP)return false;
     for(unsigned i=0;i<7u;++i) {
-        if(omitted&(1u<<i))continue;
         const c3_iso_sched_request_t *r=&s->entries[i].request;
         if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return false;
+        uint64_t offset=elapsed(r->start_hus,anchor);
+        if(offset>20000u || r->duration_hus>20000u-offset)return false;
+        if(omitted&(1u<<i))continue;
         uint64_t start=elapsed(r->start_hus,now);
         if(start<lead || start>cutoff || r->duration_hus>cutoff-start)return false;
     }

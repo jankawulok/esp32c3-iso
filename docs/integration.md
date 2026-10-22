@@ -584,3 +584,13 @@ failure with nodes retained. It never programs BLE packets/PHY. This opt-in
 experiment changes native arbiter state and must not be described as read-only.
 No normal two-BIS+ACL RF admission is enabled. After its quota, the installed
 identity diagnostic continues advertising without audio playback.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH` (default OFF, requires controller no-op)
+changes that diagnostic to one seven-node batch per boot. All selected static
+nodes are prepared before insertion; each has a fresh minimum-lead check.
+Seven-node clean admission/callback/retirement alongside ACL passed a bounded
+hardware test; it still programs no radio packets. Uncertain/partial acceptance
+stops submission and retains nodes, with no recycling. The preflight permits
+publication lead plus a 10 ms modeled event envelope, bounded by the concrete
+guarded ACL anchor. See the 2026-10-22 validation entry for evidence and limits.
