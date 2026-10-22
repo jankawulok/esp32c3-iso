@@ -1192,3 +1192,13 @@ if(C3_CIS_RE_ACL_PREFLIGHT_WAKE AND NOT C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_PREFLIGHT_WAKE=$<BOOL:${C3_CIS_RE_ACL_PREFLIGHT_WAKE}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_NOOP "Three distinct no-radio native events after controller preflight" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_NOOP)
+    if(NOT C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT OR NOT C3_CIS_RE_ACL_PREFLIGHT_WAKE OR NOT CONFIG_C3_CIS_RE_RX_PARAM_PROBE)
+        message(FATAL_ERROR "Controller no-op requires prompted preflight and qualified clock helper")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_controller_noop.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_NOOP=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_NOOP}>)

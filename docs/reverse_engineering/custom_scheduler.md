@@ -478,3 +478,70 @@ mask restriction: omitting first copies cannot silently authorize ACL admission.
 Next: bind a fresh, identity-checked ACL window to one BIG admission, with
 expiry at ACL rescheduling/start. Arbitrary native partial acceptance remains
 fail-closed. Official public headers unchanged; no RF/PHY changes.
+
+
+## Native no-radio insertion at the controller boundary, 2026-10-22
+
+Implemented defaultOFF `C3_CIS_RE_ACL_CONTROLLER_NOOP`, requiring prompted
+controller preflight and the qualified controller clock helper. Starts with the
+same fresh whole-batch check under the same controller critical section, then
+checks time again immediately before preparing/submitting its own node.
+Reuses the already-qualified132-byte raw node offsets from c3_sched and
+c3_split_radio: time+4/+8, duration+16, flags/priority+20, start+24, cancel+32.
+It inherits the captured ACL flags/priority word and clears the existing
+0xc000 fixed-time policy mask exactly as the split backend does. No native C
+structure/prototype was invented. Raw insertion/removal shims use the existing
+a0/a1 evidence. Direct calls invalidate the observation epoch explicitly.
+
+Three distinct fixed nodes are used once each per boot. The next is considered
+only after earlier nodes are RETIRED; none is recycled. Raw refusal, changed
+accepted time, unexpected/duplicate callback, cancel/defer or ambiguous removal
+latches failure and retains all nodes. No force-removal/ownership relaxation.
+The start callback only records time/ownership/queue words and removes its own
+exact active node(mode1) if the programmer is consistently empty. A clean
+receipt requires raw removal0, active own->0 and identical programmer indices/
+count before/after. Compact receipts have fixed storage; logging/fault reporting
+runs in the normal task. Callback/helpers are emitted in IRAM; nodes/receipts in
+DRAM. There is NO BLE programmer push, packet TX/RX, exchange-memory write or
+RF/PHY setting change. Duration625HUS is an arbiter parameter; active ownership
+is released in the callback, so this does not hold the radio for312.5us or prove
+hardware event completion.
+
+CONFIRMED first one-node test: insert0, callback, remove0, own active pointer
+cleared and empty queue unchanged; both ACL connection cycles completed. Then
+extended to three independent nodes to test repeatability without reuse.
+
+CONFIRMED final C3v0.4 + Debian MT7925 hardware run,43-second startup capture:
+- Three native insertions returned0; three callbacks; all states RETIRED(4).
+- Distinct addresses3fc9ef08/3fc9ef8c/3fc9f010; active own->0 for all three.
+- Programmer queue000b0b/000b0b/000202 respectively stayed unchanged; removals0.
+- Callback time minus requested time=-1861HUS for all three (-930.5us).
+  This is the native preparation callback before the anchor, not an on-air
+  timestamp. LIKELY corresponds to3 coarse slots of preparation lead plus
+  ~7us callback/getter overhead, consistent with recovered native timing.
+- Two successful connect/hold/requested-disconnect cycles; no further nodes
+  after quota exhaustion or reconnect. No observed assert/panic/watchdog/reset,
+  stack overflow, cancellation or latched fault. Event counters kept advancing.
+- Observed controller critical-check cost15113..29701cycles (~94.5..185.6us at
+  fixed160MHz); includes the extended diagnostic path, not a WCET bound.
+  Sampler low-water992bytes, logger912bytes. Controller/ISR stack not qualified.
+
+Full receiver host gate and all target builds PASS. Host mailbox tests cover
+the default no-submission branch; the raw native no-op ABI/path is validated by
+these bounded hardware receipts, not host mocks. No official ISO API change.
+Pinned dirty IDF/controller unchanged; coexistence remains enabled, no offload
+slot was stolen. Wi-Fi airtime and full RF coexistence were not exercised.
+
+SHA256 final firmware31636087ecd986feb72a439bf2e2fcad6b195c014aa5262df0e699ba93645b5d;
+final serial60c0d7995b4517d0c470e092a9111c6814493ea147986640dd585caa29809953;
+Debian df4a90bd15b1cc399862a2ab41bcc7500c7c2c49533a32c3cc40239ed86008d9.
+Initial single-node firmware23b70f8202de8f36a22bb9e84ea431f36b53ed5f17bdd25ecb556e1f3bd1b8c9;
+capture92328725e5f1cccd7c3e22200cd7ce99e80d885e1b0541628fa2723931038727.
+
+No restoration: diagnostic image remains installed/advertising with its three
+nodes already retired and quota exhausted. Serial closed; Debian disconnected.
+This proves bounded native arbiter admission/callback/retirement alongside ACL
+at the controller boundary, NOT concurrent BIS RF reception, whole seven-job
+publication or partial-acceptance recovery. Next qualify a selected no-radio
+batch at that boundary, then integrate independent BLE activity backing while
+preserving ACL state. Normal RF admission/ownership guards remain intact.

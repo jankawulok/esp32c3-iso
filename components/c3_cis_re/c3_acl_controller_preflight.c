@@ -1,5 +1,8 @@
 #include "c3_acl_controller_preflight.h"
 #include "c3_acl_epoch.h"
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP
+#include "c3_acl_controller_noop.h"
+#endif
 #include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_log.h"
@@ -58,18 +61,24 @@ void c3_acl_controller_preflight_poll(void)
     }
     bool stable=c3_acl_epoch_current(&result.after) && result.after==result.before;
     result.fit=result.fit && stable;
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP
+    if(result.fit)c3_acl_controller_noop_try(&request.model,&current);
+#endif
     result.cycles=esp_cpu_get_cycle_count()-begin;
     portEXIT_CRITICAL(&mux);
     atomic_store_explicit(&state,4u,memory_order_release);
 }
 void c3_acl_controller_preflight_drain(void)
 {
+#if C3_CIS_RE_ACL_CONTROLLER_NOOP
+    c3_acl_controller_noop_drain();
+#endif
     if(atomic_load_explicit(&state,memory_order_acquire)!=4u)return;
     ESP_LOGI("c3_acl_ctrl_check","task=%08" PRIxPTR " name=%s handle=%u event=%u delay_ticks=%" PRIu32
         " readable=%u captured=%u fit=%u epoch=%" PRIu32 "/%" PRIu32 " cycles=%" PRIu32
-        " dropped=%u arbiter_submissions=0",
+        " dropped=%u preflight_only=%u",
         result.task,pcTaskGetName((TaskHandle_t)result.task),result.handle,result.event,
         result.tick-result.offered_tick,result.readable,result.captured,result.fit,
-        result.before,result.after,result.cycles,atomic_load_explicit(&dropped,memory_order_relaxed));
+        result.before,result.after,result.cycles,atomic_load_explicit(&dropped,memory_order_relaxed),!C3_CIS_RE_ACL_CONTROLLER_NOOP);
     atomic_store_explicit(&state,0u,memory_order_release);
 }

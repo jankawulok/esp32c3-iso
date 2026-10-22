@@ -574,3 +574,13 @@ processing via a supported read-only HCI RSSI roundtrip from the normal sampler;
 it does not claim the coexistence offload slot. Both defaultOFF. Passive polling
 was too slow in the tested profile; prompted checks passed a bounded real-ACL
 run. No normal BIS+ACL permission or continuous timing guarantee follows.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_NOOP` defaultsOFF and requires prompted controller
+preflight plus the qualified clock helper. It submits up to three distinct
+no-radio native arbiter nodes per boot, each once, only after a fresh check.
+Later slots require earlier clean retirement; any ambiguous result latches
+failure with nodes retained. It never programs BLE packets/PHY. This opt-in
+experiment changes native arbiter state and must not be described as read-only.
+No normal two-BIS+ACL RF admission is enabled. After its quota, the installed
+identity diagnostic continues advertising without audio playback.
