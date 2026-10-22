@@ -26,6 +26,9 @@ See [experimental player setup](examples/bis_player/README.md#experimental-stere
 and [validation](docs/validation.md) for the exact source and runtime limits.
 
 
+For a plain-language explanation of the stock/custom scheduling boundary, see
+[how the scheduler works](docs/scheduler_explained.md).
+
 ## Official ISO header coverage
 
 As of 2026-10-15, **8 of 21 functions are functional (~38%)** within the admitted receiver subset. All 21 symbols from the pinned ESP-IDF `esp_ble_iso_common_api.h` are defined. This percentage counts functions; it does not measure receiver completeness, Bluetooth qualification or interoperability.

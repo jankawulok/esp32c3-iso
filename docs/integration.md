@@ -673,6 +673,9 @@ source validation, `--bis2-frames FILE`. Defaults still prohibit node reuse.
 
 ### Experimental controller-paced stereo loop
 
+See [how the scheduler works](scheduler_explained.md) for the stock/custom
+responsibility split, execution sequence and current audio-gap hypothesis.
+
 `C3_CIS_RE_ACL_CONTROLLER_STREAM` (OFF) requires stereo+recycle and therefore the
 existing identity/epoch/controller preflight/leased RX staging/BIS diagnostic
 profile. It is a bounded20second, one-session-per-boot integration experiment,

@@ -2769,3 +2769,15 @@ contained20seconds stereo output:2001frames,1932/1931valid channel frames,
 69/70PLC (~3.5%), zero decode/output-drop errors and clean radio/PCM/codec exit.
 This establishes low-rate control-read overlap, not arbitrary BASS/GATT-load
 qualification. The test image remains installed and stops after20seconds per boot.
+
+## 2026-10-22 — Scheduler explanation and audible cadence observation
+
+Documented the [stock/custom scheduling boundary](scheduler_explained.md): our
+ISO planner and RX lifecycle still use native arbitration, programming and
+hardware timing; this is not a global stock scheduler replacement. No code or
+firmware change, and no new hardware test in this update.
+
+User reports audible dropouts approximately every0.3s. The last experimental
+stereo/ACL configuration negotiated300ms ACL timing. Alignment with protected
+ACL airtime is LIKELY, not measured or confirmed. Next correlate missing payload
+counters with actual ACL anchors before assigning the cause or changing guards.
