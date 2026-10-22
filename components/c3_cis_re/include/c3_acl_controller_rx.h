@@ -10,3 +10,12 @@ void c3_acl_controller_rx_end_after(unsigned ticket);
 bool c3_acl_controller_rx_cleanup(void);
 void c3_acl_controller_rx_drain(void);
 void c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean);
+
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+#include "c3_bis_plan.h"
+#include "c3_iso_scheduler.h"
+bool c3_acl_controller_rx_source_set(const c3_biginfo_t *,const c3_bis_plan_t *);
+bool c3_acl_controller_rx_source_ready(void);
+bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *);
+bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *);
+#endif

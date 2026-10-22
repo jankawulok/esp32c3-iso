@@ -46,12 +46,24 @@ bool c3_acl_protection_build_tracked(const c3_acl_timing_snapshot_t *a,
     *out=result;return true;
 }
 
+bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation,
+    uint8_t *first,uint8_t *omitted)
+{
+    if(!s || !first || !omitted || first==omitted)return false;
+    if(s->count!=1u)return c3_iso_scheduler_split_selection(s,generation,first,omitted);
+    const c3_iso_sched_entry_t *e=&s->entries[0];
+    if(!generation || s->generation!=generation || e->state!=C3_ISO_JOB_PENDING ||
+       e->request.token!=1u || !e->request.bis || e->request.bis>2u ||
+       e->request.copy>2u || e->request.payload_count>=(UINT64_C(1)<<39))return false;
+    *first=0;*omitted=0;return true;
+}
+
 bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t generation,
     const c3_acl_timing_snapshot_t *a,const c3_acl_timing_snapshot_t *b,
     uint16_t handle,uint64_t now,uint32_t age,uint32_t setup,uint32_t tail,uint32_t lead)
 {
     c3_iso_sched_block_t protected;uint8_t first,omitted;uint32_t ticket;
-    if(lead>20000u || !c3_iso_scheduler_split_selection(s,generation,&first,&omitted) ||
+    if(lead>20000u || !c3_acl_protection_selection(s,generation,&first,&omitted) ||
        !c3_acl_protection_build_tracked(a,b,handle,now,age,setup,tail,&protected))return false;
     const c3_coex_identity_t *x=&a->identity,*y=&b->identity;
     if(x->arbiter_pending!=x->link_env || y->arbiter_pending!=y->link_env ||
@@ -66,7 +78,7 @@ bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t genera
     if(cutoff>20000u+lead)cutoff=20000u+lead;
     uint64_t anchor=s->entries[0].request.start_hus;
     if(anchor>=C3_ISO_SCHED_WRAP)return false;
-    for(unsigned i=0;i<7u;++i) {
+    for(unsigned i=0;i<s->count;++i) {
         const c3_iso_sched_request_t *r=&s->entries[i].request;
         if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return false;
         uint64_t offset=elapsed(r->start_hus,anchor);

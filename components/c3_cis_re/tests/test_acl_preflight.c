@@ -51,6 +51,19 @@ static void run(uint64_t now)
     a=b=snapshot(now,(now+50000)%C3_ISO_SCHED_WRAP);
     model.entries[6].request.start_hus=(r[0].start_hus+20000)%C3_ISO_SCHED_WRAP;
     assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    model=(c3_iso_scheduler_t){0};r[0]=(c3_iso_sched_request_t){
+        .start_hus=(now+6000)%C3_ISO_SCHED_WRAP,.duration_hus=3000,
+        .token=1,.bis=2,.copy=2,.payload_count=42};
+    assert(c3_iso_scheduler_load(&model,1,r,1,NULL,0,now,3075));
+    assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    model.entries[0].state=C3_ISO_JOB_PUBLISHED;
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    model.entries[0].state=C3_ISO_JOB_PENDING;
+    a=b=snapshot(now,(now+9500)%C3_ISO_SCHED_WRAP);
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
+    a=b=snapshot(now,(now+50000)%C3_ISO_SCHED_WRAP);
+    model.entries[0].request.start_hus=(now+2000)%C3_ISO_SCHED_WRAP;
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,now,100,1000,1000,3075));
     model=saved;
     c3_acl_epoch_transition_begin();assert(!FIT());c3_acl_epoch_transition_end();assert(!FIT());
 #undef FIT

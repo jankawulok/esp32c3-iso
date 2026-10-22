@@ -14,6 +14,13 @@ Experimental simultaneous BIS1/BIS2 reception supports two public ISO channels a
 
 A separate default-off diagnostic has now played **20 seconds of mono BIS audio while ACL remained connected**: 1,999 valid packets, one concealed skipped frame, zero decoder/PCM-drop errors, and 148 GATT reads. This is bounded coexistence evidence; the normal ISO/BAP player still requires ACL idle. Longer testing exposed phase-dependent scheduling skips; stable playback across ACL phases remains unfinished. See [test and limitations](docs/reverse_engineering/acl_bis_audio.md).
 
+The newer controller-boundary diagnostic has also received a **100-byte LC3
+BIS packet matching the sender exactly, with ACL connected**, using a cached real BIG plan, explicit
+record lease and exact queue retirement. This is a one-event integration test;
+continuous two-BIS+ACL reception is still unfinished. See the latest
+[validation](docs/validation.md) entry for source/receiver evidence and limits.
+
+
 ## Official ISO header coverage
 
 As of 2026-10-15, **8 of 21 functions are functional (~38%)** within the admitted receiver subset. All 21 symbols from the pinned ESP-IDF `esp_ble_iso_common_api.h` are defined. This percentage counts functions; it does not measure receiver completeness, Bluetooth qualification or interoperability.

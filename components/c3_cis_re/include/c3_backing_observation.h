@@ -37,3 +37,8 @@ bool c3_coex_constructor_image(bool discard);
 #include "c3_acl_timing.h"
 bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *,
     c3_backing_observation_t *out);
+
+/* Controller delegate only, under an already staged explicit-map lease.
+ * Validates staged identities/readback before changing activity2 AA/CRC/channel.
+ * This neither acquires ownership nor publishes a programmer descriptor. */
+bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t channel);

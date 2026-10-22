@@ -3,6 +3,10 @@
 #include "c3_rx_param_probe.h"
 #include "c3_rx_deadline.h"
 #include "c3_queue_retirement.h"
+#include "esp_timer.h"
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+#include "c3_backing_observation.h"
+#endif
 #include "driver/gptimer.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
@@ -15,6 +19,7 @@
 extern uint8_t sch_arb_env[],sch_prog_env[];
 extern uintptr_t __real_r_sch_prog_push(uintptr_t);
 #define TOKEN 0x531101u
+#define BUDGET_US (C3_CIS_RE_ACL_CONTROLLER_BIS?1100u:900u)
 #define Q8(n) (*(volatile uint8_t *)(sch_prog_env+(n)))
 static DRAM_ATTR uint32_t program[8];
 static DRAM_ATTR uintptr_t object;
@@ -24,6 +29,91 @@ static DRAM_ATTR portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR unsigned pop_slot,pop_count,pop_producer,pop_valid;
 static DRAM_ATTR uint32_t removal=UINT32_MAX,frames,alarms,stops,last_status;
 static bool logged;
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+static c3_biginfo_t source_info;
+static c3_bis_plan_t source_plan,owner_plan,controller_plan;
+static atomic_bool source_ready;
+static int64_t source_us;
+static DRAM_ATTR uint8_t payload[200];
+static DRAM_ATTR uint16_t packet_words[10];
+static DRAM_ATTR unsigned copied,packets,bad;
+extern uintptr_t *r_plf_funcs_p;
+extern uint8_t *p_lld_env;
+extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t);
+static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
+{
+    register uintptr_t a0 __asm__("a0")=arg;
+    __asm__ volatile("jalr ra,%1,0":"+r"(a0):"r"(fn):
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return a0;
+}
+static bool IRAM_ATTR drain_rx(void)
+{
+    for(unsigned n=0;n<10u;++n) {
+        if(!__real_r_lld_rxdesc_check_hack(2u))return true;
+        uintptr_t env=(uintptr_t)p_lld_env;
+        if(env<0x3fc80000u || env>0x3fce0000u-217u)return false;
+        unsigned cursor=*(volatile uint8_t *)(env+216u);if(cursor>=10u)return false;
+        uintptr_t base=call1(r_plf_funcs_p[47],0x1000u);
+        if(base<0x3fc80000u || base>0x3fce0000u-200u)return false;
+        volatile uint16_t *d=(volatile uint16_t *)(base+20u*cursor);
+        if((d[6]>>11)!=2u)return false;
+        ++packets;unsigned len=d[2]>>8;
+        if(!(d[1]&15u) && len && len<=sizeof payload) {
+            uintptr_t p=call1(r_plf_funcs_p[47],d[9]);
+            if(p<0x3fc80000u || p>0x3fce0000u-len)return false;
+            if(!copied) {
+                for(unsigned i=0;i<10u;++i)packet_words[i]=d[i];
+                for(unsigned i=0;i<len;++i)payload[i]=((volatile uint8_t *)p)[i];
+                copied=len;
+            }
+        } else ++bad;
+        /* Activity tag/range checked above: same qualified zero-argument free
+         * boundary as c3_acl_bis_single. Never consume a foreign descriptor. */
+        __asm__ volatile("call __real_r_lld_rxdesc_free":::
+            "ra","a0","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    }
+    return false;
+}
+bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_t *plan)
+{
+    if(!info || !plan || atomic_load(&source_ready) || !info->max_pdu ||
+       !info->max_sdu || info->max_sdu>251u || info->max_pdu>251u || !plan->count || plan->count>3u)return false;
+    /* Native pool272 supports declared PDU capacity251. The compact copy
+     * buffer remains200; larger owned packets are counted/dropped, never copied.
+     * Transport maxima need not equal the BASE-selected100-byte LC3 frame. */
+    source_info=*info;source_plan=*plan;source_us=esp_timer_get_time();
+    atomic_store_explicit(&source_ready,true,memory_order_release);return true;
+}
+bool c3_acl_controller_rx_source_ready(void)
+{ return atomic_load_explicit(&source_ready,memory_order_acquire) && esp_timer_get_time()-source_us<15000000; }
+bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
+{
+    if(!out || !c3_acl_controller_rx_source_ready())return false;
+    owner_plan=source_plan;
+    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,false,0))return false;
+    for(unsigned i=0;i<owner_plan.count;++i) {
+        uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t lead=(target+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
+        if(lead<6000u || lead>=C3_BT_CLOCK_WRAP_HUS/2u)continue;
+        *out=(c3_iso_sched_request_t){.start_hus=target,.duration_hus=3000u,.token=1,
+            .bis=owner_plan.bis_index,.copy=i,.payload_count=owner_plan.payload_count};return true;
+    }
+    return false;
+}
+bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *request)
+{
+    if(!request || !c3_acl_controller_rx_source_ready())return false;
+    controller_plan=source_plan;
+    uint64_t packet=(request->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+    if(!c3_bis_plan_advance_remaining(&controller_plan,&source_info,packet,0,false,0) ||
+       controller_plan.payload_count!=request->payload_count || request->copy>=controller_plan.count ||
+       controller_plan.bis_index!=request->bis || controller_plan.start_hus[request->copy]!=packet)return false;
+    bool ok=c3_coex_backing_select(handle,controller_plan.access_address,controller_plan.crc_init,
+        controller_plan.channel[request->copy]);
+    return ok;
+}
+#endif
 static uint32_t IRAM_ATTR word(const uint8_t *p,unsigned n)
 { return *(volatile const uint32_t *)(p+n); }
 static bool IRAM_ATTR owned(void)
@@ -45,11 +135,21 @@ out:
 static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
 {
     (void)coarse;portENTER_CRITICAL_SAFE(&mux);++frames;last_status=status;
-    if(token!=TOKEN || !owned() || word(sch_arb_env,8)!=object || status>1u) {
+    if(token!=TOKEN || !owned() || word(sch_arb_env,8)!=object
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+       || status>2u
+#else
+       || status>1u
+#endif
+    ) {
         /* Unexpected RX/error callbacks are retained for analysis, never freed
          * using an assumed descriptor owner. This unmatched-source test expects EOF. */
         atomic_store(&fault,true);goto out;
     }
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    if(!drain_rx()){atomic_store(&fault,true);goto out;}
+    if(status==2u)goto out;
+#endif
     c3_acl_epoch_transition_begin();
     register uintptr_t a0 __asm__("a0")=object;
     register uintptr_t a1 __asm__("a1")=1u;
@@ -75,7 +175,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     if(!timer || object || !node || word(sch_arb_env,8)!=node || Q8(258) || Q8(256)!=Q8(257))return false;
     object=node;unsigned slot=Q8(257);if(slot>=16u)return false;
     program[0]=(uintptr_t)frame;program[1]=word((const uint8_t *)node,4);
-    program[2]=word((const uint8_t *)node,8);program[3]=2000u;program[4]=TOKEN;
+    program[2]=word((const uint8_t *)node,8);program[3]=C3_CIS_RE_ACL_CONTROLLER_BIS?2600u:2000u;program[4]=TOKEN;
     ((uint8_t *)program)[20]=5;((uint8_t *)program)[23]=15;
     ((uint8_t *)program)[24]=2;((uint8_t *)program)[26]=1;
     c3_acl_epoch_transition_begin();
@@ -85,7 +185,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
        word(sch_prog_env+slot*16u,8)!=TOKEN){atomic_store(&fault,true);return false;}
     atomic_store_explicit(&published,true,memory_order_release);
     uint32_t c,f,delay;uint64_t count;c3_rx_param_probe_time(&c,&f);
-    if(!c3_rx_deadline_delay_us(c,f,program[1],program[2],900u,&delay) ||
+    if(!c3_rx_deadline_delay_us(c,f,program[1],program[2],BUDGET_US,&delay) ||
        gptimer_get_raw_count(timer,&count)!=ESP_OK){atomic_store(&fault,true);return false;}
     gptimer_alarm_config_t alarm={.alarm_count=count+delay};
     if(gptimer_set_alarm_action(timer,&alarm)!=ESP_OK){atomic_store(&fault,true);return false;}
@@ -127,9 +227,20 @@ void c3_acl_controller_rx_drain(void)
     portENTER_CRITICAL(&mux);
     unsigned p=atomic_load(&published),e=atomic_load(&eof),r=atomic_load(&retired),f=atomic_load(&fault);
     uint32_t n=frames,status=last_status,rc=removal,a=alarms,s=stops;
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    unsigned pn=packets,bn=bad,cn=copied;
+#endif
     portEXIT_CRITICAL(&mux);
     ESP_LOGI("c3_acl_ctrl_rx","published=%u EOF=%u retired=%u fault=%u frames=%" PRIu32
         " last_status=%" PRIu32 " removal=%" PRIu32 " alarms=%" PRIu32 " stops=%" PRIu32,
         p,e,r,f,n,status,rc,a,s);
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32,
+        pn,bn,cn,controller_plan.event_counter,controller_plan.payload_count,controller_plan.access_address);
+    if(r && !f && cn) {
+        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",payload,cn);
+        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",packet_words,sizeof packet_words);
+    }
+#endif
     logged=true;
 }

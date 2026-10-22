@@ -822,6 +822,36 @@ done:
 }
 #endif
 
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+#include "c3_acl_controller_rx.h"
+#include "c3_sync_probe.h"
+#include "c3_bis_handoff.h"
+static StaticTask_t controller_source_tcb;
+static StackType_t controller_source_stack[4096/sizeof(StackType_t)];
+static void controller_source_task(void *arg)
+{
+    (void)arg;c3_biginfo_t info;c3_bis_plan_t plan;bool have=false;
+    for(unsigned i=0;i<3000u && !have;++i) {
+        have=c3_sync_probe_get_bis_candidate(&info,&plan);
+        if(!have)vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    bool canceled=have && connection_handle==BLE_HS_CONN_HANDLE_NONE &&
+        c3_bis_acquisition_cancel_owned(&periodic_acquisition);
+    if(canceled)(void)c3_sync_probe_get_bis_candidate(&info,&plan);
+    bool reset=canceled && c3_bis_handoff_controller_reset(&plan);
+    bool accepted=reset && c3_acl_controller_rx_source_set(&info,&plan);
+    if(!accepted) {
+        ESP_LOGE(TAG,"Controller BIS source failed have=%u cancel=%u reset=%u accept=%u; no ACL/RX started",
+            have,canceled,reset,accepted);
+    } else {
+        ESP_LOGI(TAG,"Controller BIS cached source BIS=%u AA=%08" PRIx32 " max_pdu=%u max_sdu=%u; cache age limited to15s",
+            plan.bis_index,plan.access_address,info.max_pdu,info.max_sdu);
+        start_advertising();
+    }
+    for(;;)vTaskSuspend(NULL);
+}
+#endif
+
 static void
 on_sync(void)
 {
@@ -830,7 +860,7 @@ on_sync(void)
         ESP_LOGE(TAG, "address type inference failed: %d", rc);
         return;
     }
-#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE || C3_CIS_RE_ACL_CONTROLLER_BIS
     start_periodic_sync_probe();
 #elif C3_CIS_RE_ACL_IDENTITY_PROBE
     start_advertising();
@@ -3065,6 +3095,10 @@ app_main(void)
 #endif
     ble_hs_cfg.sync_cb = on_sync;
     nimble_port_freertos_init(host_task);
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    xTaskCreateStatic(controller_source_task,"c3_src",sizeof(controller_source_stack),NULL,
+        tskIDLE_PRIORITY+2,controller_source_stack,&controller_source_tcb);
+#endif
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
     xTaskCreateStatic(single_bis_task,"c3_single",sizeof(single_stack),NULL,
         tskIDLE_PRIORITY+(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?8:2),single_stack,&single_tcb);

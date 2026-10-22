@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+#include "c3_acl_controller_rx.h"
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
 #include "c3_acl_controller_noop.h"
 #endif
@@ -469,8 +472,8 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     record->epoch_window=ok;
     if(ok)++s_epoch_pass;else ++s_epoch_fail;
     record->epoch_pass=s_epoch_pass;record->epoch_fail=s_epoch_fail;
-    /* Synthetic split geometry only, never native submission. First copies
-     * may already be expired, matching the model's later-copy bootstrap. */
+    /* Sampler builds a model only; controller owns native publication.
+     * Geometry is synthetic unless the cached real-BIS diagnostic is enabled. */
     uint64_t now=(uint64_t)c*625u+f;
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     const uint32_t prepare_hus=5500u; /* Extra mailbox/authorization margin. */
@@ -479,11 +482,20 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
 #else
     const uint32_t prepare_hus=0u;
 #endif
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    (void)prepare_hus;
+    bool live=c3_acl_controller_rx_request(now,&s_epoch_requests[0]);
+#else
     for(unsigned i=0;i<7u;++i)s_epoch_requests[i]=(c3_iso_sched_request_t){
         .start_hus=(now+prepare_hus+i*2396u)%C3_ISO_SCHED_WRAP,.duration_hus=i<6u?2300u:2700u,
         .token=i+1u,.bis=i<6u?i/3u+1u:0u,.copy=i<6u?i%3u:0u,.payload_count=1};
+#endif
     s_epoch_model=(c3_iso_scheduler_t){0};
-    bool ready=c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,7,
+    bool ready=
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+        live &&
+#endif
+        c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,C3_CIS_RE_ACL_CONTROLLER_BIS?1u:7u,
         NULL,0,now,3075u,&s_epoch_workspace);
     bool fits=ok && ready && c3_acl_protection_before_anchor(&s_epoch_model,1,
         &record->timing,&s_epoch_second,handle,now,2000u,2500u,2500u,3075u);

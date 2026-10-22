@@ -1234,3 +1234,11 @@ if(C3_CIS_RE_ACL_CONTROLLER_RX)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_RX=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_RX}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_BIS "Use captured BIS source for the bounded controller RX event" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_BIS AND (NOT C3_CIS_RE_ACL_CONTROLLER_RX OR
+   NOT CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST OR NOT CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST))
+    message(FATAL_ERROR "Controller BIS requires controller RX and periodic acquisition/handoff")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_ACL_CONTROLLER_BIS=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_BIS}>)

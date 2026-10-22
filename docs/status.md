@@ -2643,3 +2643,19 @@ No valid payload was received/decoded and no continuous BIS+ACL claim follows.
 Next attach a real BIS plan and activity-specific drain, then receive a known
 packet. Evidence, budgets, hashes and limits: [validation](validation.md),
 “One controller-boundary RX programmer event with ACL”.
+
+
+## 2026-10-22 — Real LC3 BIS packet received alongside ACL
+
+CONFIRMED: controller-boundary RX now admits one real BIS request, binds its
+AA/CRC/channel under the explicit lease and uses the qualified activity-specific
+descriptor drain. A100-byte LC3 packet matched the nRF's known tone frame exactly;
+queue retirement, backing restoration and lease release passed with ACL connected.
+A separate run matched the sender's LC3 silence frame. Full host gate and
+BIS-ON/OFF builds PASS; capture checker passes and rejects corrupt expected data.
+
+This is one-packet coexistence evidence, not continuous two-BIS+ACL playback.
+The source is cached before ACL; no active-ACL reset is used. Next: repeated
+real events, source refresh, then integration with existing SDU/official ISO
+callbacks. See [validation](validation.md), “Real BIS packet through controller
+boundary with live ACL”, for exact evidence, source-test fixes and limitations.

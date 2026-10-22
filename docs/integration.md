@@ -628,3 +628,14 @@ Exact queue retirement precedes timer teardown, backing restoration and lease
 release. Hardware lifecycle passed with ACL connected; no valid payload receive
 or continuous playback was demonstrated. Unexpected RX/error callbacks retain
 ownership; this test intentionally has no payload drain or event reuse.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_BIS` defaults OFF, requires controller RX plus periodic
+acquisition/handoff, and adds diagnostic startup glue to the player. It caches
+BIGInfo before ACL, starts advertising only after discovery is quiesced, selects
+one guarded real subevent, and copies at most200bytes from tagged activity2.
+A known100-byte nRF LC3 tone packet was received exactly with ACL connected and
+clean retirement. This mode is one-shot, uses a15s cache age limit and does not
+feed normal ISO callbacks or prove continuous/two-BIS coexistence. No reset with
+ACL active is permitted. Use `tools/check_controller_bis_capture.py CAPTURE FRAMES`
+for its offline integrity/cleanup check; raw source frames remain external.

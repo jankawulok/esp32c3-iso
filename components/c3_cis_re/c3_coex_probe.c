@@ -358,6 +358,26 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     portEXIT_CRITICAL(&s_snapshot_mux);
     return valid;
 }
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t channel)
+{
+    if(!stage.held || channel>36u || crc>0xffffffu ||
+       !c3_activity_guard_acl_constructor_authorized(handle))return false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    bool valid=true;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    for(unsigned i=0;i<45u;++i)if(record[i]!=stage.expected[0][i])valid=false;
+    if(valid) {
+        uint16_t values[5]={(uint16_t)aa,(uint16_t)(aa>>16),(uint16_t)crc,
+            (uint16_t)((record[9]&0xff00u)|(crc>>16)),(uint16_t)((record[11]&~63u)|channel)};
+        const uint8_t indices[5]={6,7,8,9,11};
+        for(unsigned i=0;i<5u;++i)record[indices[i]]=stage.expected[0][indices[i]]=values[i];
+        for(unsigned i=0;i<45u;++i)if(record[i]!=stage.expected[0][i])valid=false;
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);return valid;
+}
+#endif
+
 #endif
 
 #if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE

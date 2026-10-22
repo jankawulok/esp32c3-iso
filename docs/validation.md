@@ -2959,3 +2959,96 @@ retired, records restored, lease released, serial closed, Debian disconnected.
 Next: attach a real BIS plan and qualified activity-specific descriptor drain,
 receive one known PDU with ACL intact, then expand to repeated/two-BIS events.
 Official API and normal playback admission remain unchanged.
+
+
+## Real BIS packet through controller boundary with live ACL (2026-10-22)
+
+CONFIRMED on C3v0.4, pinned dirty IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd:
+new default-OFF C3_CIS_RE_ACL_CONTROLLER_BIS selects one real subevent from the
+existing BIGInfo candidate. A diagnostic owner task in the example acquires PA,
+cancels acquisition and invokes the existing clock-correlated stock reset
+BEFORE starting connectable advertising. No reset occurs with ACL active.
+Cached source information is immutable and limited to15s after publication;
+this is not periodic refresh/reacquisition during playback.
+
+Controller preflight now explicitly accepts one pending BIS request as well as
+the unchanged canonical seven-job model. Unit checks cover one-job admission,
+already-published refusal, insufficient lead, guarded ACL overlap and clock wrap.
+The actual request carries BIS/copy/payload counter and target time; controller
+recomputes the candidate from immutable source data and requires exact counter,
+BIS, copy and packet-start agreement before setting activity2 AA/CRC/channel.
+The already-held constructor lease plus complete first-record readback precedes
+those five qualified halfword writes. No copied H4 addresses or invented native
+layout is introduced. Native publication remains inside the guarded controller
+boundary with exact queue retirement and allocator ownership retained on failure.
+
+The activity-specific RX drain is reused from the previously qualified single
+BIS test: at most10 descriptors, activity tag2 required before any free, checked
+cursor/buffer mapping/ranges, raw low error bits checked before copying. One
+payload of at most200bytes plus its20-byte descriptor is retained in static
+storage. Foreign/malformed ownership latches failure; oversize owned packets
+are counted/dropped without overflowing the copy buffer. No decoding, logging
+or allocation in the ISR. Normal-task logs snapshot mutable counters; payload
+bytes are logged only after clean retirement. One real-event budgets: node3000
+HUS, programmer2600HUS, deadline1100us, packet anchor250us after RX start. These
+are configured values; precise physical timing has not been measured here.
+
+Source-profile correction: nRF advertises transport maximum PDU AND SDU251,
+while BASE and actual packets are100-byte LC3/48kHz/10ms on each of two BISes.
+Initial guards incorrectly equated those maxima with the200-byte capture limit,
+so two startup runs refused before ACL advertising/RX. The native272-byte pool
+supports that declared capacity; copying is still capped at200 and oversized
+packets are rejected. This does not implement251-byte application SDUs.
+
+The first real run received100bytes with no raw packet errors, exactly matching
+the nRF's compiled LC3 silence frame (payload SHA256
+ d604da6bd17af07478ad38f3140d64c4cfeead441b8252556b914545b26836c1).
+The temporary host sender used the wrong USB CRC scope, so its tone records
+were refused and nRF correctly fell back to silence. Correct CRC is CCITT-FALSE,
+initialffff, over sequenceLE16 + left100 + right100, EXCLUDING the4-byte BIS1
+magic, followed by CRCLE16. No nRF firmware change/DFU was needed.
+
+Final32-second hardware run used the existing nRF two-BIS broadcaster, host-fed
+known LC3 tone frames, and DebianMT7925 as ACL central:
+- one packet, raw errors0, copied100; event2735/payload_count6752943;
+- payload SHA2567123fba56a5e6af81b498e8d11239bc4aef58f575770b980a781e3721a372fa5;
+  exact match to supplied tone input (all100 settled source frames are identical);
+- source USB valid counter advanced; CRC_errors stayed11298, rather than
+  increasing as in the incorrect-CRC tests; source_sent records3000;
+- published1, EOF1, retired1, fault0; two frame callbacks (RX then EOF),
+  removal0, one deadline alarm and one owned end request;
+- planned/called/accepted/retired01, insertion0, publication lead15625HUS;
+- own active pointer cleared; exact empty queue transition000000->000101;
+- records restored, timer retired, lease released; ACL connected8876ms until
+  requested disconnect25160ms (~16.28s); no observed assert/reset/watchdog fault;
+-9 reported checks9041..89248cycles (56.5..557.8us at160MHz), not WCET;
+ sampler/logger headroom832/656bytes; periodic logger488bytes. Source task4KiB
+ static; its stack and controller/ISR worst-case stack remain unqualified.
+
+Payload/index caveat: both source channels carry identical test frames, so
+payload identity alone cannot distinguish BIS1/BIS2. BIS1 attribution here rests
+on the selected derived radio identity/channel plan. This is one known packet,
+not stereo reception, continuous playback, sequence validation or a loss rate.
+No official ISO callback/backend or normal playback admission was changed.
+
+Full receiver host gate, BIS-ON/OFF target builds PASS. The existing unused
+receiver_service_entry warning remains in this identity diagnostic profile.
+New tools/check_controller_bis_capture.py validates payload against externally
+supplied raw frames, ACL bracketing and clean queue/backing/lease receipts.
+It passed the real capture and rejected a deliberately corrupted expected frame
+file. Neither host tests nor this checker emulate native packet reception.
+
+Final tested firmware SHA256:
+36dc218f23cbcd8450594c934deb9c677844b2fb431a355d084c9b661ca49e8f;
+serial362c8f1ad3d395486990dc433853a20a81cd57f64633ece4e817e0cafede76a0;
+Debian8cc52e9540dc2a8ac4edd79681034fddd8cf7f6bb0c0a5eda1388b07e0778530;
+nRF/hostcb1ed8c99394aa71dbd8288c3b6caad636e8ca3fed162fd6f5250d929441772b;
+external tone frames5ab19e36aeddeb598e7d657095f5f324c1667d586d5c5da80c10717817011382.
+Silence-run image92e39903130f38ffab9e8f3d5ef6f3e93f9a7ad68808c9137718a7e8855b51e7;
+serial300e6dc5426d326158debfcb96667bdf3885550c3b05a94271c7b9d948c5687a.
+Vendor input, logs and firmware excluded from Git. Diagnostic remains installed,
+quota exhausted, resources clean, serial ports closed, Debian disconnected;
+no normal-playback restoration. Next qualify repeated real-event publication
+and source timing refresh, then connect the existing SDU/ISO delivery path and
+extend to two-BIS opportunities alongside ACL.
