@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture', type=Path)
     parser.add_argument('frames', type=Path, help='concatenated fixed-size raw LC3 frames')
+    parser.add_argument('--bis2-frames', type=Path, help='distinct expected frames for BIS2; requires both BIS identities')
     parser.add_argument('--frame-size', type=int, default=100)
     parser.add_argument('--min-events', type=int, default=1)
     parser.add_argument('--min-packets', type=int, default=1)
@@ -22,6 +23,9 @@ def main():
     frames = args.frames.read_bytes()
     if args.frame_size <= 0 or not frames or len(frames) % args.frame_size:
         parser.error('expected frames must have a positive integral frame count')
+    bis2_frames = args.bis2_frames.read_bytes() if args.bis2_frames else None
+    if bis2_frames is not None and (not bis2_frames or len(bis2_frames) % args.frame_size):
+        parser.error('BIS2 frames must have a positive integral frame count')
     reports = list(re.finditer(r'c3_acl_ctrl_rx: packets=(\d+) bad=(\d+) copied=(\d+)', log))
     if args.min_events < 1 or args.min_packets < 1 or len(reports) < args.min_events:
         raise SystemExit('FAIL: insufficient reported events')
@@ -35,10 +39,8 @@ def main():
         raise SystemExit('FAIL: insufficient distinct clean native retirements')
     connected = log.find('ACL connected;')
     disconnected = log.find('ACL disconnected;', connected + 1)
-    counters = list(map(int, re.findall(r'c3_acl_ctrl_rx: packets=.*?payload_count=(\d+)', log)))
-    if len(counters) != len(reports) or any(not 0 < ((b - a) & ((1 << 39) - 1)) < (1 << 38)
-                                           for a, b in zip(counters, counters[1:])):
-        raise SystemExit('FAIL: repeated/stale planned payload counter')
+    previous = {}
+    seen_bis = set()
     packets = []
     for index, report in enumerate(reports):
         if connected < 0 or not connected < report.start() < disconnected:
@@ -46,9 +48,22 @@ def main():
         count, bad, copied = map(int, report.groups())
         if bad or copied not in (0, args.frame_size) or (copied and not count):
             raise SystemExit('FAIL: packet errors or unexpected packet shape')
+        stop = reports[index + 1].start() if index + 1 < len(reports) else len(log)
+        section = log[report.end():stop]
+        identity = re.search(r'c3_acl_ctrl_rx: identity bis=(\d+)', section)
+        bis = int(identity[1]) if identity else 1
+        if bis not in (1, 2) or (bis2_frames is not None and identity is None):
+            raise SystemExit('FAIL: missing or unsupported BIS identity')
+        counter = re.search(r'payload_count=(\d+)', section)
+        if not counter:
+            raise SystemExit('FAIL: missing planned payload counter')
+        value = int(counter[1])
+        if bis in previous and not 0 < ((value - previous[bis]) & ((1 << 39) - 1)) < (1 << 38):
+            raise SystemExit('FAIL: repeated/stale planned payload counter')
+        previous[bis] = value
         if not copied:
             continue
-        stop = reports[index + 1].start() if index + 1 < len(reports) else len(log)
+        expected = bis2_frames if bis == 2 and bis2_frames is not None else frames
         dump = bytearray()
         for line in log[report.end():stop].splitlines():
             match = re.search(r'c3_acl_ctrl_rx: ((?:[0-9a-fA-F]{2} ?)+)$', line)
@@ -57,11 +72,14 @@ def main():
                 if len(dump) >= args.frame_size:
                     break
         packet = bytes(dump[:args.frame_size])
-        matches = sum(packet == frames[i:i + args.frame_size]
-                      for i in range(0, len(frames), args.frame_size))
+        matches = sum(packet == expected[i:i + args.frame_size]
+                      for i in range(0, len(expected), args.frame_size))
         if len(packet) != args.frame_size or not matches:
             raise SystemExit('FAIL: received payload differs from supplied source frames')
         packets.append(packet)
+        seen_bis.add(bis)
+    if bis2_frames is not None and seen_bis != {1, 2}:
+        raise SystemExit('FAIL: both BIS payload identities were not verified')
     if len(packets) < args.min_packets:
         raise SystemExit('FAIL: insufficient matching packets')
     print(f'PASS: events={len(reports)} matching_packets={len(packets)} bytes_each={args.frame_size}, '

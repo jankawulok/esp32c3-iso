@@ -36,8 +36,9 @@ static c3_biginfo_t source_info;
 static c3_bis_plan_t source_plan,owner_plan,controller_plan;
 static atomic_bool source_ready;
 static int64_t source_us;
-static bool have_previous;
-static uint64_t previous_payload;
+static bool have_previous[2];
+static uint64_t previous_payload[2];
+static uint8_t next_bis;
 
 static DRAM_ATTR uint8_t payload[200];
 static DRAM_ATTR uint16_t packet_words[10];
@@ -51,11 +52,15 @@ extern uint16_t lld_exp_sync_pos_tab[];
 static c3_bis_clock_t phase_clock;
 static uint32_t controller_applied;
 static int32_t last_phase_error;
-static void shifted_source(c3_bis_plan_t *plan)
+static bool shifted_source(c3_bis_plan_t *plan,uint8_t bis)
 {
     *plan=source_plan;
+    if(!c3_bis_plan_reselect(&source_info,plan,bis))return false;
     plan->anchor_hus=(plan->anchor_hus+C3_BT_CLOCK_WRAP_HUS+
         (int64_t)(int32_t)phase_clock.correction_hus)%C3_BT_CLOCK_WRAP_HUS;
+    for(unsigned i=0;i<plan->count;++i)
+        plan->start_hus[i]=(plan->anchor_hus+2u*(uint64_t)i*source_info.sub_interval_us)%C3_BT_CLOCK_WRAP_HUS;
+    return true;
 }
 static bool observe_phase(void)
 {
@@ -118,7 +123,10 @@ bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_
     /* Native pool272 supports declared PDU capacity251. The compact copy
      * buffer remains200; larger owned packets are counted/dropped, never copied.
      * Transport maxima need not equal the BASE-selected100-byte LC3 frame. */
-    source_info=*info;source_plan=*plan;source_us=esp_timer_get_time();
+#if C3_CIS_RE_ACL_CONTROLLER_STEREO
+    if(info->num_bis!=2u)return false;
+#endif
+    source_info=*info;source_plan=*plan;next_bis=plan->bis_index;source_us=esp_timer_get_time();
     atomic_store_explicit(&source_ready,true,memory_order_release);return true;
 }
 bool c3_acl_controller_rx_source_ready(void)
@@ -127,11 +135,11 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 {
     if(!out || !c3_acl_controller_rx_source_ready())return false;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
-    shifted_source(&owner_plan);
+    if(!shifted_source(&owner_plan,next_bis))return false;
 #else
     owner_plan=source_plan;
 #endif
-    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,have_previous,previous_payload))return false;
+    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,have_previous[next_bis-1u],previous_payload[next_bis-1u]))return false;
     for(unsigned i=0;i<owner_plan.count;++i) {
         uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
         uint64_t lead=(target+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
@@ -145,7 +153,8 @@ bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *req
 {
     if(!request || !c3_acl_controller_rx_source_ready())return false;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
-    shifted_source(&controller_plan);controller_applied=phase_clock.correction_hus;
+    if(!shifted_source(&controller_plan,request->bis))return false;
+    controller_applied=phase_clock.correction_hus;
 #else
     controller_plan=source_plan;
 #endif
@@ -282,6 +291,7 @@ void c3_acl_controller_rx_drain(void)
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
     ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32 " copy=%u channel=%u",
         pn,bn,cn,controller_plan.event_counter,controller_plan.payload_count,controller_plan.access_address,selected_copy+1u,selected_channel);
+    ESP_LOGI("c3_acl_ctrl_rx","identity bis=%u attempt=%" PRIu32,controller_plan.bis_index,attempt);
     if(r && !f && cn) {
         ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",payload,cn);
         ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",packet_words,sizeof packet_words);
@@ -305,7 +315,11 @@ bool c3_acl_controller_rx_rearm(void)
     bool observed=false;
     if(absent) {
         observed=observe_phase();
-        previous_payload=controller_plan.payload_count;have_previous=true;
+        unsigned bis=controller_plan.bis_index-1u;
+        previous_payload[bis]=controller_plan.payload_count;have_previous[bis]=true;
+#if C3_CIS_RE_ACL_CONTROLLER_STEREO
+        next_bis=controller_plan.bis_index==1u?2u:1u;
+#endif
         ++attempt;object=0;
         for(unsigned i=0;i<8u;++i)program[i]=0;
         removal=UINT32_MAX;frames=alarms=stops=last_status=0;

@@ -3146,3 +3146,46 @@ source cache limited15s, node quota7. This is repeatability/feedback evidence,
 NOT continuous audio, every10ms admission, live PA refresh, two-BIS reception or
 normal official ISO backend delivery. Next qualify reusable native-node ownership
 and a faster event-planning handoff, then source refresh and SDU/ISO delivery.
+
+## 2026-10-22 — Distinct BIS1/BIS2 payloads with live ACL
+
+Environment unchanged: ESP-IDF fff9895c82d744c7237be8847347bdd1b07c6643
+(dirty pinned installation), controller51d9dfd, C3v0.4, nRF existing two-BIS
+48kHz/10ms/100byte source, MT7925 Debian central. Added optional controller stereo
+selector; no new native ABI, MMIO field or structure offset. One existing timer,
+seven distinct native nodes, original ownership/epoch/retirement guards retained.
+No audio decoder or I2S was started in this diagnostic.
+
+Host supplied tone on BIS1 and known LC3 silence on BIS2 through existing USB
+records, correct CRC excluding four-byte magic. All seven requested receives
+copied100bytes with bad=0, published/EOF/retired=1, fault=0. BIS1/BIS2 order
+1/2/1/2/1/2/1; channels32/2/15/22/11/3/14; all first-copy selections. Planned
+payload counters6974217/6974321/6974427/6974521/6974622/6974727/6974824.
+These gaps are intentionally unscheduled, not packet losses. Distinct AA values
+60a8bed1/9c9ebed1 and payload bytes matched the corresponding sender channel.
+Clock observations6 accepted,0 rejected; final software correction-567HUS.
+ACL connected6444ms, requested disconnect34281ms reason531; clean final lease
+release and backing restoration, no observed controller assert/watchdog/reset.
+Logger/sampler minimum free stack656/832bytes, periodic logger468bytes; not a
+worst-case stack qualification.
+
+Full receiver host gate PASS. Stereo-ON target build/flash PASS. Capture checker
+with `--bis2-frames` and minimum7events/7packets PASS; reversed expected left/right
+files fail. Previous mono capture still PASS. Stereo/repeat-OFF build checked
+separately. No raw artifacts added to Git; serial ports closed, central disconnected.
+
+Installed tested image SHA256:
+8ad32c3573a60c6a3044a16e8b05feffe686941c8a5821ee128e746e34661f8c
+Serial capture: c1e37aaddf236fb50e4237423b68111fb778d740e6ba066fdb3d737f5f5abe30
+Central log: c963d7404db9e7aab90677fa77d5cb39f9ede6c0109293453836a9b24afbc012
+Source log: b30d64a08131662cbc707b49135744fd105fe49b6550c3356114a669d2e44063
+Payload SHA256 BIS1:7123fba56a5e6af81b498e8d11239bc4aef58f575770b980a781e3721a372fa5
+BIS2:d604da6bd17af07478ad38f3140d64c4cfeead441b8252556b914545b26836c1
+
+CONFIRMED: both radio/payload identities work independently under live ACL with
+shared BIG clock feedback. UNKNOWN: continuous paired stereo under this backend,
+per-interval admission coverage, long-run clock drift, node reuse, audible quality.
+This does not establish that every pair fits alongside every ACL anchor. Next:
+decouple receipts from UART, qualify reusable node lifetime and paired admission,
+then connect the existing stereo SDU/ISO/player path. Diagnostic left installed;
+no playback restoration between experiments.

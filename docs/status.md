@@ -2677,3 +2677,27 @@ measurement. Cache remains15s and quota7, no native node reused. Next: reusable
 node lifetime and faster planning, source refresh, then existing SDU/ISO delivery
 and two-BIS opportunities. See [validation](validation.md), “Seven real
 controller-boundary BIS events with sparse clock feedback”.
+
+## 2026-10-22 — Both BIS identities received with ACL
+
+CONFIRMED: the controller-boundary repeat diagnostic can now alternate BIS1 and
+BIS2, deriving each stream's AA/CRC/anchor/channel through the existing qualified
+planner. Previous payload counters are tracked per BIS; packet clock feedback is
+shared across the BIG. Seven targeted packets passed: four BIS1 tone frames and
+three BIS2 silence frames, each byte-exact against distinct sender input. Swapping
+expected channels correctly fails validation. All seven nodes retired, backing
+was restored, lease released, ACL stayed connected until requested disconnect
+(~27.84s), and no assert/reset was observed. This also received a valid BIS1
+packet on channel32; previous channel31/32 concerns are not a universal channel
+hardware failure with this source/path.
+
+LIMIT: this remains seven spaced opportunities, NOT paired reception every10ms,
+continuous stereo playback, retransmission recovery or a measured stream loss
+rate. Normal stereo playback remains a separate ACL-idle backend. The current
+mailbox/logger acknowledgment (~1Hz),100ms owner polling, seven unique-node
+quota and15s source-cache lifetime must be replaced/qualified for streaming.
+Next implement a fixed delivery/receipt queue independent of UART logging, then
+recycle native nodes only after exact queue retirement plus absent references,
+and admit both BIS windows against fresh ACL timing before feeding the existing
+stereo SDU/decoder worker. Do not solve throughput by bypassing retirement guards
+or issuing a host HCI command for every audio packet.

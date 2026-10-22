@@ -649,3 +649,11 @@ window; normal playback tracking is unchanged. Seven matching packets passed
 with ACL connected and clean final release. Planning remains task-paced and the
 source cache15s; this is not continuous/two-BIS playback or a normal ISO backend.
 Capture check: `--min-events 7 --min-packets 7` with external source frames.
+
+`C3_CIS_RE_ACL_CONTROLLER_STEREO` defaults OFF and requires controller repeat.
+It alternates BIS1/BIS2 across the seven diagnostic opportunities, requires a
+two-BIS source, reselects all radio parameters using `c3_bis_plan_reselect`, and
+keeps separate previous-payload counters. It does not enable audible stereo or
+pair both BISes in one ISO interval. The capture checker accepts
+`--bis2-frames FILE` to require and independently validate both BIS identities;
+use different source payloads for the two channels. No official API change.
