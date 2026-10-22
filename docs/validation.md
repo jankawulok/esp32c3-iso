@@ -2843,3 +2843,47 @@ lease released, serial closed, Debian disconnected; no playback restoration.
 Next: use this explicit map/owner lifecycle to stage a bounded RX descriptor,
 then prove exact packet-programmer and backing retirement with ACL preserved.
 Actual two-BIS+ACL RF operation is still UNKNOWN. No official API changes.
+
+
+## Leased RX-record staging across controller batch (2026-10-22)
+
+CONFIRMED on C3v0.4 with dirty pinned IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd:
+new default-OFF C3_CIS_RE_ACL_CONTROLLER_STAGE reuses the existing audited
+sparse staging code under the explicit-map constructor lease. It stages the
+seven free records at2/3/8/4/5/6/7 before controller publication, then restores
+only after all no-radio nodes retire. Exactly14 previously qualified halfword
+offsets per record are written. Whole90-byte records are verified, preserving
+identities and opaque fields. Template0 is read/verified but never written.
+Source0's freed advertising data is projected into an RX-shaped component RAM
+image using the existing builder/pinned value queries. Synthetic AA/CRC/channel
+values are diagnostic only, not a live BIG plan. This projection is NOT proof
+of a complete radio-ready constructor. No programmer, MMIO or RF stores occur.
+
+Staging scratch (observation/source/requests/patches/projection) now uses fixed
+owner-only component storage; it is serialized by the existing allocator scope.
+Object prologues show staging48bytes, observer32bytes, backing_read304bytes;
+these are individual compiler frames, not total stack/WCET qualification.
+
+42-second capture with DebianMT7925:
+- ACL connected8115ms; lease acquired/stage_ok1 at8180ms;
+- batch planned/called/accepted/retired7f, fault0 at8202ms;
+- all records verified/restored and lease released8279ms;
+- ACL held until requested disconnect27859ms (~19.7s); no observed assert,
+  panic/watchdog/reset, retained lease or ownership fault;
+-20 reported checks cost40143..78078cycles (250.9..488.0us at160MHz);
+ sampler/logger minimum free stack856/808bytes. Controller stack unqualified.
+
+Full receiver host gate and staging-ON/OFF target builds PASS. The host gate covers
+pure record projection/validation and scheduler logic; native stores/restores
+are qualified by this bounded hardware run, not host substitutes. Stage failure
+retains the allocator guard; failed restoration cannot release it. Other native
+staging diagnostics must be OFF. No normal two-BIS+ACL guard or public API changes.
+Firmware SHA2563e9bf6523623a568cb0f3092ad73a4999713b130eac9588dfac01c69ed2c575b;
+serial aea86aa71a56d517ad9642b5c6cd30bada1343df6dbad90943fd2c2c1a88a921;
+Debian6b2f39f0570ce97f6eb19a1b3941fce26d0afecd5c8a1dcbc3d3cb99675cf6c4.
+Logs/images remain outside Git. Diagnostic installed, all nodes retired, records
+restored, lease released, serial closed and Debian disconnected. No playback
+restoration. Next qualify one packet-programmer entry and exact native queue
+retirement using the existing ACL-preserving one-event RX machinery, before
+attempting a complete batch. Actual reception in this new path is UNKNOWN.

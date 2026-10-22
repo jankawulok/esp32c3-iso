@@ -611,3 +611,11 @@ The bounded hardware test passed acquisition, seven clean retirements and
 release while ACL stayed connected. It does not stage records or program RX.
 A failed/uncertain receipt retains the guard; no automatic timeout cleanup.
 The playback record map and normal BIS+ACL admission rules remain unchanged.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_STAGE` (default OFF) requires controller lease and
+pinned helpers, with other backing/template staging diagnostics OFF. It stages
+and restores free map2 records around the no-radio batch. Failure retains the
+guard; no guessed cleanup or native state marks. It writes qualified backing
+fields but never template0, programmer entries or MMIO. This diagnostic is not
+a receiver backend and does not make the records proven radio-ready.

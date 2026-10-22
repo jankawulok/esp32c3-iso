@@ -2,6 +2,7 @@
 #include "c3_acl_epoch.h"
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
 #include "c3_activity_guard.h"
+#include "c3_backing_observation.h"
 #endif
 #include "c3_rx_param_probe.h"
 #include "esp_attr.h"
@@ -220,8 +221,13 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
     if(state==0u && handle!=UINT16_MAX) {
         static const uint8_t ids[7]={2,3,8,4,5,6,7};
         if(c3_activity_guard_acquire_acl_constructor_map(handle,ids)) {
-            atomic_store_explicit(&lease_state,1u,memory_order_release);
-            ESP_LOGI("c3_acl_ctrl_lease","acquired handle=%u mask=1fc record_writes=0",handle);
+            bool staged=true;
+#if C3_CIS_RE_ACL_CONTROLLER_STAGE
+            staged=c3_coex_backing_stage(handle,false);
+#endif
+            atomic_store_explicit(&lease_state,staged?1u:3u,memory_order_release);
+            ESP_LOGI("c3_acl_ctrl_lease","acquired handle=%u mask=1fc stage_enabled=%u stage_ok=%u radio_programs=0",
+                handle,C3_CIS_RE_ACL_CONTROLLER_STAGE,staged);
         }
     } else if(state==1u && atomic_load_explicit(&batch_claimed,memory_order_acquire) &&
               !atomic_load_explicit(&fault,memory_order_acquire)) {
@@ -229,9 +235,14 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         if(!planned)return;
         for(unsigned i=0;i<NOOP_SLOTS;++i)if((planned&(1u<<i)) &&
             atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
-        bool released=c3_activity_guard_abort_acl_unstarted();
+        bool restored=true;
+#if C3_CIS_RE_ACL_CONTROLLER_STAGE
+        restored=c3_coex_backing_stage(handle,true);
+#endif
+        bool released=restored && c3_activity_guard_abort_acl_unstarted();
         atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
-        ESP_LOGI("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 record_writes=0",released);
+        ESP_LOGI("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 restored=%u stage_enabled=%u radio_programs=0",
+            released,restored,C3_CIS_RE_ACL_CONTROLLER_STAGE);
     }
 }
 #endif

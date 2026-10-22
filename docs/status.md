@@ -2615,3 +2615,16 @@ lease released, serial closed, Debian disconnected; no playback restoration.
 Next: use this explicit map/owner lifecycle to stage a bounded RX descriptor,
 then prove exact packet-programmer and backing retirement with ACL preserved.
 Actual two-BIS+ACL RF operation is still UNKNOWN. No official API changes.
+
+
+## 2026-10-22 — RX backing staged under controller-batch lease
+
+CONFIRMED: explicit-map lease now stages seven free RX-shaped records through
+the existing fourteen-offset write set, holds them across the seven-node native
+batch, verifies/restores all90bytes per record and releases cleanly. Template0
+is unchanged; fixed scratch preserves the compact task stack. C3v0.4+MT7925
+ACL stayed connected until requested disconnect; no observed fault/reset.
+Full host gate and staging-ON build PASS. This does not program the radio or
+prove packet reception. Details, hashes and timing: latest leased RX-record
+staging entry in [validation](validation.md). Next: one bounded packet-programmer
+submission with exact queue retirement, then a full BIS batch.

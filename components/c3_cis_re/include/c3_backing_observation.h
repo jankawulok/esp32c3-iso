@@ -21,7 +21,9 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
     c3_backing_observation_t *out);
 
 /* Diagnostic-only, default-off: save/stage then verify/restore free records.
- * Caller must retain allocator probe on any false receipt. Never publishes RF. */
+ * Serialized owner-only fixed scratch; supports the allocator probe or the
+ * explicit-map constructor lease when its staging diagnostic is enabled.
+ * Caller must retain its scope on any false receipt. Never publishes RF. */
 bool c3_coex_backing_stage(uint16_t handle, bool restore);
 
 /* Constructor-only lease experiment: prepare/discard an unpublished component

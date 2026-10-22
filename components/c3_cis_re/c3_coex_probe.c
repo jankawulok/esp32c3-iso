@@ -173,10 +173,10 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
 #if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
 #include "c3_backing_observation.h"
 #include "c3_activity_guard.h"
-#if C3_CIS_RE_ACL_BACKING_OBSERVER
+#if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_STAGE
 static bool backing_scope_owned(void)
 {
-#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
+#if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE || C3_CIS_RE_ACL_CONTROLLER_STAGE
     return c3_activity_guard_acl_constructor_owned() && c3_activity_guard_acl_radio_ready();
 #else
     return c3_activity_guard_acl_probe_owned();
@@ -216,7 +216,7 @@ static bool backing_read(uint16_t handle,const uint8_t *activities,unsigned jobs
        !c3_backing_observation_validate(&s,handle,activities,jobs,&mask))return false;
     *out=s;return true;
 }
-#if C3_CIS_RE_ACL_BACKING_OBSERVER
+#if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_STAGE
 bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
     c3_backing_observation_t *out)
 {
@@ -240,7 +240,7 @@ bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *tim
 #endif
 #endif
 
-#if C3_CIS_RE_ACL_BACKING_STAGE_PROBE
+#if C3_CIS_RE_ACL_BACKING_STAGE_PROBE || C3_CIS_RE_ACL_CONTROLLER_STAGE
 #include "c3_rx_backing_plan.h"
 #include "esp_log.h"
 #include "c3_start_values.h"
@@ -256,12 +256,13 @@ static struct {
 bool c3_coex_backing_stage(uint16_t handle,bool restore)
 {
     if(!backing_scope_owned() || restore!=stage.held)return false;
-    c3_backing_observation_t fresh;
+    static c3_backing_observation_t fresh;
     if(!c3_coex_backing_observe(handle,stage_ids,7u,&fresh) ||
        (restore && !c3_backing_observation_same(&stage.binding,&fresh,handle,stage_ids,7u)))return false;
-    c3_rx_backing_source_t source={0};
-    c3_rx_backing_request_t requests[7];
-    c3_rx_backing_patch_t patches[7];
+    /* Serialized owner-only staging scratch, never ISR/controller scratch. */
+    static c3_rx_backing_source_t source;
+    static c3_rx_backing_request_t requests[7];
+    static c3_rx_backing_patch_t patches[7];
     if(!restore) {
         for(unsigned k=0;k<45u;++k)stage.source[k]=stage.source_expected[k]=((volatile const uint16_t *)fresh.source)[k];
         for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k)source.words[k]=stage.source[c3_rx_backing_offsets[k]/2u];
@@ -270,9 +271,9 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
          * projection in RAM (c3_rx_owner.c steps6/7 and start write-set audit).
          * raw28 is a synthetic planner precondition, never a native store:
          * no claim that this projection alone is ready for RF publication. */
-        c3_start_values_t values;
+        static c3_start_values_t values;
         if(!c3_start_values_query(&values))return false;
-        uint8_t projection[C3_RX_RECORD_BYTES];
+        static uint8_t projection[C3_RX_RECORD_BYTES];
         /* Reuse the already tested instruction-derived constructor builder;
          * raw channel0 is a scratch input only, never an RF submission. */
         if(!c3_rx_record_re_dtm_plan((const uint8_t *)stage.source,0u,
