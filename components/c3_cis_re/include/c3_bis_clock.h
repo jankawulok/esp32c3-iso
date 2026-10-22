@@ -22,3 +22,9 @@ bool c3_bis_clock_observe(c3_bis_clock_t *clock, uint16_t counter,
  * negative means the initial lead needed enlargement. Slew remains in observe. */
 int32_t c3_bis_clock_set_lead(c3_bis_clock_t *clock, int32_t trim_hus,
                              int32_t minimum_hus);
+
+/* Diagnostic sparse observations: same400us residual/applied-correction guards,
+ * but allow the full bounded residual per observation instead of1us slew.
+ * Acquisition recenters the observed packet at target HUS after RX start. */
+bool c3_bis_clock_observe_sparse(c3_bis_clock_t *,uint16_t,int32_t,uint32_t);
+bool c3_bis_clock_acquire(c3_bis_clock_t *,uint16_t,int32_t,uint32_t,int32_t target_hus);

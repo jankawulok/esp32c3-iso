@@ -3052,3 +3052,97 @@ quota exhausted, resources clean, serial ports closed, Debian disconnected;
 no normal-playback restoration. Next qualify repeated real-event publication
 and source timing refresh, then connect the existing SDU/ISO delivery path and
 extend to two-BIS opportunities alongside ACL.
+
+
+## Seven real controller-boundary BIS events with sparse clock feedback (2026-10-22)
+
+CONFIRMED software path on C3v0.4 / pinned dirty IDF
+fff9895c82d744c7237be8847347bdd1b07c6643 / controller51d9dfd:
+default-OFF C3_CIS_RE_ACL_CONTROLLER_REPEAT extends the real-BIS diagnostic to
+seven sequential events under one explicit-map constructor lease. Each uses a
+different preallocated132-byte native node; native arbiter nodes are NEVER reused.
+The fixed programmer array/activity2 backing and one enabled GPTimer are reused
+only after exact queue retirement, module report acknowledgment and fresh checks.
+The timer is allocated once before first publication and deleted after final
+retirement; no rearm allocation is added to packet/controller/ISR paths.
+
+Rearm disarms the alarm and refuses if the previous object remains at the
+observed native pending/active/secondary pointers, any valid queue entry still
+uses the module's private frame callback, or the one deadline alarm has not
+completed. The owner task verifies/restores backing, rearms fixed module state,
+then stages the next record under the same retained lease. Each programmer token
+increments; prior payload counter prevents targeting the same ISO event twice.
+Uncertain retirement, changed backing or rearm failure retains ownership and
+stops submission. Logger acknowledgment uses release/acquire atomics before
+payload/programmer storage can change. Receipt storage is distinct per node.
+Source-cache expiration prevents further events but no longer prevents final
+cleanup after a verified retirement. These are bounded diagnostic receipts,
+not proof against unobserved alternate native allocators or arbitrary stale IRQs.
+
+Initial untracked43-second run:7/7 events published/ended/retired with no ownership
+fault, but only2/7 targeted events copied packets; both100-byte packets matched
+the known source. Remaining five had no descriptors, not CRC failures. Decoded
+packet timestamps were only39/26HUS (19.5/13us) after their RX starts instead of
+planned500HUS (250us), approaching the window's early boundary. Their24-event
+separation suggests~27ppm relative drift, but two observations alone cannot
+identify a particular crystal/IP cause. No broad RF loss rate follows from this
+sparse phase test. Untracked image/capture SHA256:
+03bf60bd111666f5765e85bdae95d40c16a01a59a8d4923383ae068b269ee6a1 /
+0e9aa0443d9408c5c6ff3a12bf42a0af24bb0823a255d8152520d3598048aee7.
+
+Added task-owned feedback using the same qualified descriptor timestamp decode
+and PHY synchronization correction as c3_acl_bis_single. Acquisition recentres
+the measured packet at500HUS after RX start; later sparse observations retain
+the existing400us residual/applied-correction guards, accepting a full bounded
+correction per sparse observation. The normal player's existing1us-per-packet
+slew is unchanged. Corrections shift only predicted controller anchors, never
+a hardware clock/PLL, RF calibration or RTOS clock. Both owner planning and
+controller binding use the same immutable-source shift; published packet's
+applied correction is retained for feedback. New pure clock tests cover initial
+recentering, sparse drift, duplicate/stale counter refusal and16-bit wrap;
+all previous continuous-clock tests still pass.
+
+Final43-second nRF52840 tone source + DebianMT7925 ACL run:
+-7/7 targeted events each copied one100-byte packet, raw errors0; every payload
+ matched the known LC3 tone exactly (SHA256
+ 7123fba56a5e6af81b498e8d11239bc4aef58f575770b980a781e3721a372fa5);
+-payload counters6884100/6884125/6884224/6884325/6884425/6884525/6884624;
+ these gaps are intentionally unscheduled events, not measured packet losses;
+-selected copies1/1/1/1/1/1/3, channels31/23/16/29/33/9/9. One valid channel31
+ packet is confirmed; channel32 and per-channel long-run yield were not tested.
+ The third-copy selection does NOT prove first-to-third retransmission recovery;
+ only one opportunity was submitted per selected ISO event;
+-six phase observations accepted, rejected0; first133HUS recentred with -367HUS
+ correction, subsequent residuals487/448/444/448/447HUS and final -593HUS shift;
+ approximately26..28us/s drift in later observations is consistent with the
+ clock-drift explanation. This is not a calibrated oscillator measurement;
+-planned/called/accepted/retired7f, seven distinct native node receipts, no fault;
+ six in-place timer/programmer rearms, records restored and lease released;
+-ACL connected8087ms until requested disconnect35924ms (~27.84s); no observed
+ assert, panic, watchdog reset or HCI corruption;
+-10 reported controller checks46384..96440cycles (289.9..602.8us at160MHz),
+ not WCET; sampler/logger headroom832/640bytes, periodic logger488bytes.
+ Source task/controller/ISR worst-case stack remains unqualified.
+
+Full receiver host gate and repeat-ON/OFF target builds PASS. The capture checker
+now requires distinct clean node receipts, clean completion per event, monotonic
+planned payload counters, ACL bracketing and every copied frame matching supplied
+external input. `--min-events 7 --min-packets 7` passed; corrupt expected source
+was rejected. These tests do not emulate native RX or measure a continuous
+stream loss rate. The source sends identical test frames to both BISes, so
+payload comparison alone does not distinguish BIS1/BIS2 or sequence order.
+
+Final tested firmware SHA256:
+e1f8033f0ce2972bca7c561106c178a5cc783611a3b32116b89985994a685179;
+serial0ae1a96b7fdd50d30c6b4a8dcded9547bfe2132a9a32a00df747774d62a042ab;
+Debian1389fede75b7d04c08745ebbe04decee0c1ddee9740f4e21a926f0d9bc956b82;
+nRF/hostfc245a2111f1e026433b5c5877e0b828c006b09fe1e90039cdcfffdbf117ef51.
+Raw artifacts remain outside Git. Diagnostic remains installed, all seven nodes
+retired, timer deleted, records restored, lease released, serial ports closed
+and Debian disconnected. No playback restoration.
+
+LIMIT: planning/reporting is deliberately task-paced (~one report per second),
+source cache limited15s, node quota7. This is repeatability/feedback evidence,
+NOT continuous audio, every10ms admission, live PA refresh, two-BIS reception or
+normal official ISO backend delivery. Next qualify reusable native-node ownership
+and a faster event-planning handoff, then source refresh and SDU/ISO delivery.

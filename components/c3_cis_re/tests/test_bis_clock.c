@@ -56,5 +56,17 @@ int main(void)
     assert(c3_bis_clock_set_lead(&c,24,24)==24 && c.baseline_hus==76);
     assert(c3_bis_clock_set_lead(&c,2000,24)==52 && c.baseline_hus==24);
     assert(c3_bis_clock_set_lead(&c,-1,24)==0 && c.baseline_hus==24);
+    /* Sparse1Hz diagnostic must recenter before its next observation; the
+     * normal1us-per-packet slew remains tested above. */
+    c=(c3_bis_clock_t){0};
+    assert(c3_bis_clock_acquire(&c,65535,39,0,500));
+    assert(c.baseline_hus==500 && (int32_t)c.correction_hus==-461);
+    assert(c3_bis_clock_observe_sparse(&c,0,487,c.correction_hus));
+    assert((int32_t)c.correction_hus==-474 && c.accepted==2);
+    assert(!c3_bis_clock_observe_sparse(&c,0,500,c.correction_hus));
+    assert(!c3_bis_clock_acquire(&c,1,500,c.correction_hus,500));
+    assert(c3_bis_clock_observe_sparse(&c,100,446,c.correction_hus));
+    assert((int32_t)c.correction_hus==-528);
+    assert(!c3_bis_clock_observe_sparse(&c,101,-400,c.correction_hus));
     return 0;
 }

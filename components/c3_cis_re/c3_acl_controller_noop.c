@@ -35,6 +35,9 @@ static DRAM_ATTR atomic_uint called_mask,accepted_mask;
 static atomic_bool batch_claimed;
 static atomic_uint planned_mask;
 static uint32_t reported_retired=UINT32_MAX;
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+static unsigned rx_slot;
+#endif
 #endif
 typedef struct {
     uint32_t requested_c,requested_f,callback_c,callback_f;
@@ -80,7 +83,7 @@ static void IRAM_ATTR started(uintptr_t object)
     bool empty=!(r->queue_before>>16) && (r->queue_before&255u)<16u &&
         (r->queue_before&255u)==((r->queue_before>>8)&255u);
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-    if(slot==0 && r->before==(uintptr_t)node && empty) {
+    if((C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0) && r->before==(uintptr_t)node && empty) {
         r->kind=2;
         if(!c3_acl_controller_rx_start(object)) {
             atomic_store(&states[slot],5u);atomic_store(&fault,true);
@@ -111,7 +114,7 @@ static void prepare_node(unsigned slot,uint64_t target,uint32_t flags)
     for(unsigned i=0;i<33u;++i)node[i]=0;
     node[1]=target/625u;node[2]=target%625u;node[4]=625u;
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-    if(slot==0)node[4]=C3_CIS_RE_ACL_CONTROLLER_BIS?3000u:2300u;
+    if(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0)node[4]=C3_CIS_RE_ACL_CONTROLLER_BIS?3000u:2300u;
 #endif
     node[5]=flags&0xffff3fffu;
     node[6]=(uint32_t)(uintptr_t)started;node[8]=(uint32_t)(uintptr_t)canceled;
@@ -157,9 +160,14 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     unsigned planned=((1u<<model->count)-1u)&~omitted;
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     if(omitted&1u){atomic_store(&fault,true);return;}
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+    if(rx_slot>=NOOP_SLOTS){atomic_store(&fault,true);return;}
+    planned=1u<<rx_slot;
+#else
     planned=1u;
 #endif
-    atomic_store_explicit(&planned_mask,planned,memory_order_release);
+#endif
+    atomic_fetch_or_explicit(&planned_mask,planned,memory_order_release);
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
     if(!c3_acl_controller_rx_bind(timing->identity.link_id,&model->entries[0].request)) {
         atomic_store(&fault,true);return;
@@ -168,11 +176,11 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     uint32_t flags=*(volatile uint32_t *)(timing->identity.link_env+20u);
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
         atomic_store_explicit(&states[i],1u,memory_order_relaxed);
-        prepare_node(i,model->entries[i].request.start_hus,flags);
+        prepare_node(i,model->entries[C3_CIS_RE_ACL_CONTROLLER_REPEAT?0u:i].request.start_hus,flags);
     }
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
         c3_rx_param_probe_time(&c,&f);
-        uint64_t now=(uint64_t)c*625u+f,target=model->entries[i].request.start_hus;
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[C3_CIS_RE_ACL_CONTROLLER_REPEAT?0u:i].request.start_hus;
         uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
         publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
         if(lead<3075u || lead>=C3_ISO_SCHED_WRAP/2u) {
@@ -247,10 +255,10 @@ void c3_acl_controller_noop_drain(void)
 void c3_acl_controller_noop_owner_poll(uint16_t handle)
 {
     unsigned state=atomic_load_explicit(&lease_state,memory_order_acquire);
-#if C3_CIS_RE_ACL_CONTROLLER_BIS
-    if(!c3_acl_controller_rx_source_ready())return;
-#endif
     if(state==0u && handle!=UINT16_MAX) {
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+        if(!c3_acl_controller_rx_source_ready())return;
+#endif
         static const uint8_t ids[7]={2,3,8,4,5,6,7};
         if(c3_activity_guard_acquire_acl_constructor_map(handle,ids)) {
             bool staged=true;
@@ -270,6 +278,21 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         if(!planned)return;
         for(unsigned i=0;i<NOOP_SLOTS;++i)if((planned&(1u<<i)) &&
             atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+        if(!c3_acl_controller_rx_reported())return;
+        if(rx_slot+1u<NOOP_SLOTS && c3_acl_controller_rx_source_ready()) {
+            bool rearmed=c3_coex_backing_stage(handle,true) &&
+                c3_acl_controller_rx_rearm() && c3_coex_backing_stage(handle,false);
+            if(!rearmed) {
+                atomic_store_explicit(&lease_state,3u,memory_order_release);
+                ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");return;
+            }
+            ++rx_slot;
+            atomic_store_explicit(&batch_claimed,false,memory_order_release);
+            ESP_LOGI("c3_acl_ctrl_lease","rearmed next_slot=%u retained_lease=1 timer_allocations=0",rx_slot);
+            return;
+        }
+#endif
         bool restored=true;
 #if C3_CIS_RE_ACL_CONTROLLER_STAGE
 #if C3_CIS_RE_ACL_CONTROLLER_RX
@@ -288,11 +311,13 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
 void IRAM_ATTR c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean)
 {
-    if(node!=(uintptr_t)nodes[0] || atomic_load(&states[0])!=3u)clean=false;
-    receipts[0].after=*(volatile uint32_t *)(sch_arb_env+8u);
-    receipts[0].queue_after=queue_word();receipts[0].remove_rc=clean?0u:UINT32_MAX;
-    atomic_store_explicit(&states[0],clean?4u:5u,memory_order_release);
+    int slot=slot_of(node);
+    if(slot<0){atomic_store(&fault,true);return;}
+    if(atomic_load(&states[slot])!=3u)clean=false;
+    receipts[slot].after=*(volatile uint32_t *)(sch_arb_env+8u);
+    receipts[slot].queue_after=queue_word();receipts[slot].remove_rc=clean?0u:UINT32_MAX;
+    atomic_store_explicit(&states[slot],clean?4u:5u,memory_order_release);
     if(!clean)atomic_store(&fault,true);
-    atomic_fetch_or_explicit(&ready,1u,memory_order_release);
+    atomic_fetch_or_explicit(&ready,1u<<(unsigned)slot,memory_order_release);
 }
 #endif

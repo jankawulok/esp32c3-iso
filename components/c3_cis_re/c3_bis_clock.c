@@ -1,9 +1,9 @@
 #include "c3_bis_clock.h"
 
-bool c3_bis_clock_observe(c3_bis_clock_t *clock, uint16_t counter,
-                          int32_t error_hus, uint32_t applied_hus)
+static bool observe(c3_bis_clock_t *clock, uint16_t counter,
+                          int32_t error_hus, uint32_t applied_hus,uint32_t limit)
 {
-    if (!clock) return false;
+    if (!clock || !limit || limit>800u) return false;
     if (error_hus < -2000 || error_hus > 2000) {
         ++clock->rejected;
         return false;
@@ -33,12 +33,26 @@ bool c3_bis_clock_observe(c3_bis_clock_t *clock, uint16_t counter,
             ++clock->rejected;
             return false;
         }
-        if (step > 2) step = 2;
-        if (step < -2) step = -2;
+        if (step > (int32_t)limit) step = (int32_t)limit;
+        if (step < -(int32_t)limit) step = -(int32_t)limit;
         clock->correction_hus += (uint32_t)step;
     }
     clock->counter = counter;
     ++clock->accepted;
+    return true;
+}
+
+bool c3_bis_clock_observe(c3_bis_clock_t *clock,uint16_t counter,int32_t error,uint32_t applied)
+{ return observe(clock,counter,error,applied,2u); }
+bool c3_bis_clock_observe_sparse(c3_bis_clock_t *clock,uint16_t counter,int32_t error,uint32_t applied)
+{ return observe(clock,counter,error,applied,800u); }
+bool c3_bis_clock_acquire(c3_bis_clock_t *clock,uint16_t counter,int32_t error,
+    uint32_t applied,int32_t target)
+{
+    if(!clock || clock->initialized || target<0 || target>2000 ||
+       !observe(clock,counter,error,applied,800u))return false;
+    clock->baseline_hus=target;
+    clock->correction_hus=applied+(uint32_t)(error-target);
     return true;
 }
 

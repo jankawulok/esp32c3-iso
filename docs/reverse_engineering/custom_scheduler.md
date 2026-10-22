@@ -731,3 +731,21 @@ The source is cached before ACL; no active-ACL reset is used. Next: repeated
 real events, source refresh, then integration with existing SDU/official ISO
 callbacks. See [validation](../validation.md), “Real BIS packet through controller
 boundary with live ACL”, for exact evidence, source-test fixes and limitations.
+
+
+## 2026-10-22 — Seven repeated BIS packets with ACL and timestamp feedback
+
+CONFIRMED: seven distinct native nodes now receive real BIS packets sequentially
+under one retained lease. Fixed programmer/timer storage rearms only after clean
+retirement and logger acknowledgment, with no per-event timer allocation.
+Initial untracked test received2/7; timestamps showed packets moving toward the
+window edge. Added bounded sparse software anchor feedback; final7/7 targeted
+packets matched the known100-byte tone, all nodes retired and lease released.
+ACL stayed connected~27.84s until requested disconnect, no observed reset/fault.
+Full host gate and repeat-ON/OFF builds PASS.
+
+This is task-paced bounded evidence, not continuous playback or a loss-rate
+measurement. Cache remains15s and quota7, no native node reused. Next: reusable
+node lifetime and faster planning, source refresh, then existing SDU/ISO delivery
+and two-BIS opportunities. See [validation](../validation.md), “Seven real
+controller-boundary BIS events with sparse clock feedback”.

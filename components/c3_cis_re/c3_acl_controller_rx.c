@@ -3,6 +3,7 @@
 #include "c3_rx_param_probe.h"
 #include "c3_rx_deadline.h"
 #include "c3_queue_retirement.h"
+#include "c3_bis_clock.h"
 #include "esp_timer.h"
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #include "c3_backing_observation.h"
@@ -28,18 +29,53 @@ static gptimer_handle_t timer;
 static DRAM_ATTR portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR unsigned pop_slot,pop_count,pop_producer,pop_valid;
 static DRAM_ATTR uint32_t removal=UINT32_MAX,frames,alarms,stops,last_status;
-static bool logged;
+static atomic_bool logged;
+static uint32_t attempt;
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 static c3_biginfo_t source_info;
 static c3_bis_plan_t source_plan,owner_plan,controller_plan;
 static atomic_bool source_ready;
 static int64_t source_us;
+static bool have_previous;
+static uint64_t previous_payload;
+
 static DRAM_ATTR uint8_t payload[200];
 static DRAM_ATTR uint16_t packet_words[10];
 static DRAM_ATTR unsigned copied,packets,bad;
+static uint8_t selected_copy,selected_channel;
 extern uintptr_t *r_plf_funcs_p;
 extern uint8_t *p_lld_env;
 extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t);
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+extern uint16_t lld_exp_sync_pos_tab[];
+static c3_bis_clock_t phase_clock;
+static uint32_t controller_applied;
+static int32_t last_phase_error;
+static void shifted_source(c3_bis_plan_t *plan)
+{
+    *plan=source_plan;
+    plan->anchor_hus=(plan->anchor_hus+C3_BT_CLOCK_WRAP_HUS+
+        (int64_t)(int32_t)phase_clock.correction_hus)%C3_BT_CLOCK_WRAP_HUS;
+}
+static bool observe_phase(void)
+{
+    if(!copied || (packet_words[5]&0xf000u) || (packet_words[6]&1023u)>=625u ||
+       (packet_words[3]>>14)!=1u)return false;
+    uint32_t c=packet_words[4]|((uint32_t)packet_words[5]<<16);
+    int32_t f=624-(packet_words[6]&1023u)-2*(int32_t)lld_exp_sync_pos_tab[1];
+    if(f<0){f+=625;c=(c-1u)&0x0fffffffu;}
+    uint64_t stamp=(uint64_t)c*625u+(uint32_t)f;
+    uint64_t anchor=(uint64_t)program[1]*625u+program[2];
+    uint64_t d=(stamp+C3_BT_CLOCK_WRAP_HUS-anchor)%C3_BT_CLOCK_WRAP_HUS;
+    int64_t error=d<C3_BT_CLOCK_WRAP_HUS/2u?(int64_t)d:(int64_t)d-(int64_t)C3_BT_CLOCK_WRAP_HUS;
+    if(error<INT32_MIN || error>INT32_MAX)return false;
+    last_phase_error=(int32_t)error;
+    if(!phase_clock.initialized)return c3_bis_clock_acquire(&phase_clock,
+        controller_plan.event_counter,last_phase_error,controller_applied,500);
+    return c3_bis_clock_observe_sparse(&phase_clock,controller_plan.event_counter,
+        last_phase_error,controller_applied);
+}
+#endif
 static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
 {
     register uintptr_t a0 __asm__("a0")=arg;
@@ -90,8 +126,12 @@ bool c3_acl_controller_rx_source_ready(void)
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 {
     if(!out || !c3_acl_controller_rx_source_ready())return false;
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+    shifted_source(&owner_plan);
+#else
     owner_plan=source_plan;
-    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,false,0))return false;
+#endif
+    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,have_previous,previous_payload))return false;
     for(unsigned i=0;i<owner_plan.count;++i) {
         uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
         uint64_t lead=(target+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
@@ -104,13 +144,18 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *request)
 {
     if(!request || !c3_acl_controller_rx_source_ready())return false;
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+    shifted_source(&controller_plan);controller_applied=phase_clock.correction_hus;
+#else
     controller_plan=source_plan;
+#endif
     uint64_t packet=(request->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
     if(!c3_bis_plan_advance_remaining(&controller_plan,&source_info,packet,0,false,0) ||
        controller_plan.payload_count!=request->payload_count || request->copy>=controller_plan.count ||
        controller_plan.bis_index!=request->bis || controller_plan.start_hus[request->copy]!=packet)return false;
     bool ok=c3_coex_backing_select(handle,controller_plan.access_address,controller_plan.crc_init,
         controller_plan.channel[request->copy]);
+    if(ok){selected_copy=request->copy;selected_channel=controller_plan.channel[request->copy];}
     return ok;
 }
 #endif
@@ -120,7 +165,7 @@ static bool IRAM_ATTR owned(void)
 {
     unsigned i=Q8(256),n=Q8(258);
     return atomic_load(&published) && i<16u && n && n<=16u && Q8(16u*i+12u) &&
-        word(sch_prog_env+16u*i,4)==program[0] && word(sch_prog_env+16u*i,8)==TOKEN;
+        word(sch_prog_env+16u*i,4)==program[0] && word(sch_prog_env+16u*i,8)==program[4];
 }
 static bool IRAM_ATTR deadline(gptimer_handle_t t,const gptimer_alarm_event_data_t *d,void *arg)
 {
@@ -135,7 +180,7 @@ out:
 static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
 {
     (void)coarse;portENTER_CRITICAL_SAFE(&mux);++frames;last_status=status;
-    if(token!=TOKEN || !owned() || word(sch_arb_env,8)!=object
+    if(token!=program[4] || !owned() || word(sch_arb_env,8)!=object
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
        || status>2u
 #else
@@ -175,14 +220,14 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     if(!timer || object || !node || word(sch_arb_env,8)!=node || Q8(258) || Q8(256)!=Q8(257))return false;
     object=node;unsigned slot=Q8(257);if(slot>=16u)return false;
     program[0]=(uintptr_t)frame;program[1]=word((const uint8_t *)node,4);
-    program[2]=word((const uint8_t *)node,8);program[3]=C3_CIS_RE_ACL_CONTROLLER_BIS?2600u:2000u;program[4]=TOKEN;
+    program[2]=word((const uint8_t *)node,8);program[3]=C3_CIS_RE_ACL_CONTROLLER_BIS?2600u:2000u;program[4]=TOKEN+attempt;
     ((uint8_t *)program)[20]=5;((uint8_t *)program)[23]=15;
     ((uint8_t *)program)[24]=2;((uint8_t *)program)[26]=1;
     c3_acl_epoch_transition_begin();
     (void)__real_r_sch_prog_push((uintptr_t)program);
     c3_acl_epoch_transition_end();
     if(!Q8(slot*16u+12u) || word(sch_prog_env+slot*16u,4)!=program[0] ||
-       word(sch_prog_env+slot*16u,8)!=TOKEN){atomic_store(&fault,true);return false;}
+       word(sch_prog_env+slot*16u,8)!=program[4]){atomic_store(&fault,true);return false;}
     atomic_store_explicit(&published,true,memory_order_release);
     uint32_t c,f,delay;uint64_t count;c3_rx_param_probe_time(&c,&f);
     if(!c3_rx_deadline_delay_us(c,f,program[1],program[2],BUDGET_US,&delay) ||
@@ -222,7 +267,7 @@ bool c3_acl_controller_rx_cleanup(void)
 }
 void c3_acl_controller_rx_drain(void)
 {
-    if(logged || (!atomic_load(&retired) && !atomic_load(&fault)))return;
+    if(atomic_load_explicit(&logged,memory_order_acquire) || (!atomic_load(&retired) && !atomic_load(&fault)))return;
     /* Compact task snapshot: fault paths may still have a later deadline/EOF. */
     portENTER_CRITICAL(&mux);
     unsigned p=atomic_load(&published),e=atomic_load(&eof),r=atomic_load(&retired),f=atomic_load(&fault);
@@ -235,12 +280,43 @@ void c3_acl_controller_rx_drain(void)
         " last_status=%" PRIu32 " removal=%" PRIu32 " alarms=%" PRIu32 " stops=%" PRIu32,
         p,e,r,f,n,status,rc,a,s);
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
-    ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32,
-        pn,bn,cn,controller_plan.event_counter,controller_plan.payload_count,controller_plan.access_address);
+    ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32 " copy=%u channel=%u",
+        pn,bn,cn,controller_plan.event_counter,controller_plan.payload_count,controller_plan.access_address,selected_copy+1u,selected_channel);
     if(r && !f && cn) {
         ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",payload,cn);
         ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",packet_words,sizeof packet_words);
     }
 #endif
-    logged=true;
+    atomic_store_explicit(&logged,true,memory_order_release);
 }
+
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+bool c3_acl_controller_rx_reported(void)
+{ return atomic_load_explicit(&logged,memory_order_acquire); }
+bool c3_acl_controller_rx_rearm(void)
+{
+    if(!c3_acl_controller_rx_reported() || !atomic_load_explicit(&retired,memory_order_acquire) ||
+       atomic_load(&fault) || !timer || gptimer_set_alarm_action(timer,NULL)!=ESP_OK)return false;
+    portENTER_CRITICAL(&mux);
+    bool absent=object && word(sch_arb_env,0)!=object && word(sch_arb_env,8)!=object &&
+        word(sch_arb_env,12)!=object && alarms==1u;
+    for(unsigned i=0;i<16u && absent;++i)
+        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==program[0])absent=false;
+    bool observed=false;
+    if(absent) {
+        observed=observe_phase();
+        previous_payload=controller_plan.payload_count;have_previous=true;
+        ++attempt;object=0;
+        for(unsigned i=0;i<8u;++i)program[i]=0;
+        removal=UINT32_MAX;frames=alarms=stops=last_status=0;
+        copied=packets=bad=0;
+        atomic_store(&published,false);atomic_store(&eof,false);atomic_store(&retired,false);
+        atomic_store_explicit(&logged,false,memory_order_release);
+    } else atomic_store(&fault,true);
+    portEXIT_CRITICAL(&mux);
+    ESP_LOGI("c3_acl_ctrl_clock","observed=%u error_hus=%" PRId32 " correction_hus=%" PRId32
+        " accepted=%" PRIu32 " rejected=%" PRIu32,
+        observed,last_phase_error,(int32_t)phase_clock.correction_hus,phase_clock.accepted,phase_clock.rejected);
+    return absent;
+}
+#endif

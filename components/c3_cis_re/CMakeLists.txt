@@ -1242,3 +1242,10 @@ if(C3_CIS_RE_ACL_CONTROLLER_BIS AND (NOT C3_CIS_RE_ACL_CONTROLLER_RX OR
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC
     C3_CIS_RE_ACL_CONTROLLER_BIS=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_BIS}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_REPEAT "Seven independently retired real BIS events, no node reuse" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_REPEAT AND NOT C3_CIS_RE_ACL_CONTROLLER_BIS)
+    message(FATAL_ERROR "Controller repeat requires real controller BIS diagnostic")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_REPEAT=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_REPEAT}>)

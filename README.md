@@ -19,6 +19,9 @@ BIS packet matching the sender exactly, with ACL connected**, using a cached rea
 record lease and exact queue retirement. This is a one-event integration test;
 continuous two-BIS+ACL reception is still unfinished. See the latest
 [validation](docs/validation.md) entry for source/receiver evidence and limits.
+It now also passes seven sequential known packets with timestamp feedback and
+clean retirement alongside ACL. The diagnostic still has a seven-node quota
+and task-paced planning; continuous audio on this path remains unfinished.
 
 
 ## Official ISO header coverage

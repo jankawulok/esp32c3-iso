@@ -639,3 +639,13 @@ clean retirement. This mode is one-shot, uses a15s cache age limit and does not
 feed normal ISO callbacks or prove continuous/two-BIS coexistence. No reset with
 ACL active is permitted. Use `tools/check_controller_bis_capture.py CAPTURE FRAMES`
 for its offline integrity/cleanup check; raw source frames remain external.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_REPEAT` defaults OFF and requires controller BIS. It
+runs at most seven real events with separate native nodes and one retained lease.
+Programmer/timer storage rearms after retirement/report acknowledgment, without
+per-event timer allocation. Sparse packet-timestamp feedback recentres the RX
+window; normal playback tracking is unchanged. Seven matching packets passed
+with ACL connected and clean final release. Planning remains task-paced and the
+source cache15s; this is not continuous/two-BIS playback or a normal ISO backend.
+Capture check: `--min-events 7 --min-packets 7` with external source frames.
