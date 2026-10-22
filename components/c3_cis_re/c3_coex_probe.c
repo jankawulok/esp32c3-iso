@@ -170,9 +170,10 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
     *out=s;return true;
 }
 
-#if C3_CIS_RE_ACL_BACKING_OBSERVER
+#if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
 #include "c3_backing_observation.h"
 #include "c3_activity_guard.h"
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
 static bool backing_scope_owned(void)
 {
 #if C3_CIS_RE_ACL_CONSTRUCTOR_SCOPE_PROBE
@@ -181,10 +182,11 @@ static bool backing_scope_owned(void)
     return c3_activity_guard_acl_probe_owned();
 #endif
 }
-bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
+#endif
+static bool backing_read(uint16_t handle,const uint8_t *activities,unsigned jobs,
     c3_backing_observation_t *out)
 {
-    if(!out || !activities || !jobs || jobs>7u || !backing_scope_owned())return false;
+    if(!out || !activities || !jobs || jobs>7u)return false;
     c3_backing_observation_t s={0};c3_coex_backing_plan_t plan;
     if(!c3_coex_identity_capture(handle,&s.before) ||
        c3_coex_backing_ordered(&s.before,handle,activities,jobs,&plan)!=C3_COEX_PLAN_OK)return false;
@@ -210,11 +212,32 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
     }
     portEXIT_CRITICAL(&s_snapshot_mux);
     uint16_t mask;
-    if(!valid || !backing_scope_owned() ||
-       !c3_coex_identity_capture(handle,&s.after) ||
+    if(!valid || !c3_coex_identity_capture(handle,&s.after) ||
        !c3_backing_observation_validate(&s,handle,activities,jobs,&mask))return false;
     *out=s;return true;
 }
+#if C3_CIS_RE_ACL_BACKING_OBSERVER
+bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned jobs,
+    c3_backing_observation_t *out)
+{
+    return backing_scope_owned() && backing_read(handle,activities,jobs,out) &&
+        backing_scope_owned();
+}
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
+bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *timing,
+    c3_backing_observation_t *out)
+{
+    static const uint8_t ids[7]={2,3,8,4,5,6,7};
+    uint32_t before,after;
+    if(!timing || !out || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       !c3_acl_epoch_current(&before) || before!=timing->lifecycle_epoch ||
+       !backing_read(handle,ids,7u,out) ||
+       !c3_coex_probe_same_acl(&timing->identity,&out->before,handle) ||
+       !c3_acl_epoch_current(&after) || before!=after)return false;
+    return true;
+}
+#endif
 #endif
 
 #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE

@@ -27,3 +27,11 @@ bool c3_coex_backing_stage(uint16_t handle, bool restore);
 /* Constructor-only lease experiment: prepare/discard an unpublished component
  * image. No native global owner pointer or arbiter entry is changed. */
 bool c3_coex_constructor_image(bool discard);
+
+/* Controller-task diagnostic preview under the caller's critical section.
+ * Epoch/binding checks detect observed lifecycle changes; no allocator lease
+ * is acquired. Success NEVER authorizes backing writes or radio programming.
+ * Output must only be consumed on true. */
+#include "c3_acl_timing.h"
+bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *,
+    c3_backing_observation_t *out);

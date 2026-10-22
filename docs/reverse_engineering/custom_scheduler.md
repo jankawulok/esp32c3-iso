@@ -593,3 +593,47 @@ nodes at preparation and does not occupy the radio for their declared duration.
 Next experiment: audit independent BLE activity backing and packet-programming
 ownership with ACL preserved, then qualify a bounded RX event. No normal
 BIS+ACL admission guard is relaxed by this result.
+
+
+## Controller-boundary backing preview (2026-10-22)
+
+CONFIRMED on C3 v0.4, same pinned dirty IDF/controller as the preceding batch
+experiment: controller preflight now reads the existing mapped seven-record
+backing plan under its task critical section. It reuses the qualified mapper,
+manager/identity/overlap validator and ordered activity IDs 2/3/8/4/5/6/7.
+Observed lifecycle epoch must match the captured ACL before and after reading;
+the captured ACL binding must also match. A static result stores the observation.
+The existing scoped observer retains its allocator-scope checks. The preview
+acquires NO lease, performs NO record stores, and cannot authorize radio writes.
+A valid preview is diagnostic only and does not relax normal admission guards.
+
+38-second live capture with Debian MT7925: 19/19 reported previews valid,
+mask `1fc`; seven no-radio nodes again accepted and retired with masks `7f`
+and fault=0. ACL held approximately 19.7 seconds and disconnected on request;
+no observed panic/assert/watchdog/reset or ownership fault. Sampler/logger
+low-water 992/880 bytes. Observed controller critical cost 41728..70180 cycles
+(260.8..438.6 us at 160 MHz), including the additional read-only mapping checks;
+not a production timing guarantee or WCET. Controller stack is still unqualified.
+
+Full host gate PASS after adding the new observer substitutes to the mailbox
+harness (the first gate failed at link because those substitutes were missing).
+Target build PASS. Mapper/record validity is hardware evidence; mailbox host
+substitutes do not prove native ABI. The final source combines the two diagnostic
+log lines into one; that logging-only revision built and passed the host gate,
+while the installed tested image retains the two-line format.
+
+Tested/installed firmware SHA256:
+`0728da5ccda49e5218f81c3dca62a8b946ac04959da9ea8d24f250b15490a096`.
+Capture SHA256:
+`30b441abdfd8847ab6beccbf3fc42cdde6d25f5b9bd36eeaedfe7dd024b6b5ed`.
+Debian transcript SHA256:
+`24983123299ed9e34dcfb0b53e056c473ff744f4f15dde14252185439d226f51`.
+Serial closed, Debian disconnected; diagnostic firmware remains installed with
+its batch quota exhausted, no playback restoration.
+
+UNKNOWN: reservation/allocator ownership spanning controller publication through
+packet-programmer retirement. Mapping and raw free state are not that lease.
+Next: connect the existing ACL-preserving constructor lease to publication with
+fresh identity/epoch validation, then exercise one bounded RX job and exact
+queue/backing retirement before enabling a full two-BIS batch. Do not call
+this preview actual BIS reception or software/hardware impossibility evidence.

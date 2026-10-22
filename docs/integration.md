@@ -594,3 +594,11 @@ hardware test; it still programs no radio packets. Uncertain/partial acceptance
 stops submission and retains nodes, with no recycling. The preflight permits
 publication lead plus a 10 ms modeled event envelope, bounded by the concrete
 guarded ACL anchor. See the 2026-10-22 validation entry for evidence and limits.
+
+
+Controller preflight also performs a read-only seven-record backing preview.
+`backing_preview=1 backing_mask=1fc` reports mapped, nonoverlapping candidate
+records with matching observed ACL lifecycle. `writes=0 lease=0` is literal:
+no allocator ownership or programming permission follows. The scoped observer
+continues to require its existing allocator probe/constructor lease. See the
+controller-boundary backing preview validation entry for measured overhead.

@@ -1,5 +1,6 @@
 #include "c3_acl_controller_preflight.h"
 #include "c3_acl_epoch.h"
+#include "c3_backing_observation.h"
 #include "freertos/task.h"
 #include <assert.h>
 #include <stdio.h>
@@ -28,6 +29,19 @@ bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t g,
 {
     (void)b;(void)now;assert(depth==1 && s->generation==7 && g==7 && a->lifecycle_epoch==256);
     assert(handle==1 && age==2000 && setup==2500 && tail==2500 && lead==3075);checks++;return true;
+}
+/* Native mapper is substituted here; real layouts are covered by the
+ * backing validator tests and the bounded on-device diagnostic. */
+bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *t,
+    c3_backing_observation_t *out)
+{
+    assert(depth==1 && handle==1 && t && out);return true;
+}
+bool c3_backing_observation_validate(const c3_backing_observation_t *o,uint16_t h,
+    const uint8_t *ids,unsigned n,uint16_t *mask)
+{
+    assert(depth==1 && o && h==1 && n==7 && ids[0]==2 && ids[6]==7);
+    *mask=0x1fc;return true;
 }
 int main(void)
 {
