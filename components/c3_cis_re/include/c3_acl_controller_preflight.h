@@ -12,3 +12,9 @@ void c3_acl_controller_preflight_drain(void);
  * Full storage leaves DONE intact (backpressure); normal logger consumes. */
 void c3_acl_controller_preflight_collect(void);
 #endif
+
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+/* Original owner task only. Recovered no-payload native semaphore wake;
+ * no HCI packet, queue payload allocation, offload registration or RF writes. */
+void c3_acl_controller_stream_wake(void);
+#endif

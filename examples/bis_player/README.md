@@ -62,3 +62,53 @@ a static task using four owned frame slots. It requires the stream adapter;
 defaultOFF. Host tests and target build pass; hardware qualification is pending.
 Run `python3 tools/check_sample_decode.py` from the repository root for the
 borrowed-buffer/PLC/drain/overflow checks.
+
+## Experimental stereo with ACL
+
+This is a separate default-OFF, one-session-per-boot20second diagnostic. It
+receives a known unencrypted two-BIS source (48kHz,10ms,100bytes per BIS,
+2M PHY,BN1,PTO0,NSE/IRC3), independently conceals left/right frames in a static
+LC3 worker, and uses the existing board I2S output (WS1/BCLK2/DATA3,GAIN4 low,
++12dB amp,unity PCM). It is not the normal official ISO/BAP backend.
+
+The established controller diagnostic build additionally enables:
+
+```
+-DC3_CIS_RE_ACL_CONTROLLER_STREAM=ON
+-DC3_CIS_RE_ACL_STREAM_EARLY_END=ON
+-DC3_SAMPLE_CONTROLLER_AUDIO=ON
+-DC3_SAMPLE_STREAM_ACL_INTERVAL=240
+```
+
+It requires the existing identity/epoch/controller preflight, leased staging,
+controller BIS/repeat/stereo/buffered/recycle and I2S prerequisites described in
+[component integration](../../docs/integration.md). These four switches alone
+are not a complete clean-build preset. A supported source must already be on;
+discovery caches BIGInfo before advertising. Connect an LE central to the C3's
+printed MAC after its cached-source message. For the tested board on Debian:
+
+```
+bluetoothctl
+scan le
+# Wait until C3-CIS-baseline appears.
+scan off
+connect 3C:84:27:AF:3D:EA
+```
+
+The player requests a300ms ACL interval through standard GAP (240*1.25ms), zero
+latency and at least4s supervision timeout. The central must accept it to match
+the reported test. That trades control response time for audio radio capacity.
+Source can use the nRF's existing stereo USB input; test fixtures used left tone
+and right silence. No sender firmware change was needed.
+
+Radio owner copies100byte records into a fixed audio ring. A separate task pairs
+by exact39bit payload count, waits a local40ms startup jitter interval, and
+renders10ms frames with independent PLC. This delay is experimental local timing,
+not a negotiated BAP presentation timestamp. Decoding/I2S never run in controller
+callbacks. Final reports must show native lease release plus audio/output cleanup.
+The session stops after20seconds; reset to repeat. Current tests still conceal
+some unscheduled frames; do not treat selected-packet success as stream loss rate.
+Run `tools/check_controller_stream_capture.py CAPTURE` for receipt checks and
+`tools/check_controller_audio_pair.py` for host buffer/wrap checks. Logs and raw
+vendor frames stay outside the repository. On uncertain retirement, native
+ownership remains retained; do not force a restart without analyzing the receipt.

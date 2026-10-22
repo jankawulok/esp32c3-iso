@@ -522,6 +522,14 @@ sample_task(void *arg)
     const TickType_t period = pdMS_TO_TICKS(PROBE_SAMPLE_PERIOD_MS);
 
     (void)arg;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    ESP_LOGI(TAG,"experimental stream owner ready; no per-packet HCI wake");
+    for(;;) {
+        c3_acl_controller_noop_owner_poll(connected_handle_get());
+        c3_acl_controller_stream_wake();
+        (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1));
+    }
+#endif
     ESP_LOGI(TAG, "read-only sample task started; waiting for ACL");
 
     for (;;) {
@@ -596,6 +604,10 @@ sample_task(void *arg)
 static void
 log_task(void *arg)
 {
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    (void)arg;
+    for(;;){c3_acl_controller_preflight_drain();vTaskDelay(pdMS_TO_TICKS(1000));}
+#endif
     probe_record_t record;
     uint32_t dropped;
     uint32_t logged_records = 0;
@@ -770,7 +782,7 @@ c3_bt_probe_start(void)
                                    &s_log_task_tcb);
     s_sample_task = xTaskCreateStatic(sample_task, "c3_probe_sample",
                                       sizeof(s_sample_task_stack), NULL,
-                                      PROBE_TASK_PRIORITY, s_sample_task_stack,
+                                      C3_CIS_RE_ACL_CONTROLLER_STREAM?8u:PROBE_TASK_PRIORITY, s_sample_task_stack,
                                       &s_sample_task_tcb);
     if (s_log_task == NULL || s_sample_task == NULL) {
         ESP_LOGE(TAG, "static task creation failed");

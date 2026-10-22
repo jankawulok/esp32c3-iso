@@ -12,6 +12,7 @@
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include <stdatomic.h>
 #include <inttypes.h>
@@ -28,7 +29,7 @@ static DRAM_ATTR atomic_bool published,eof,retired,fault;
 static gptimer_handle_t timer;
 static DRAM_ATTR portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR unsigned pop_slot,pop_count,pop_producer,pop_valid;
-static DRAM_ATTR uint32_t removal=UINT32_MAX,frames,alarms,stops,last_status;
+static DRAM_ATTR uint32_t removal=UINT32_MAX,frames,alarms,stops,last_status,packet_ends;
 static atomic_bool logged;
 static uint32_t attempt;
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
@@ -81,6 +82,31 @@ static bool observe_phase(void)
         last_phase_error,controller_applied);
 }
 #endif
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+static c3_acl_stream_sink_t stream_sink;
+static void *stream_context;
+static atomic_bool stream_stop,stream_done,stream_clean;
+static int64_t stream_until;
+static atomic_uint last_good_tick;
+static atomic_uint stream_packets[2],stream_missing[2],stream_events,stream_packet_ends;
+bool c3_acl_controller_stream_bind(c3_acl_stream_sink_t sink,void *context)
+{
+    if(atomic_load(&source_ready) || stream_sink || !sink)return false;
+    stream_sink=sink;stream_context=context;return true;
+}
+bool c3_acl_controller_stream_stopping(void)
+{
+    if(!stream_until)stream_until=esp_timer_get_time()+20000000;
+    return atomic_load(&stream_stop) || esp_timer_get_time()>=stream_until;
+}
+void c3_acl_controller_stream_finish(bool clean)
+{ atomic_store(&stream_clean,clean);atomic_store_explicit(&stream_done,true,memory_order_release); }
+bool c3_acl_controller_stream_done(bool *clean)
+{
+    if(!clean || !atomic_load_explicit(&stream_done,memory_order_acquire))return false;
+    *clean=atomic_load(&stream_clean);return true;
+}
+#endif
 static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
 {
     register uintptr_t a0 __asm__("a0")=arg;
@@ -130,7 +156,15 @@ bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_
     atomic_store_explicit(&source_ready,true,memory_order_release);return true;
 }
 bool c3_acl_controller_rx_source_ready(void)
-{ return atomic_load_explicit(&source_ready,memory_order_acquire) && esp_timer_get_time()-source_us<15000000; }
+{
+    if(!atomic_load_explicit(&source_ready,memory_order_acquire))return false;
+    int64_t now=esp_timer_get_time();
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    unsigned tick=atomic_load_explicit(&last_good_tick,memory_order_acquire);
+    if(tick && (uint32_t)(xTaskGetTickCount()-tick)<pdMS_TO_TICKS(1000))return true;
+#endif
+    return now-source_us<15000000;
+}
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 {
     if(!out || !c3_acl_controller_rx_source_ready())return false;
@@ -139,11 +173,11 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 #else
     owner_plan=source_plan;
 #endif
-    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,6500u,have_previous[next_bis-1u],previous_payload[next_bis-1u]))return false;
+    if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,C3_CIS_RE_ACL_STREAM_EARLY_END?5500u:6500u,have_previous[next_bis-1u],previous_payload[next_bis-1u]))return false;
     for(unsigned i=0;i<owner_plan.count;++i) {
         uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
         uint64_t lead=(target+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
-        if(lead<6000u || lead>=C3_BT_CLOCK_WRAP_HUS/2u)continue;
+        if(lead<(C3_CIS_RE_ACL_STREAM_EARLY_END?5000u:6000u) || lead>=C3_BT_CLOCK_WRAP_HUS/2u)continue;
         *out=(c3_iso_sched_request_t){.start_hus=target,.duration_hus=3000u,.token=1,
             .bis=owner_plan.bis_index,.copy=i,.payload_count=owner_plan.payload_count};return true;
     }
@@ -202,7 +236,17 @@ static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
     }
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
     if(!drain_rx()){atomic_store(&fault,true);goto out;}
-    if(status==2u)goto out;
+    if(status==2u) {
+#if C3_CIS_RE_ACL_STREAM_EARLY_END
+        if(copied) {
+            /* owned() and active-object identity were checked above. Same
+             * qualified bit26 stop as deadline; no descriptor or queue reset. */
+            volatile uint32_t *mode=(volatile uint32_t *)0x60031000u;
+            if(!(*mode&0x04000000u)){*mode|=0x04000000u;++stops;++packet_ends;}
+        }
+#endif
+        goto out;
+    }
 #endif
     c3_acl_epoch_transition_begin();
     register uintptr_t a0 __asm__("a0")=object;
@@ -268,6 +312,22 @@ void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
     if(!clean)atomic_store(&fault,true);
     c3_acl_controller_noop_rx_retired(object,clean);
 }
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_acl_controller_stream_cancel_idle(void)
+{
+    if(!timer || object || atomic_load(&published) || atomic_load(&fault))return false;
+    portENTER_CRITICAL(&mux);
+    bool absent=true;
+    for(unsigned i=0;i<16u && absent;++i)
+        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)absent=false;
+    portEXIT_CRITICAL(&mux);
+    if(!absent)return false;
+    bool clean=gptimer_set_alarm_action(timer,NULL)==ESP_OK && gptimer_stop(timer)==ESP_OK &&
+        gptimer_disable(timer)==ESP_OK && gptimer_del_timer(timer)==ESP_OK;
+    if(clean)timer=NULL;
+    return clean;
+}
+#endif
 bool c3_acl_controller_rx_cleanup(void)
 {
     if(!atomic_load_explicit(&retired,memory_order_acquire) || atomic_load(&fault))return false;
@@ -281,7 +341,7 @@ typedef struct {
     uint16_t event,words[10];
     uint8_t bis,copy,channel,data[200];
 } rx_report_t;
-#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED && !C3_CIS_RE_ACL_CONTROLLER_STREAM
 /* Owner task produces, logger consumes. Seven bounded events; no callback
  * copies or UART work added. Full ring prevents rearm rather than losing data. */
 #define RX_REPORTS 8u
@@ -333,7 +393,12 @@ static void log_report(const rx_report_t *v)
 }
 void c3_acl_controller_rx_drain(void)
 {
-#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    ESP_LOGI("c3_acl_ctrl_stream","events=%u good=%u/%u missing=%u/%u stopped=%u",
+        atomic_load(&stream_events),atomic_load(&stream_packets[0]),atomic_load(&stream_packets[1]),
+        atomic_load(&stream_missing[0]),atomic_load(&stream_missing[1]),atomic_load(&stream_done));
+    ESP_LOGI("c3_acl_ctrl_stream","packet_end_requests=%u",atomic_load(&stream_packet_ends));
+#elif C3_CIS_RE_ACL_CONTROLLER_BUFFERED
     unsigned r=atomic_load_explicit(&report_read,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&report_write,memory_order_acquire);
     while(r!=w) {
@@ -350,7 +415,21 @@ void c3_acl_controller_rx_drain(void)
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
 bool c3_acl_controller_rx_reported(void)
 {
-#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(!atomic_load_explicit(&logged,memory_order_acquire)) {
+        if(!snapshot(&report_scratch))return false;
+        const rx_report_t *v=&report_scratch;
+        if(!v->retired || v->fault || v->bis<1u || v->bis>2u)return false;
+        bool good=v->copied==100u && !v->bad;
+        if(good){atomic_store_explicit(&last_good_tick,(unsigned)xTaskGetTickCount(),memory_order_release);atomic_fetch_add(&stream_packets[v->bis-1u],1u);}
+        else atomic_fetch_add(&stream_missing[v->bis-1u],1u);
+        atomic_fetch_add(&stream_events,1u);
+        atomic_fetch_add(&stream_packet_ends,packet_ends);
+        if(stream_sink && !stream_sink(v->bis,v->payload_count,good?v->data:NULL,good?100u:0u,stream_context))
+            atomic_store(&stream_stop,true);
+        atomic_store_explicit(&logged,true,memory_order_release);
+    }
+#elif C3_CIS_RE_ACL_CONTROLLER_BUFFERED
     if(!atomic_load_explicit(&logged,memory_order_acquire)) {
         unsigned w=atomic_load_explicit(&report_write,memory_order_relaxed);
         unsigned r=atomic_load_explicit(&report_read,memory_order_acquire);
@@ -379,7 +458,7 @@ bool c3_acl_controller_rx_rearm(void)
        atomic_load(&fault) || !timer || gptimer_set_alarm_action(timer,NULL)!=ESP_OK)return false;
     portENTER_CRITICAL(&mux);
     bool absent=object && word(sch_arb_env,0)!=object && word(sch_arb_env,8)!=object &&
-        word(sch_arb_env,12)!=object && alarms==1u;
+        word(sch_arb_env,12)!=object && (alarms==1u || (C3_CIS_RE_ACL_STREAM_EARLY_END && packet_ends==1u));
     for(unsigned i=0;i<16u && absent;++i)
         if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==program[0])absent=false;
     bool observed=false;
@@ -392,15 +471,19 @@ bool c3_acl_controller_rx_rearm(void)
 #endif
         ++attempt;object=0;
         for(unsigned i=0;i<8u;++i)program[i]=0;
-        removal=UINT32_MAX;frames=alarms=stops=last_status=0;
+        removal=UINT32_MAX;frames=alarms=stops=last_status=packet_ends=0;
         copied=packets=bad=0;
         atomic_store(&published,false);atomic_store(&eof,false);atomic_store(&retired,false);
         atomic_store_explicit(&logged,false,memory_order_release);
     } else atomic_store(&fault,true);
     portEXIT_CRITICAL(&mux);
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
     ESP_LOGI("c3_acl_ctrl_clock","observed=%u error_hus=%" PRId32 " correction_hus=%" PRId32
         " accepted=%" PRIu32 " rejected=%" PRIu32,
         observed,last_phase_error,(int32_t)phase_clock.correction_hus,phase_clock.accepted,phase_clock.rejected);
+#else
+    (void)observed;
+#endif
     return absent;
 }
 #endif

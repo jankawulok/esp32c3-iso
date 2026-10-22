@@ -3244,3 +3244,143 @@ source09d9e00abc50b461d2bce43287ed12e36484a69a1a208444d00f6271bbed7923
 Raw artifacts stay outside Git. Diagnostic remains installed; no normal playback
 restoration, serial ports closed, Debian disconnected. Next repeated safe cycling,
 controller-paced paired admission and ISO/SDU delivery, then audible stereo+ACL.
+
+## 2026-10-22 — Repeated controller loop connected to stereo LC3/I2S with ACL
+
+Environment: ESP-IDF fff9895c82d744c7237be8847347bdd1b07c6643 (dirty installed SDK),
+controller51d9dfd, C3v0.4 at160MHz, power management disabled, existing nRF two-BIS
+48kHz/10ms/100byte-per-BIS unencrypted source, BN1/PTO0/NSE/IRC3,2M PHY. Sender
+transport maxima251 remain distinct from actual100byte payloads. The example uses
+known BIS1=left/BIS2=right assignment; no arbitrary BASE/profile negotiation claim.
+Host USB fixture supplied tone left, LC3 silence right, with CRC excluding magic.
+No nRF reflash, RF/PHY/calibration changes, coexistence-slot patch or controller
+reset while ACL active. Existing board I2S WS1/BCLK2/DATA3,GAIN4 low(+12dB), PCM unity.
+
+### Implemented loop and failures corrected
+
+- Owner retains constructor map2/3/8/4/5/6/7, reuses seven132byte native nodes,
+  and reuses one private timer. Old native node state must be retired; pending,
+  active, secondary and programmer callback references must be absent. Shared
+  admission closes before idle timer teardown. Uncertain ownership is retained.
+- Planning is now in the existing native controller poll, after forwarding stock
+  scheduling once. Two fresh ACL snapshots/epoch, concrete next-ACL protection
+  and full backing preview precede publication. No speculative next-ACL projection.
+- First prototype made no successful submissions. A stage counter isolated a
+  real software error: the model generation stayed1, so load correctly refused
+  subsequent requests. Fresh generation per load fixed this. Earlier host source
+  cache near expiry also limited the first probe; no hardware impossibility follows.
+- A4000HUS planning-lead prototype latched the software node fault before any
+  successful receive; original raw failure receipt was not captured. Insufficient
+  remaining setup lead is LIKELY, not confirmed. Conservative6000HUS restored
+  operation; final early-end profile uses5000HUS with unchanged3075HUS final
+  publication guard and multiple clean thousand-event tests. No observed panic,
+  watchdog/reset or HCI corruption in these tests.
+- Without explicit wake, ~410selected events/20s yielded205/204good channel
+  packets; output2006frames but no exact complete stereo pair. This exposed
+  controller-task wake cadence, not a demonstrated power/PLL limitation.
+- Native no-payload event0 task post bypasses allocator/queue and gives the
+  existing scheduler semaphore. Active `libbtdm_app.a` table-dispatch evidence was
+  checked separately from flash-only direct-call bodies; see the wake note.
+  Owner-only call, no HCI command or offload callback registration. Semaphore
+  gives may coalesce; counted calls do not imply distinct successful admissions.
+- With explicit wake:1951selected,976/972good,0/3missing,2001outputframes,
+  183complete pairs,1026/1029PLC; clean teardown. With packet end and owner
+  notification:3208selected,1600/1603good,4/1missing,2001outputframes,
+  1355complete pairs,401/398PLC at48.75ms ACL. These are staged experiments,
+  not independent loss-rate studies.
+- Early end requests the already qualified bit26 only after active object/token/
+  queue identity checks and a copied valid packet. Exact native EOF/pop and cleared
+  bit are still required. Zero deadline alarms permit rearm only with one recorded
+  packet-end request. Missing packet retains the1100us deadline. ISR callbacks
+  only copy bounded data/change compact state/notify; never decode/log/allocate.
+
+###300ms control ACL and stereo output checks
+
+Player requests interval240*1.25ms (300ms), latency0 and at least4s supervision
+through normal GAP. MT7925 accepted status0. This trades control responsiveness
+for capacity; shorter intervals remain less qualified. The controller is not
+silenced or replaced. Static normal-task sink copies packets to32owned input
+slots. A separate priority4 worker pairs exact39bit counters in16slots, starts
+with40ms local jitter delay, renders10ms frames and applies independent LC3 PLC.
+Existing I2S writer stays priority6; owner8; native BLE priorities unchanged.
+Local arrival-based jitter delay is NOT a negotiated BAP/ISO presentation time.
+
+Two checks of the300ms profile:
+
+| Receipt | First300ms run | Final idle-cleanup build repeat |
+| --- | ---: | ---: |
+| Selected RX events |3858|3870|
+| Good packets BIS1/BIS2 |1929/1929|1934/1935|
+| Selected no-good opportunities |0/0|1/0|
+| Rendered stereo frames |2001|2000|
+| Complete same-counter stereo pairs |1906|1871|
+| Rendered valid channels |1929/1929|1933/1934|
+| PLC L/R |72/72|67/66|
+| Output drops/decoder errors |0/0|0/0|
+| Native/PCM/codec clean shutdown |yes|yes|
+
+The difference between received and rendered valid counts can include accepted
+packets beyond the final output deadline. Missing rendered frames include
+unscheduled opportunities and shutdown tail;3.35..3.60% PLC is NOT RF loss rate.
+The final repeat logged3870exactly guarded admissions,3962wake calls/errors0,
+4165controller checks,3869packet-end requests. It rendered4000channel frames,
+all PCM frames consumed. Three generated-silence writes occurred when the task PCM
+queue was empty, then the count stayed stable; these are not measured hardware DMA
+starvation. Decoder wall-time max11174us includes preemption and exceeds10ms in
+this run; fixed PCM buffering absorbed it with zero output drops. This is not a
+WCET/latency qualification. Worker free stack2484bytes, periodic logger488bytes;
+owner/controller/ISR worst-case stack not fully qualified.
+
+Final repeat: ACL10149..34450ms, radio lease release30187ms, output/codec close
+30274ms. No controller assert/panic/watchdog/reset or observed HCI corruption.
+It stopped after20seconds and preserved the ACL until requested disconnect.
+Prepared-idle cancellation is implemented with closed admission/no native node or
+module programmer references; this specific idle-timeout branch was not exercised
+by the successful streaming runs (which stopped through normal retirement).
+
+Host tests: full receiver gate PASS; ASan/UBSan pairing checks39bit wrap, duplicate,
+stale/future bounds and independent data; target feature ON/OFF builds PASS.
+`tools/check_controller_stream_capture.py` passes both300ms captures with default
+3800events/max5%PLC thresholds and rejects a deliberately changed output-error
+receipt. It validates lifecycle/counts, not perceived quality, source byte identity,
+RF loss or long-run stability. Logs/vendor frame fixtures remain external.
+
+Tested final installed image SHA256:
+afabe2ff26b5360cbc701314e84466defcda03ae0a99a6875aa938ebdbc46ef8
+Final-repeat serial7d177ff906730aea872d64e5a02341c876fd790d2440a20bc0530638c7f1ad5d
+central5e643d21311bf2e63f73c4d84703fc3b36b55cb4b23dfc0f759d5d852e195099
+source4fd96511367a66eb0645d507ead09b463ab5cd14e09a0dcacafa48fc2d8e8876
+Earlier300ms image8de48a3e5b52dbb6675a85ddf457a9096f89bde30724ef31ca7d80db6aa4c85b
+seriala22aa3ccb50d767105780f9b26cb5389d673e6fd65ccee8c7ec5a0b703e91c26
+
+LIMITS:20seconds/one session per boot, controlled format, no live BIG/control-map
+updates, no all-copy recovery or normal public ISO routing on this path, no arbitrary
+ACL-load/interval qualification. A later host test attempted GATT reads but selected
+before ServicesResolved; reads did not execute and are NOT coexistence traffic
+evidence. Its radio/audio repetition still passed (3866selected,1928/1932good,
+2001PCM,73/69PLC). An event-driven ServicesResolved test follows separately.
+
+### Event-driven GATT control check on the same final image
+
+Host waited for ServicesResolved before selecting FFF1. Twelve reads were
+attempted; eleven successful remote values1..11 were visible (duplicate UI dumps
+counted once). These advancing C3 read counters demonstrate remote reads in the
+same ACL session overlapping the20second playback test; individual read timestamps
+were not recorded, so do not assert all eleven occurred within the audio span.
+This is low-rate four-byte GATT control traffic, not BASS or a GATT stress test.
+
+Final receipts:3868selected,1932/1931good packets,2/3selected misses;2001stereo
+frames,1927complete pairs,1932/1931valid channel frames,69/70PLC (~3.50% worst
+channel), zero decoder/output-drop errors, all2001PCM frames drained. Native
+wake attempts4023/errors0, controller checks4207/fits3868,3863packet-end requests.
+ACL11177..37578ms, radio lease release31213ms, audio cleanup31308ms; no observed
+controller assert/reset/watchdog/HCI corruption. Existing task PCM empty-queue
+silence accounting remains distinct from hardware DMA starvation. Capture checker
+with `--gatt-log` and `--min-gatt-reads 11` PASS. All source/capture/SSH processes
+completed; ports closed and Debian disconnected. The tested20second audio image
+is left installed, session exhausted, no normal playback restoration.
+
+Serial8b65bb6f2ec21ccc82d75abf5b754605dfdb0b605de97db6fc4d2622839a9039
+centralde2f6c914ed1355165df513cb9ccce3df51d9e796a445f99f4f6e4f188f7e081
+source4869ecd91c332b68da57c691ed8c111ba3ebc32aeb9b16c14433932617dd9d10
+Installed image remains afabe2ff26b5360cbc701314e84466defcda03ae0a99a6875aa938ebdbc46ef8.

@@ -12,3 +12,7 @@ void c3_acl_controller_noop_drain(void);
 /* Called only by the original sampler owner; no lease transfer to controller. */
 void c3_acl_controller_noop_owner_poll(uint16_t handle);
 #endif
+
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_acl_controller_noop_ready(uint16_t *handle);
+#endif

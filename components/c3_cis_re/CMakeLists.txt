@@ -1270,3 +1270,17 @@ if(C3_CIS_RE_ACL_CONTROLLER_RECYCLE AND NOT C3_CIS_RE_ACL_CONTROLLER_BUFFERED)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_RECYCLE=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_RECYCLE}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_STREAM "Experimental controller-paced two-BIS loop (20 seconds)" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_STREAM AND (NOT C3_CIS_RE_ACL_CONTROLLER_STEREO OR NOT C3_CIS_RE_ACL_CONTROLLER_RECYCLE))
+    message(FATAL_ERROR "Controller stream requires stereo and qualified recycle path")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_ACL_CONTROLLER_STREAM=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_STREAM}>)
+
+option(C3_CIS_RE_ACL_STREAM_EARLY_END "End owned streaming RX after first valid packet" OFF)
+if(C3_CIS_RE_ACL_STREAM_EARLY_END AND NOT C3_CIS_RE_ACL_CONTROLLER_STREAM)
+    message(FATAL_ERROR "Stream packet-end requires controller stream")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_EARLY_END=$<BOOL:${C3_CIS_RE_ACL_STREAM_EARLY_END}>)

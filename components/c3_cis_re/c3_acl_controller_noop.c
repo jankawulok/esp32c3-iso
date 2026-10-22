@@ -9,12 +9,19 @@
 #endif
 #include "c3_rx_param_probe.h"
 #include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include <stdatomic.h>
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
 /* Sampler-owned acquire/release lifecycle; controller only validates.
  * 0=unacquired, 1=held, 2=released, 3=failed release (retained). */
 static atomic_uint lease_state;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+static uint16_t stream_handle;
+static DRAM_ATTR TaskHandle_t stream_owner;
+static portMUX_TYPE stream_stop_mux=portMUX_INITIALIZER_UNLOCKED;
+#endif
 #endif
 #include <inttypes.h>
 /* Existing qualified raw132-byte node offsets, not a native C layout.
@@ -35,10 +42,12 @@ static DRAM_ATTR atomic_uint called_mask,accepted_mask;
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
 static atomic_bool batch_claimed;
 static atomic_uint planned_mask;
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
 static uint32_t reported_retired=UINT32_MAX;
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
 static unsigned rx_slot;
-#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE && !C3_CIS_RE_ACL_CONTROLLER_STREAM
 static bool recycled;
 #endif
 #endif
@@ -144,6 +153,14 @@ static bool submit_node(unsigned slot,uint64_t target)
     }
     atomic_fetch_or_explicit(&accepted_mask,1u<<slot,memory_order_release);return true;
 }
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_acl_controller_noop_ready(uint16_t *handle)
+{
+    if(!handle || atomic_load_explicit(&lease_state,memory_order_acquire)!=1u ||
+       atomic_load_explicit(&batch_claimed,memory_order_acquire) || atomic_load(&fault))return false;
+    *handle=stream_handle;return true;
+}
+#endif
 void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     const c3_acl_timing_snapshot_t *timing)
 {
@@ -172,7 +189,11 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     planned=1u;
 #endif
 #endif
+    #if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    atomic_store_explicit(&planned_mask,planned,memory_order_release);
+#else
     atomic_fetch_or_explicit(&planned_mask,planned,memory_order_release);
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
     if(!c3_acl_controller_rx_bind(timing->identity.link_id,&model->entries[0].request)) {
         atomic_store(&fault,true);return;
@@ -223,7 +244,15 @@ void c3_acl_controller_noop_drain(void)
     if(atomic_load_explicit(&fault,memory_order_acquire) && !fault_logged) {
         ESP_LOGE("c3_acl_ctrl_noop","fault latched; nodes retained and further submissions disabled");
         fault_logged=true;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        for(unsigned i=0;i<NOOP_SLOTS;++i) {
+            ESP_LOGE("c3_acl_ctrl_noop","fault slot=%u state=%u insert=%" PRIu32 " lead=%" PRIu32 " node=%08" PRIxPTR " requested=%" PRIu32 ",%" PRIu32,
+                i,atomic_load(&states[i]),insertion_rc[i],publication_lead[i],(uintptr_t)nodes[i],nodes[i][1],nodes[i][2]);
+        }
+        c3_acl_controller_stream_finish(false);
+#endif
     }
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
     uint32_t retired=0;
     for(unsigned i=0;i<NOOP_SLOTS;++i)
@@ -254,12 +283,40 @@ void c3_acl_controller_noop_drain(void)
             receipt_logged[i]=true;
         }
     }
+#endif
 }
 
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
 void c3_acl_controller_noop_owner_poll(uint16_t handle)
 {
     unsigned state=atomic_load_explicit(&lease_state,memory_order_acquire);
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(state==1u && !atomic_load_explicit(&batch_claimed,memory_order_acquire) &&
+       (c3_acl_controller_stream_stopping() || !c3_acl_controller_rx_source_ready())) {
+        /* Close the software admission gate before examining any native node.
+         * An already accepted native node is handled by normal retirement. */
+        bool claim=false,absent=true;
+        portENTER_CRITICAL(&stream_stop_mux);
+        if(atomic_load(&lease_state)==1u && !atomic_load(&batch_claimed)) {
+            atomic_store_explicit(&lease_state,3u,memory_order_release);claim=true;
+            for(unsigned i=0;i<NOOP_SLOTS;++i) {
+                uintptr_t node=(uintptr_t)nodes[i];unsigned st=atomic_load(&states[i]);
+                if((st!=0u && st!=4u) || *(volatile uintptr_t *)(sch_arb_env+0u)==node ||
+                   *(volatile uintptr_t *)(sch_arb_env+8u)==node ||
+                   *(volatile uintptr_t *)(sch_arb_env+12u)==node)absent=false;
+            }
+        }
+        portEXIT_CRITICAL(&stream_stop_mux);
+        if(claim) {
+            bool restored=absent && c3_acl_controller_stream_cancel_idle() && c3_coex_backing_stage(handle,true);
+            bool released=restored && c3_activity_guard_abort_acl_unstarted();
+            atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
+            c3_acl_controller_stream_finish(released);
+            ESP_LOGI("c3_acl_ctrl_lease","idle release=%u all_nodes_absent=%u restored=%u",released,absent,restored);
+            return;
+        }
+    }
+#endif
     if(state==0u && handle!=UINT16_MAX) {
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
         if(!c3_acl_controller_rx_source_ready())return;
@@ -272,6 +329,9 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
             staged=staged && c3_acl_controller_rx_prepare();
 #endif
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+            stream_handle=handle;stream_owner=xTaskGetCurrentTaskHandle();
 #endif
             atomic_store_explicit(&lease_state,staged?1u:3u,memory_order_release);
             ESP_LOGI("c3_acl_ctrl_lease","acquired handle=%u mask=1fc stage_enabled=%u stage_ok=%u rx_enabled=%u",
@@ -287,42 +347,63 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         if(!c3_acl_controller_rx_reported())return;
         unsigned next_slot=rx_slot+1u;
 #if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        next_slot%=NOOP_SLOTS;
+        bool recycle=atomic_load_explicit(&states[next_slot],memory_order_acquire)==4u;
+#else
         bool recycle=!recycled && next_slot==NOOP_SLOTS;
         if(recycled)next_slot=NOOP_SLOTS; /* One reuse only, not an unbounded loop. */
+#endif
         if(recycle) {
             /* Raw receipt storage must not be overwritten while the logger
              * still reads it. Packet receipts have already been archived above. */
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
             if(!atomic_load_explicit(&receipt_logged[0],memory_order_acquire))return;
-            if(!c3_acl_controller_rx_node_absent((uintptr_t)nodes[0])) {
+#endif
+            if(!c3_acl_controller_rx_node_absent((uintptr_t)nodes[C3_CIS_RE_ACL_CONTROLLER_STREAM?next_slot:0u])) {
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
                 ESP_LOGE("c3_acl_ctrl_lease","recycle reference check failed; ownership retained");return;
             }
-            next_slot=0;
+            if(!C3_CIS_RE_ACL_CONTROLLER_STREAM)next_slot=0;
         }
 #endif
-        if(next_slot<NOOP_SLOTS && c3_acl_controller_rx_source_ready()) {
+        if(next_slot<NOOP_SLOTS && c3_acl_controller_rx_source_ready()
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+           && !c3_acl_controller_stream_stopping()
+#endif
+        ) {
             bool rearmed=c3_coex_backing_stage(handle,true) &&
                 c3_acl_controller_rx_rearm() && c3_coex_backing_stage(handle,false);
             if(!rearmed) {
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
-                ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");return;
+                ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+                c3_acl_controller_stream_finish(false);
+#endif
+                return;
             }
 #if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
             if(recycle) {
                 /* Native remove + exact programmer pop were confirmed for this
                  * node; current programmer has also passed rearm's absence scan.
                  * Reset only our receipt/state bookkeeping, never native lists. */
-                atomic_fetch_and_explicit(&ready,~1u,memory_order_acq_rel);
-                atomic_store_explicit(&states[0],0u,memory_order_release);
-                atomic_store(&submit_logged[0],false);atomic_store(&receipt_logged[0],false);
-                atomic_fetch_and(&planned_mask,~1u);atomic_fetch_and(&called_mask,~1u);
-                atomic_fetch_and(&accepted_mask,~1u);recycled=true;
+                unsigned slot=C3_CIS_RE_ACL_CONTROLLER_STREAM?next_slot:0u,bit=1u<<slot;
+                atomic_fetch_and_explicit(&ready,~bit,memory_order_acq_rel);
+                atomic_store_explicit(&states[slot],0u,memory_order_release);
+                atomic_store(&submit_logged[slot],false);atomic_store(&receipt_logged[slot],false);
+                atomic_fetch_and(&planned_mask,~bit);atomic_fetch_and(&called_mask,~bit);
+                atomic_fetch_and(&accepted_mask,~bit);
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
+                recycled=true;
                 ESP_LOGI("c3_acl_ctrl_lease","recycle slot=0 absent=1 retired=1 receipt_archived=1");
+#endif
             }
 #endif
             rx_slot=next_slot;
             atomic_store_explicit(&batch_claimed,false,memory_order_release);
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
             ESP_LOGI("c3_acl_ctrl_lease","rearmed next_slot=%u retained_lease=1 timer_allocations=0",rx_slot);
+#endif
             return;
         }
 #endif
@@ -335,6 +416,9 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
         bool released=restored && c3_activity_guard_abort_acl_unstarted();
         atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        c3_acl_controller_stream_finish(released);
+#endif
         ESP_LOGI("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 restored=%u stage_enabled=%u rx_enabled=%u",
             released,restored,C3_CIS_RE_ACL_CONTROLLER_STAGE,C3_CIS_RE_ACL_CONTROLLER_RX);
     }
@@ -352,5 +436,12 @@ void IRAM_ATTR c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean)
     atomic_store_explicit(&states[slot],clean?4u:5u,memory_order_release);
     if(!clean)atomic_store(&fault,true);
     atomic_fetch_or_explicit(&ready,1u<<(unsigned)slot,memory_order_release);
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(stream_owner) {
+        BaseType_t wake=pdFALSE;
+        vTaskNotifyGiveFromISR(stream_owner,&wake);
+        if(wake)portYIELD_FROM_ISR();
+    }
+#endif
 }
 #endif

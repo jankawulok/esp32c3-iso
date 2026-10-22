@@ -670,3 +670,45 @@ old raw node receipt to be logged and verifies absent native references before
 reusing storage. Failure retains ownership. Capture check requires
 `--allow-single-recycle --min-events 8 --min-packets 8` and, for distinct stereo
 source validation, `--bis2-frames FILE`. Defaults still prohibit node reuse.
+
+### Experimental controller-paced stereo loop
+
+`C3_CIS_RE_ACL_CONTROLLER_STREAM` (OFF) requires stereo+recycle and therefore the
+existing identity/epoch/controller preflight/leased RX staging/BIS diagnostic
+profile. It is a bounded20second, one-session-per-boot integration experiment,
+not a replacement for the normal official ISO backend. It adds no public ISO
+header functions or compatibility claims.
+
+The original sampler owns acquisition/rearm/release at priority8. Exact EOF/queue
+retirement wakes it with a FreeRTOS notification. It then reuses one of seven
+nodes only after confirmed retirement and absent native references. Ready is
+published after backing rearm; the controller's normal poll builds a fresh model
+with a new generation, checks concrete ACL timing/backing, and performs native
+publication. A recovered event0 semaphore wake prompts that poll without an HCI
+message, payload allocation or offload-slot patch. Full ABI evidence:
+[controller wake](reverse_engineering/controller_stream_wake.md).
+
+`C3_CIS_RE_ACL_STREAM_EARLY_END` (OFF, requires stream) requests the existing owned
+bit26 stop when a valid packet has been drained. If none arrives, the1100us
+scheduled deadline remains. Rearm accepts zero timer alarms only with one recorded
+packet-end request AND exact EOF/pop/absent references; it does not treat the
+request alone as completion. Publication lead remains3075HUS; selected planning
+lead is5000HUS (6000 without this option). These are software admission bounds,
+not physical minimum RX window claims.
+
+Source freshness starts with15s cache age. In this bounded stream, confirmed
+100byte packet delivery refreshes a one-second health allowance; no PA/BIG update
+tracking is implied. Source changes, encryption, arbitrary profiles, reconnect
+recovery, all-copy retransmission recovery and unlimited runtime remain unqualified.
+Idle timeout cleanup closes software admission first and requires every custom
+node absent plus no module programmer callback before tearing down an unarmed
+private timer. It never removes an unconfirmed native object to make cleanup fit.
+
+Example `C3_SAMPLE_CONTROLLER_AUDIO` (OFF) connects this task-only experimental
+sink to static stereo pairing/LC3/I2S buffers. It requests the configurable
+`C3_SAMPLE_STREAM_ACL_INTERVAL` (default240=300ms) through GAP. Paired playback
+uses counter identity, not arrival order; each missing channel gets its own PLC.
+The40ms local startup delay is not a public ISO presentation-time guarantee.
+Radio/decoder callbacks do not log or allocate per packet. Vendor decoder-internal
+allocation behavior remains separately unqualified. Normal ISO/BAP playback and
+its timestamps/three-copy backend are unchanged.

@@ -624,12 +624,12 @@ gap_event(struct ble_gap_event *event, void *arg)
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(connection_handle, &desc) == 0 &&
                 (desc.supervision_timeout < 400u ||
-                 (C3_CIS_RE_ACL_BIS_AUDIO_PROBE &&
-                  (desc.conn_itvl != C3_CIS_RE_ACL_BIS_INTERVAL_UNITS || desc.conn_latency != 0u)))) {
+                 ((C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM) &&
+                  (desc.conn_itvl != (C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:C3_CIS_RE_ACL_BIS_INTERVAL_UNITS) || desc.conn_latency != 0u)))) {
                 struct ble_gap_upd_params params = {
-                    .itvl_min = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl,
-                    .itvl_max = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl,
-                    .latency = C3_CIS_RE_ACL_BIS_AUDIO_PROBE?0u:desc.conn_latency,
+                    .itvl_min = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
+                    .itvl_max = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
+                    .latency = (C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM)?0u:desc.conn_latency,
                     .supervision_timeout = desc.supervision_timeout<400u?400u:desc.supervision_timeout,
                     .min_ce_len = 0u,
                     .max_ce_len = 0u,
@@ -824,6 +824,9 @@ done:
 
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #include "c3_acl_controller_rx.h"
+#if C3_SAMPLE_CONTROLLER_AUDIO
+#include "controller_stream_audio.h"
+#endif
 #include "c3_sync_probe.h"
 #include "c3_bis_handoff.h"
 static StaticTask_t controller_source_tcb;
@@ -839,8 +842,16 @@ static void controller_source_task(void *arg)
         c3_bis_acquisition_cancel_owned(&periodic_acquisition);
     if(canceled)(void)c3_sync_probe_get_bis_candidate(&info,&plan);
     bool reset=canceled && c3_bis_handoff_controller_reset(&plan);
-    bool accepted=reset && c3_acl_controller_rx_source_set(&info,&plan);
+    bool audio=true;
+#if C3_SAMPLE_CONTROLLER_AUDIO
+    audio=reset && info.num_bis==2u && info.iso_interval==8u && info.sdu_interval_us==10000u &&
+        info.max_sdu>=100u && controller_stream_audio_begin();
+#endif
+    bool accepted=reset && audio && c3_acl_controller_rx_source_set(&info,&plan);
     if(!accepted) {
+#if C3_SAMPLE_CONTROLLER_AUDIO
+        if(audio)c3_acl_controller_stream_finish(false);
+#endif
         ESP_LOGE(TAG,"Controller BIS source failed have=%u cancel=%u reset=%u accept=%u; no ACL/RX started",
             have,canceled,reset,accepted);
     } else {

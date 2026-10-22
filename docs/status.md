@@ -2728,3 +2728,44 @@ Source cache remains15s. Normal playback backend and official API unchanged.
 Next replace diagnostic pacing with a bounded controller/owner streaming handoff,
 archive native receipts without per-node UART acknowledgment, qualify repeated
 node cycling, then paired admission and existing stereo ISO/SDU delivery.
+
+## 2026-10-22 — Controller-paced stereo output with ACL
+
+CONFIRMED: the experimental loop now repeatedly reuses seven native nodes for a
+20second session and feeds a static stereo LC3/I2S worker. It uses fresh controller
+poll snapshots and monotonically changing model generations, exact native queue
+retirement, owner notification, and a recovered allocation-free native semaphore
+wake. No per-packet HCI commands or offload-slot replacement. A valid packet can
+end its owned RX event early; missing packets retain the1100us deadline fallback.
+
+Progression on the controlled nRF two-BIS48k/100byte source:
+- Native poll alone: ~20selected packets/s, most output frames concealed.
+- Explicit native wake: ~98packets/s, repeated-node/audio cleanup passed.
+- Early packet end/owner notification: ~160packets/s at48.75ms ACL interval.
+- Standard GAP300ms control interval: two independent20s runs exceeded3800
+  selected packets and rendered2000/2001 stereo frames. Latest delivered
+ 1934/1935 valid packets,1933/1934 rendered valid channel frames,67/66 PLC frames
+ (~3.35% worse channel), zero decoder/output-drop errors, clean native/PCM/codec
+ cleanup and requested ACL disconnect. This is not loss-free coexistence.
+
+The normal official ISO/BAP backend remains ACL-idle. The new connector is an
+explicit known-profile experiment: fixed20s/one session per boot, local40ms jitter
+startup, no live BIG updates, no full repeated-copy recovery or public ISO routing
+on this path. PLC includes unscheduled opportunities, not just RF errors. Timing
+accuracy, arbitrary ACL parameters/load, unbounded sessions and reconnect cleanup
+remain unqualified. The main remaining quality gap is admission around ACL,
+followed by normal ISO/SDU integration and session lifecycle/source updates.
+
+Native wake ABI, active-vs-flash archive distinction and evidence are documented
+in `reverse_engineering/controller_stream_wake.md`. Full host gate, ASan/UBSan
+pair-window tests, capture checks (including negative decoder-error case) and
+feature ON/OFF builds pass. Radio callbacks remain allocation/logging-free;
+vendor decoder internal allocation is still separately unqualified. See the latest
+validation entry for exact counts, hashes, startup/refusal failures and limits.
+
+Follow-up on the same installed image: eleven successful remote GATT read
+counters were confirmed after waiting for BlueZ ServicesResolved. The ACL session
+contained20seconds stereo output:2001frames,1932/1931valid channel frames,
+69/70PLC (~3.5%), zero decode/output-drop errors and clean radio/PCM/codec exit.
+This establishes low-rate control-read overlap, not arbitrary BASS/GATT-load
+qualification. The test image remains installed and stops after20seconds per boot.

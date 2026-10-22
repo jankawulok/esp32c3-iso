@@ -14,6 +14,7 @@ import tempfile
 
 component = Path(__file__).resolve().parents[1] / "components/c3_cis_re"
 root = Path(os.environ["IDF_PATH"])
+subprocess.run([sys.executable, str(component.parents[1] / "tools/check_controller_audio_pair.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_sample_decode.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_iso_api.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_handoff_policy.py")], check=True)

@@ -31,3 +31,16 @@ bool c3_acl_controller_rx_rearm(void);
 bool c3_acl_controller_rx_node_absent(uintptr_t candidate);
 #endif
 #endif
+
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+/* Experimental normal-task delivery only. Borrowed bytes expire on return.
+ * Register once before source_set; callback must copy without blocking. */
+typedef bool (*c3_acl_stream_sink_t)(uint8_t bis,uint64_t counter,
+    const uint8_t *data,unsigned length,void *context);
+bool c3_acl_controller_stream_bind(c3_acl_stream_sink_t,void *);
+bool c3_acl_controller_stream_stopping(void);
+/* Owner-only timer teardown when no native RX has been published. */
+bool c3_acl_controller_stream_cancel_idle(void);
+void c3_acl_controller_stream_finish(bool clean);
+bool c3_acl_controller_stream_done(bool *clean);
+#endif

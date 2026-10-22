@@ -1,5 +1,9 @@
 #include "c3_acl_controller_preflight.h"
 #include "c3_acl_epoch.h"
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+#include "c3_acl_controller_rx.h"
+#include "c3_activity_guard.h"
+#endif
 #include "c3_backing_observation.h"
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP
 #include "c3_acl_controller_noop.h"
@@ -59,9 +63,65 @@ bool c3_acl_controller_preflight_offer(uint16_t handle,
     request.offered_tick=(uint32_t)xTaskGetTickCount();
     atomic_store_explicit(&state,2u,memory_order_release);return true;
 }
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+static c3_acl_timing_snapshot_t stream_second;
+static c3_iso_scheduler_t stream_model,stream_workspace;
+static c3_iso_sched_request_t stream_request;
+static atomic_uint stream_checks,stream_fits,stream_stage[5];
+static uint32_t stream_generation;
+/* task.o r_btdm_task_post_hack: a0 event,a1 pointer,a2 length,a3 wait selector.
+ * Event0 is excluded by0x2f84; impl skips payload/queue and gives existing
+ * native scheduler semaphore. intc.o uses the ISR counterpart with event0.
+ * See docs/reverse_engineering/controller_stream_wake.md. */
+extern intptr_t r_btdm_task_post_hack(uintptr_t,uintptr_t,uintptr_t,uintptr_t);
+static atomic_uint stream_wakes,stream_wake_errors;
+void c3_acl_controller_stream_wake(void)
+{
+    uint16_t handle;
+    if(xPortInIsrContext() || !c3_activity_guard_acl_constructor_owned() ||
+       !c3_acl_controller_noop_ready(&handle) || atomic_load(&stream_wake_errors))return;
+    (void)handle;
+    intptr_t rc=r_btdm_task_post_hack(0u,0u,0u,0u);
+    atomic_fetch_add(&stream_wakes,1u);
+    if(rc)atomic_fetch_add(&stream_wake_errors,1u);
+}
+static void stream_poll(void)
+{
+    uint16_t handle;
+    if(!c3_acl_controller_noop_ready(&handle))return;
+    /* Controller task only. The owner publishes ready after backing/rearm.
+     * Capture concrete native ACL timing here, not a stale host mailbox. */
+    portENTER_CRITICAL(&mux);
+    bool ok=c3_coex_acl_timing_capture(handle,&current) &&
+        c3_coex_acl_timing_capture(handle,&stream_second);
+    if(ok)atomic_fetch_add(&stream_stage[0],1u);
+    uint64_t now=(uint64_t)stream_second.captured_coarse*625u+stream_second.captured_fine;
+    if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
+    if(ok)atomic_fetch_add(&stream_stage[1],1u);
+    if(++stream_generation==0u)++stream_generation;
+    if(ok)ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
+        NULL,0u,now,3075u,&stream_workspace);
+    if(ok)atomic_fetch_add(&stream_stage[2],1u);
+    if(ok)ok=c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,
+        handle,now,2000u,2500u,2500u,3075u);
+    if(ok)atomic_fetch_add(&stream_stage[3],1u);
+    if(ok) {
+        static const uint8_t ids[7]={2,3,8,4,5,6,7};uint16_t mask=0;
+        ok=c3_coex_backing_preview(handle,&stream_second,&backing) &&
+            c3_backing_observation_validate(&backing,handle,ids,7u,&mask);
+    }
+    if(ok)atomic_fetch_add(&stream_stage[4],1u);
+    atomic_fetch_add(&stream_checks,1u);
+    if(ok){atomic_fetch_add(&stream_fits,1u);c3_acl_controller_noop_try(&stream_model,&stream_second);}
+    portEXIT_CRITICAL(&mux);
+}
+#endif
 void c3_acl_controller_preflight_poll(void)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle())return;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    stream_poll();return;
+#endif
     unsigned expected=2u;
     if(!atomic_compare_exchange_strong_explicit(&state,&expected,3u,
         memory_order_acquire,memory_order_relaxed))return;
@@ -98,6 +158,7 @@ void c3_acl_controller_preflight_poll(void)
     portEXIT_CRITICAL(&mux);
     atomic_store_explicit(&state,4u,memory_order_release);
 }
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
 static void log_result(const preflight_result_t *value)
 {
     ESP_LOGI("c3_acl_ctrl_check","task=%08" PRIxPTR " name=%s handle=%u event=%u delay_ticks=%" PRIu32
@@ -107,12 +168,17 @@ static void log_result(const preflight_result_t *value)
         value->tick-value->offered_tick,value->readable,value->captured,value->fit,
         value->before,value->after,value->cycles,atomic_load_explicit(&dropped,memory_order_relaxed),!C3_CIS_RE_ACL_CONTROLLER_NOOP,value->backing_valid,value->backing_mask);
 }
+#endif
 void c3_acl_controller_preflight_drain(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP
     c3_acl_controller_noop_drain();
 #endif
-#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    ESP_LOGI("c3_acl_ctrl_stream","controller_checks=%u fits=%u",atomic_load(&stream_checks),atomic_load(&stream_fits));
+    ESP_LOGI("c3_acl_ctrl_stream","wakes=%u errors=%u",atomic_load(&stream_wakes),atomic_load(&stream_wake_errors));
+    ESP_LOGI("c3_acl_ctrl_stream","stages capture/request/model/protection/backing=%u/%u/%u/%u/%u",atomic_load(&stream_stage[0]),atomic_load(&stream_stage[1]),atomic_load(&stream_stage[2]),atomic_load(&stream_stage[3]),atomic_load(&stream_stage[4]));
+#elif C3_CIS_RE_ACL_CONTROLLER_BUFFERED
     unsigned r=atomic_load_explicit(&receipt_read,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&receipt_write,memory_order_acquire);
     while(r!=w) {
