@@ -1224,3 +1224,13 @@ if(C3_CIS_RE_ACL_CONTROLLER_STAGE AND (NOT C3_CIS_RE_ACL_CONTROLLER_LEASE OR
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_STAGE=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_STAGE}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_RX "One bounded RX programmer event under controller lease" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_RX)
+    if(NOT C3_CIS_RE_ACL_CONTROLLER_STAGE OR C3_CIS_RE_ACL_BIS_SINGLE_PROBE)
+        message(FATAL_ERROR "Controller RX requires staged lease, other single RX diagnostic OFF")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_controller_rx.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_RX=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_RX}>)

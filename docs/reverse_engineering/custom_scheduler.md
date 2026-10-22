@@ -700,3 +700,18 @@ Full host gate and staging-ON build PASS. This does not program the radio or
 prove packet reception. Details, hashes and timing: latest leased RX-record
 staging entry in [validation](../validation.md). Next: one bounded packet-programmer
 submission with exact queue retirement, then a full BIS batch.
+
+
+## 2026-10-22 — One programmed RX event with live ACL
+
+CONFIRMED: the new controller-boundary path published one native RX descriptor,
+requested an owned deadline end, received EOF, proved the exact queue pop,
+restored staged records and released its lease. Two boots passed independently;
+final ACL stayed connected~19.45s until requested disconnect. Initial lead-time
+refusal made zero native calls; an extra250us synthetic lead fixed the bootstrap
+without relaxing guards. Full host gate and RX-ON/OFF builds PASS.
+
+No valid payload was received/decoded and no continuous BIS+ACL claim follows.
+Next attach a real BIS plan and activity-specific drain, then receive a known
+packet. Evidence, budgets, hashes and limits: [validation](../validation.md),
+“One controller-boundary RX programmer event with ACL”.

@@ -472,7 +472,9 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     /* Synthetic split geometry only, never native submission. First copies
      * may already be expired, matching the model's later-copy bootstrap. */
     uint64_t now=(uint64_t)c*625u+f;
-#if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+    const uint32_t prepare_hus=5500u; /* Extra mailbox/authorization margin. */
+#elif C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
     const uint32_t prepare_hus=5000u; /* Exercise all seven pending slots. */
 #else
     const uint32_t prepare_hus=0u;

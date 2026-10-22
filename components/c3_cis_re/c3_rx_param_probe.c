@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+#include "c3_acl_controller_rx.h"
+#endif
 #if C3_CIS_RE_ACL_EPOCH_OBSERVE
 #include "c3_acl_epoch.h"
 #endif
@@ -751,6 +754,9 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
     unsigned single_ticket=c3_acl_bis_single_end_before();
 #endif
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+    unsigned controller_rx_ticket=c3_acl_controller_rx_end_before();
+#endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && C3_CIS_RE_RX_JOB_CALLBACK
     #if C3_CIS_RE_RX_COMPLETION_TRACE
     c3_rx_completion_record_t completion;
@@ -877,9 +883,18 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
         atomic_store_explicit(&s_end_argument, (unsigned)raw, memory_order_relaxed);
         atomic_fetch_add_explicit(&s_end_calls, 1u, memory_order_relaxed);
     }
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+    if(controller_rx_ticket)c3_acl_epoch_transition_begin();
+#endif
     uintptr_t result=__real_r_sch_prog_end_isr_hack(raw);
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+    if(controller_rx_ticket)c3_acl_epoch_transition_end();
+#endif
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
     c3_acl_bis_single_end_after(single_ticket);
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+    c3_acl_controller_rx_end_after(controller_rx_ticket);
 #endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && C3_CIS_RE_RX_JOB_CALLBACK
     if (observe_queue) {

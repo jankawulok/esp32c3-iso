@@ -619,3 +619,12 @@ and restores free map2 records around the no-radio batch. Failure retains the
 guard; no guessed cleanup or native state marks. It writes qualified backing
 fields but never template0, programmer entries or MMIO. This diagnostic is not
 a receiver backend and does not make the records proven radio-ready.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_RX` (default OFF) requires controller staging and the
+other single-RX diagnostic OFF. It replaces the no-radio batch with one slot0
+programmer event on activity2, synthetic packet parameters and a900us deadline.
+Exact queue retirement precedes timer teardown, backing restoration and lease
+release. Hardware lifecycle passed with ACL connected; no valid payload receive
+or continuous playback was demonstrated. Unexpected RX/error callbacks retain
+ownership; this test intentionally has no payload drain or event reuse.

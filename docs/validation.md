@@ -2887,3 +2887,75 @@ restored, lease released, serial closed and Debian disconnected. No playback
 restoration. Next qualify one packet-programmer entry and exact native queue
 retirement using the existing ACL-preserving one-event RX machinery, before
 attempting a complete batch. Actual reception in this new path is UNKNOWN.
+
+
+## One controller-boundary RX programmer event with ACL (2026-10-22)
+
+CONFIRMED on C3v0.4, dirty pinned IDF
+fff9895c82d744c7237be8847347bdd1b07c6643, controller51d9dfd:
+default-OFF C3_CIS_RE_ACL_CONTROLLER_RX now uses only slot0 under the explicit
+constructor lease. It requires controller staging and excludes the other single
+RX diagnostic. All seven records are staged but only activity2 is programmed;
+other native nodes are not inserted. The conservative complete modeled event
+still bounds admission before the concrete guarded ACL anchor.
+
+The component reuses c3_acl_bis_single's recovered eight-word programmer array,
+activity2, token/callback identity checks, native push/remove calls, GPTimer stop
+and programmer-end wrapper. Node reservation2300HUS, programmer duration2000HUS,
+native RX-window setter(1000+37)/2, deadline budget900us. These are configured
+budgets, not measured on-air durations. PHY projection1004 is the existing2M
+RX constructor; synthetic AA/CRC/channel come from the staging test, not BIGInfo.
+No TX is programmed. The only MMIO write is the already qualified owned-event
+end request at60031000 bit26, guarded by active-node and queue-head identity.
+Programmer push and matched native end dispatch are bracketed in the observed
+lifecycle epoch. A shared mux protects frame/deadline work; ISR callbacks write
+fixed compact state only. GPTimer setup/teardown allocates/frees in the normal
+owner task before/after publication, never in controller callbacks or ISRs.
+
+The end hook requires the common queue-retirement predicate: valid1->0,
+consumer+1 modulo16, unchanged producer, count-1 and consistent before geometry.
+Own active object must be absent and the global end-request bit cleared. Only
+then does the node become RETIRED. Owner task disarms/deletes the timer, restores
+backing and releases its lease. Qualified RX counters74/76/78 may advance on the
+first record; opaque86 may preserve its previously qualified0/0100 transition.
+Other unexpected record changes prevent restoration/release. Unexpected packet
+status2/error callbacks latch fault; this diagnostic does not drain payloads,
+reuse state or guess descriptor ownership.
+
+First attempt stopped BEFORE native insertion: called/accepted00, state5 after
+the final publication-lead check. No programmer event ran; staged records/lease
+were retained until reboot. Initial synthetic lead5000HUS was increased to
+5500HUS (250us extra) without changing the minimum3075HUS or ACL guard. This is
+a bootstrap margin correction, not an RF/hardware failure. The original image
+and capture are retained outside Git:
+image0869a3749399a5b4efda6e80d13e0e834a48be44fb71b54e75f10aa1ef42e35a;
+serial6af142de6073f66ea8cf9d56f5ff8b9f1e3850f7c7e90d6599982d7626af7ccc.
+
+Two subsequent boots passed one programmed RX event each, without node reuse.
+Final39-second capture with DebianMT7925:
+- published1, EOF1, retired1, fault0; one frame callback status0, removal0;
+- one deadline alarm and one owned end request;
+- planned/called/accepted/retired01; publication lead3513HUS;
+- active own->0; empty queue000909->000a0a after the exact pop;
+- all records restored and lease released; ACL held~19.45s, requested disconnect;
+- no observed assert, panic, watchdog/reset, HCI corruption or retained lease;
+-20 reported checks42923..66080cycles (268.3..413us at160MHz), not WCET;
+ sampler/logger low-water832/836bytes. Controller/ISR stack still unqualified.
+
+Full host gate and RX-ON/OFF target builds PASS. Host gate covers pure queue,
+deadline, record and mailbox logic; it does not emulate the new native RX path.
+Hardware confirms publication/end/retirement, NOT receipt of a valid PDU.
+No matching payload was copied or decoded. Precise physical receive-window and
+end latency have not been measured here. This is not continuous BIS+ACL playback.
+
+Final tested firmware SHA256:
+26331f44521870f0576ea0e0b1a207a55d4f8536d084648931427b23ec5eac30;
+serial167cf69c7f3b93da2c054936d8baf1442d3a79ee87cfe2166c0191b0ee4cdf01;
+Debian4fc6fe6b5062b4639fe99f1d9045a3d0b7908df6c97d5899d8ba457f89b0fa26.
+Previous passing revision image0d69a03d326c7bbb62eb5c91121c35ceae5aa25f5710a8d25b24293832e1cb25;
+serial1f6fba33cf63333bcd158770900113aa21f95c236682bba2c66c42317dd7c490.
+Logs/images outside Git; diagnostic stays installed, quota exhausted, timer
+retired, records restored, lease released, serial closed, Debian disconnected.
+Next: attach a real BIS plan and qualified activity-specific descriptor drain,
+receive one known PDU with ACL intact, then expand to repeated/two-BIS events.
+Official API and normal playback admission remain unchanged.

@@ -285,6 +285,9 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
         /* The separately audited start setter replaces indexed+24 low8. */
         source.words[7]=(uint16_t)((source.words[7]&0xff00u)|values.power_index);
         source.raw28=0u;
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+        source.words[8]=(1000u+37u)/2u; /* Qualified native RX-window setter. */
+#endif
         for(unsigned j=0;j<7u;++j)requests[j]=(c3_rx_backing_request_t){
             .access_address=0x61f370e9u+j*0x10000u,.crc_init=0x9d2301u+j,.channel=(uint8_t)(j+1u)};
         if(!c3_rx_backing_group_plan(&source,requests,7u,patches)) {
@@ -310,7 +313,16 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
         volatile uint16_t *record=(volatile uint16_t *)fresh.targets[j].address;
         valid=states[stage_ids[j]]==0u && record[1]==fresh.targets[j].native_identity;
         for(unsigned k=0;k<45u && valid;++k) {
-            if(restore)valid=record[k]==stage.expected[j][k];
+            if(restore) {
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+                if(j==0u && (k==37u || k==38u || k==39u))continue;
+                if(j==0u && k==43u && (record[k]==0u || record[k]==0x0100u) &&
+                   (stage.saved[j][k]==0u || stage.saved[j][k]==0x0100u)) {
+                    stage.expected[j][k]=record[k];continue;
+                }
+#endif
+                valid=record[k]==stage.expected[j][k];
+            }
             else stage.saved[j][k]=stage.expected[j][k]=record[k];
         }
     }
