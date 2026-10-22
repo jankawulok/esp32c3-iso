@@ -9,6 +9,11 @@ bool c3_activity_guard_acquire_acl_radio(uint16_t handle);
 /* Constructor-only subtype: FREE template0, current ordered map, no RF claim.
  * Abort only after all staged native records have been verified/restored. */
 bool c3_activity_guard_acquire_acl_constructor(uint16_t handle);
+/* Explicit ordered free map; no dependence on the playback record map.
+ * Authorized is a task-only validation for controller delegates, not ownership
+ * transfer. Only the original acquiring task can release the lease. */
+bool c3_activity_guard_acquire_acl_constructor_map(uint16_t handle,const uint8_t activities[7]);
+bool c3_activity_guard_acl_constructor_authorized(uint16_t handle);
 bool c3_activity_guard_acl_constructor_owned(void);
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
 bool c3_activity_guard_claim_acl_single(void);

@@ -602,3 +602,12 @@ records with matching observed ACL lifecycle. `writes=0 lease=0` is literal:
 no allocator ownership or programming permission follows. The scoped observer
 continues to require its existing allocator probe/constructor lease. See the
 controller-boundary backing preview validation entry for measured overhead.
+
+
+`C3_CIS_RE_ACL_CONTROLLER_LEASE` defaults OFF and requires controller no-radio
+batch plus ACL radio scope. It holds an explicit free-record map across the
+batch, with sampler-owned acquisition/release and controller authorization.
+The bounded hardware test passed acquisition, seven clean retirements and
+release while ACL stayed connected. It does not stage records or program RX.
+A failed/uncertain receipt retains the guard; no automatic timeout cleanup.
+The playback record map and normal BIS+ACL admission rules remain unchanged.

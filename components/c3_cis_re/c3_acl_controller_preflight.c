@@ -72,7 +72,11 @@ void c3_acl_controller_preflight_poll(void)
     result.fit=result.fit && stable;
     result.backing_valid=result.backing_valid && stable;
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP
-    if(result.fit)c3_acl_controller_noop_try(&request.model,&current);
+    bool permitted=result.fit;
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+    permitted=permitted && result.backing_valid;
+#endif
+    if(permitted)c3_acl_controller_noop_try(&request.model,&current);
 #endif
     result.cycles=esp_cpu_get_cycle_count()-begin;
     portEXIT_CRITICAL(&mux);

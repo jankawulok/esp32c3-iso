@@ -1,9 +1,10 @@
 #include "freertos/task.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../c3_activity_guard.c"
 void poll_test_log(const char *fmt,...){(void)fmt;}
-static const uint16_t acl_id=C3_CIS_RE_DUAL_RECORD_BASE==2 ? 1u : 2u;
+static uint16_t acl_id=C3_CIS_RE_DUAL_RECORD_BASE==2 ? 1u : 2u;
 static TaskHandle_t current=(TaskHandle_t)1;
 static bool isr,idle=true,released=true,retired=true,changed,failed;
 static bool barrier_ok=true,publish_after_allocator,published;
@@ -124,5 +125,27 @@ int main(void)
     publish_after_allocator=published=false;
     barrier_ok=false;assert(!c3_activity_guard_acquire_acl_constructor(acl_id));barrier_ok=true;
     assert(!atomic_load(&active_count));
+    uint8_t explicit_map[7];
+    for(unsigned i=0;i<7u;++i)explicit_map[i]=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i);
+    uint8_t bad_map[7];memcpy(bad_map,explicit_map,7);bad_map[0]=(uint8_t)acl_id;
+    assert(!c3_activity_guard_acquire_acl_constructor_map(acl_id,bad_map));
+    assert(c3_activity_guard_acquire_acl_constructor_map(acl_id,explicit_map));
+    explicit_map[0]=(uint8_t)acl_id; /* Acquirer retains its own map copy. */
+    current=(TaskHandle_t)2;
+    assert(c3_activity_guard_acl_constructor_authorized(acl_id));
+    assert(!c3_activity_guard_acl_constructor_authorized(acl_id==1u?2u:1u));
+    assert(!c3_activity_guard_abort_acl_unstarted());
+    changed=true;assert(!c3_activity_guard_acl_constructor_authorized(acl_id));changed=false;
+    current=(TaskHandle_t)1;assert(c3_activity_guard_abort_acl_unstarted());
+    assert(!c3_activity_guard_acl_constructor_authorized(acl_id));
+    /* The playback map can alias a different live ACL slot. Explicit maps
+     * must fix that mismatch without relaxing the legacy map predicate. */
+    acl_id=acl_id==1u?2u:1u;
+    unsigned other_base=C3_CIS_RE_DUAL_RECORD_BASE==2u?3u:2u;
+    for(unsigned i=0;i<7u;++i)explicit_map[i]=c3_radio_jobs_dual_activity(other_base,i);
+    assert(!c3_activity_guard_acquire_acl_constructor(acl_id));
+    assert(c3_activity_guard_acquire_acl_constructor_map(acl_id,explicit_map));
+    assert(c3_activity_guard_acl_constructor_authorized(acl_id));
+    assert(c3_activity_guard_abort_acl_unstarted());
     puts("ACL radio/constructor scope: PASS (native work modeled, no radio)");
 }

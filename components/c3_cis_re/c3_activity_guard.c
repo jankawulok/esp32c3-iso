@@ -51,7 +51,8 @@ bool c3_activity_guard_retire_acl_single(void)
 static c3_coex_identity_t radio_binding;
 static uint16_t radio_handle;
 static uint32_t radio_generation;
-static bool radio_candidate(const c3_coex_identity_t *s,uint16_t handle,bool preparing)
+static uint8_t radio_activities[7];
+static bool radio_candidate(const c3_coex_identity_t *s,uint16_t handle,bool preparing,const uint8_t *ordered)
 {
     c3_coex_backing_plan_t plan;
     uint8_t activities[7];
@@ -59,13 +60,13 @@ static bool radio_candidate(const c3_coex_identity_t *s,uint16_t handle,bool pre
         if(!s || s->states[0]!=0u || !c3_coex_probe_candidate(s,handle))return false;
     } else if(!c3_coex_freeze_candidate(s,handle))return false;
     for(unsigned i=0;i<7u;i++)
-        activities[i]=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i);
+        activities[i]=ordered?ordered[i]:c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i);
     return c3_coex_backing_ordered(s,handle,activities,7u,&plan)==C3_COEX_PLAN_OK;
 }
 static bool same_binding(const c3_coex_identity_t *a,const c3_coex_identity_t *b,
     uint16_t handle,bool preparing)
 { return preparing?c3_coex_probe_same_acl(a,b,handle):c3_coex_same_acl(a,b,handle); }
-static bool acquire_acl(uint16_t handle,bool preparing)
+static bool acquire_acl(uint16_t handle,bool preparing,const uint8_t *ordered)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || lld_test_env || lld_scan_env ||
        !c3_sync_probe_activity_released() || !c3_rx_owner_idle() ||
@@ -77,7 +78,7 @@ static bool acquire_acl(uint16_t handle,bool preparing)
 #endif
     c3_coex_identity_t before,after;
     uint32_t generation=c3_rx_owner_generation();
-    if(!c3_coex_identity_capture(handle,&before) || !radio_candidate(&before,handle,preparing))return false;
+    if(!c3_coex_identity_capture(handle,&before) || !radio_candidate(&before,handle,preparing,ordered))return false;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&active_count,&expected,before.count,
         memory_order_seq_cst,memory_order_seq_cst))return false;
@@ -85,17 +86,27 @@ static bool acquire_acl(uint16_t handle,bool preparing)
        !c3_coex_acl_barrier(handle) || lld_test_env || lld_scan_env ||
        !c3_sync_probe_activity_released() || !c3_rx_owner_idle() ||
        c3_rx_owner_generation()!=generation || !c3_coex_identity_capture(handle,&after) ||
-       !same_binding(&before,&after,handle,preparing)) {
+       !same_binding(&before,&after,handle,preparing) ||
+       !radio_candidate(&after,handle,preparing,ordered)) {
         atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return false;
     }
     radio_binding=after;radio_handle=handle;radio_generation=generation;
+    for(unsigned i=0;i<7u;++i)radio_activities[i]=ordered?ordered[i]:
+        c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,i);
     owner=xTaskGetCurrentTaskHandle();radio_claimed=false;constructor_only=preparing;
     atomic_store_explicit(&acl_radio,true,memory_order_release);return true;
 }
 bool c3_activity_guard_acquire_acl_radio(uint16_t handle)
-{ return acquire_acl(handle,false); }
+{ return acquire_acl(handle,false,NULL); }
 bool c3_activity_guard_acquire_acl_constructor(uint16_t handle)
-{ return acquire_acl(handle,true); }
+{ return acquire_acl(handle,true,NULL); }
+bool c3_activity_guard_acquire_acl_constructor_map(uint16_t handle,const uint8_t activities[7])
+{ return activities && acquire_acl(handle,true,activities); }
+bool c3_activity_guard_acl_constructor_authorized(uint16_t handle)
+{
+    return constructor_only && radio_handle==handle && owner &&
+        c3_activity_guard_acl_radio_ready();
+}
 bool c3_activity_guard_acl_constructor_owned(void)
 { return constructor_only && c3_activity_guard_acl_radio_owned(); }
 bool c3_activity_guard_acl_radio_owned(void)
@@ -116,7 +127,8 @@ bool c3_activity_guard_acl_radio_ready(void)
        c3_rx_owner_generation()!=radio_generation)return false;
     c3_coex_identity_t fresh;
     return c3_coex_identity_capture(radio_handle,&fresh) &&
-        same_binding(&radio_binding,&fresh,radio_handle,constructor_only);
+        same_binding(&radio_binding,&fresh,radio_handle,constructor_only) &&
+        radio_candidate(&fresh,radio_handle,constructor_only,radio_activities);
 }
 bool c3_activity_guard_claim_acl_radio(void)
 {

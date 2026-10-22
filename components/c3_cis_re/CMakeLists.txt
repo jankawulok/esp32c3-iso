@@ -1209,3 +1209,10 @@ if(C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH AND NOT C3_CIS_RE_ACL_CONTROLLER_NOOP)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_LEASE "Hold explicit constructor lease across controller no-radio batch" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_LEASE AND (NOT C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH OR NOT C3_CIS_RE_ACL_RADIO_SCOPE))
+    message(FATAL_ERROR "Controller lease requires no-radio batch and ACL radio scope")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_LEASE=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_LEASE}>)

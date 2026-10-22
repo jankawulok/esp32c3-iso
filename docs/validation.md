@@ -2793,3 +2793,53 @@ Next: connect the existing ACL-preserving constructor lease to publication with
 fresh identity/epoch validation, then exercise one bounded RX job and exact
 queue/backing retirement before enabling a full two-BIS batch. Do not call
 this preview actual BIS reception or software/hardware impossibility evidence.
+
+
+## Explicit constructor map held across controller batch (2026-10-22)
+
+CONFIRMED software mismatch: the compiled playback map3 contains activity1,
+which is the live ACL slot in this diagnostic. The prior constructor acquisition
+therefore correctly rejected that map. The validated candidate map2 is ordered
+2/3/8/4/5/6/7 and does not overlap ACL1. This was a map-policy mismatch, not a
+hardware limit or permission to weaken the ACL exclusion.
+
+Added component-internal explicit-map constructor acquisition. Existing default
+map acquisition remains unchanged; both validate the selected map before and
+after the HCI barrier. The lease stores its own seven-byte map and revalidates
+it on ready checks. A task-only authorization check lets the controller validate
+an existing constructor lease without becoming its owner. Wrong handle,
+changed ACL binding, changed RX owner generation and busy/duplicate/ACL-aliasing
+maps remain refused. Original owner task alone can release.
+
+Default-OFF `C3_CIS_RE_ACL_CONTROLLER_LEASE` requires the existing batch and
+radio-scope diagnostics. Sampler acquires the explicit map; controller requires
+fresh timing/backing preview plus authorization before no-radio insertion;
+sampler releases only after every planned node is RETIRED and fault is clear.
+No record stores or BLE programming occur. A partial/uncertain batch retains
+its nodes and allocation guard. If no batch is admitted the diagnostic retains
+the lease rather than guessing cleanup; no production timeout is implemented.
+The wrapper guards the verified IP+1196 allocator path, not all unknown internal
+allocation paths. No native manager busy-state values are invented.
+
+CONFIRMED 40-second C3v0.4/Debian MT7925 capture, pinned dirty IDF
+fff9895c82d744c7237be8847347bdd1b07c6643, controller51d9dfd:
+- ACL connected at8069ms, explicit lease acquired8086ms, clean release8177ms;
+- planned/called/accepted/retired all7f, fault0; all seven native removals0;
+- ACL held until requested disconnect27618ms (~19.5s), no observed reset,
+  assert, panic, watchdog or ownership fault;
+- 20 reported checks cost41635..83104cycles (260.2..519.4us at160MHz);
+  sampler/logger low-water848/896bytes. Not WCET; controller stack unqualified.
+
+Full host gate and target lease-ON build PASS; lease-OFF regression build PASS.
+Guard tests additionally check explicit-map alias rejection, caller map-copy
+independence, delegated authorization without release permission, changed
+binding rejection, and successful alternative map when the default aliases ACL.
+Firmware SHA256 b9aa6e2cadd55980ea006a5de07d0b2edd1f5fa9c7d80095f81ca527e3a42451;
+serial b8e5642901148ad2889cbaa97aed7d62b4a611f9586d93ad3588784ed0b441af;
+Debian a3a1a647c269dca650ccfe7b793171f0e3b696afbc6487f2fad9149dd716e7c4.
+Logs/images excluded from Git. Installed diagnostic remains, quota exhausted,
+lease released, serial closed, Debian disconnected; no playback restoration.
+
+Next: use this explicit map/owner lifecycle to stage a bounded RX descriptor,
+then prove exact packet-programmer and backing retirement with ACL preserved.
+Actual two-BIS+ACL RF operation is still UNKNOWN. No official API changes.

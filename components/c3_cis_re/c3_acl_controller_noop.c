@@ -1,9 +1,17 @@
 #include "c3_acl_controller_noop.h"
 #include "c3_acl_epoch.h"
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+#include "c3_activity_guard.h"
+#endif
 #include "c3_rx_param_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include <stdatomic.h>
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+/* Sampler-owned acquire/release lifecycle; controller only validates.
+ * 0=unacquired, 1=held, 2=released, 3=failed release (retained). */
+static atomic_uint lease_state;
+#endif
 #include <inttypes.h>
 /* Existing qualified raw132-byte node offsets, not a native C layout.
  * Same fixed-time flag mask as c3_split_radio; no programmer/EM/PHY calls. */
@@ -115,6 +123,10 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     const c3_acl_timing_snapshot_t *timing)
 {
     uint8_t first,omitted;uint32_t c,f;
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+    if(atomic_load_explicit(&lease_state,memory_order_acquire)!=1u || !timing ||
+       !c3_activity_guard_acl_constructor_authorized(timing->identity.link_id))return;
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
     if(!model || !timing || atomic_load_explicit(&fault,memory_order_acquire) ||
        atomic_load_explicit(&batch_claimed,memory_order_acquire) ||
@@ -200,3 +212,26 @@ void c3_acl_controller_noop_drain(void)
         }
     }
 }
+
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+void c3_acl_controller_noop_owner_poll(uint16_t handle)
+{
+    unsigned state=atomic_load_explicit(&lease_state,memory_order_acquire);
+    if(state==0u && handle!=UINT16_MAX) {
+        static const uint8_t ids[7]={2,3,8,4,5,6,7};
+        if(c3_activity_guard_acquire_acl_constructor_map(handle,ids)) {
+            atomic_store_explicit(&lease_state,1u,memory_order_release);
+            ESP_LOGI("c3_acl_ctrl_lease","acquired handle=%u mask=1fc record_writes=0",handle);
+        }
+    } else if(state==1u && atomic_load_explicit(&batch_claimed,memory_order_acquire) &&
+              !atomic_load_explicit(&fault,memory_order_acquire)) {
+        unsigned planned=atomic_load_explicit(&planned_mask,memory_order_acquire);
+        if(!planned)return;
+        for(unsigned i=0;i<NOOP_SLOTS;++i)if((planned&(1u<<i)) &&
+            atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
+        bool released=c3_activity_guard_abort_acl_unstarted();
+        atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
+        ESP_LOGI("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 record_writes=0",released);
+    }
+}
+#endif

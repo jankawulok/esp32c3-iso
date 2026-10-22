@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+#include "c3_acl_controller_noop.h"
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
 #include "c3_acl_controller_preflight.h"
 #endif
@@ -509,6 +512,9 @@ sample_task(void *arg)
 
     for (;;) {
         uint16_t handle = connected_handle_get();
+#if C3_CIS_RE_ACL_CONTROLLER_LEASE
+        c3_acl_controller_noop_owner_poll(handle);
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
         freeze_probe_step(handle);
 #endif
