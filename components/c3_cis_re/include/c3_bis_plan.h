@@ -34,4 +34,11 @@ bool c3_bis_plan_advance(c3_bis_plan_t *plan, const c3_biginfo_t *info,
 bool c3_bis_plan_advance_remaining(c3_bis_plan_t *,const c3_biginfo_t *,uint64_t,
     uint32_t,bool have_previous,uint64_t previous_payload_count);
 bool c3_bis_plan_reselect(const c3_biginfo_t *,c3_bis_plan_t *,uint8_t);
+/* Pure task/controller selection: advance each shifted BIS plan using its last
+ * successfully delivered counter, then choose the earliest copy meeting lead.
+ * A failed attempt must not be supplied as a delivered counter. Inputs and
+ * outputs are unchanged on failure; ties prefer the first input plan. */
+bool c3_bis_plan_select_receive(const c3_biginfo_t *,const c3_bis_plan_t *,unsigned,
+    uint64_t now,uint32_t lead,const bool delivered[2],const uint64_t counters[2],
+    c3_bis_plan_t *selected,uint8_t *copy);
 #endif

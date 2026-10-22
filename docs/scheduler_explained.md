@@ -121,3 +121,20 @@ an additional cadence comparison, but also changes airtime and control latency.
 
 This document describes the implementation at commit `353acd3`; this update
 adds explanation and the listening observation, with no new radio test.
+
+### Follow-up recovery experiment
+
+A default-off earliest-copy policy has been added and host-tested. Failed
+attempts remain eligible for later copies; successful delivery suppresses them.
+The first hardware run did not improve quality (3.85% worst-channel PLC and
+three PCM output drops). See [validation](validation.md) and
+[the experimental switch](integration.md#experimental-stream-recovery-and-admission-trace).
+The dropout hypothesis remains unconfirmed; tighter reservations are not yet
+qualified by this change.
+
+The subsequent bounded trace matched16 captured BIS1 missing payload counters
+to admission refusals spaced30 audio frames apart, with ACL anchors about300ms
+apart. Thus periodic admission holes are confirmed for those captured frames.
+Other losses remain, and the experimental recovery trial failed playback quality
+gates. Preparing a fallback in advance is the next step; this has not yet been
+implemented or qualified. See validation for counts and configuration differences.

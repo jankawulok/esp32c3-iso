@@ -123,3 +123,30 @@ bool c3_bis_plan_reselect(const c3_biginfo_t *info,c3_bis_plan_t *plan,uint8_t i
     }
     next.bis_index=index;*plan=next;return true;
 }
+
+bool c3_bis_plan_select_receive(const c3_biginfo_t *info,const c3_bis_plan_t *plans,
+    unsigned count,uint64_t now,uint32_t lead,const bool delivered[2],
+    const uint64_t counters[2],c3_bis_plan_t *selected,uint8_t *copy)
+{
+    if(!info || !plans || !count || count>2u || now>=C3_BT_CLOCK_WRAP_HUS ||
+       lead>20000u || !delivered || !counters || !selected || !copy)return false;
+    bool found=false;uint64_t best=C3_BT_CLOCK_WRAP_HUS/2u;
+    c3_bis_plan_t result;uint8_t result_copy=0;
+    for(unsigned n=0;n<count;++n) {
+        c3_bis_plan_t candidate=plans[n];
+        if(candidate.bis_index<1u || candidate.bis_index>2u)return false;
+        unsigned b=candidate.bis_index-1u;
+        /* The radio reservation starts250us before packet start. */
+        if(!c3_bis_plan_advance_remaining(&candidate,info,now,lead+500u,
+            delivered[b],counters[b]))return false;
+        for(unsigned i=0;i<candidate.count;++i) {
+            uint64_t start=(candidate.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+            uint64_t distance=(start+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
+            if(distance>=lead && distance<best) {
+                found=true;best=distance;result=candidate;result_copy=(uint8_t)i;
+            }
+        }
+    }
+    if(!found)return false;
+    *selected=result;*copy=result_copy;return true;
+}

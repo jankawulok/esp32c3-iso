@@ -110,5 +110,45 @@ int main(void)
     info.bis_spacing_us=354;
     assert(!c3_bis_plan_build_index(&info,0,0,&right));
     assert(!c3_bis_plan_build_index(&info,0,3,&right));
+    /* Missed first copy remains recoverable, success suppresses duplicates,
+     * and the other BIS can win instead of strict alternation. */
+    info.bis_spacing_us=1198;info.sub_interval_us=2396;
+    assert(c3_bis_plan_build_index(&info,0,1,&left));
+    assert(c3_bis_plan_build_index(&info,0,2,&right));
+    c3_bis_plan_t choices[2]={left,right},chosen;
+    bool delivered[2]={false,false};uint64_t counters[2]={0,0};uint8_t copy=99;
+    uint64_t first_start=left.start_hus[0]-500u;
+    assert(c3_bis_plan_select_receive(&info,choices,2,first_start-1000u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==1 && copy==0);
+    /* After BIS1 missed, BIS2's first opportunity precedes BIS1's retry. */
+    assert(c3_bis_plan_select_receive(&info,choices,2,first_start+1u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==2 && copy==0);
+    delivered[1]=true;counters[1]=right.payload_count;
+    assert(c3_bis_plan_select_receive(&info,choices,2,first_start+1u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==1 && copy==1 && chosen.payload_count==left.payload_count);
+    delivered[0]=true;counters[0]=left.payload_count;
+    assert(c3_bis_plan_select_receive(&info,choices,2,first_start+1u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==1 && copy==0 && chosen.payload_count==left.payload_count+1u);
+    /* Clock and39bit payload wrap retain the same retry/dedup rules. */
+    info.payload_count=(UINT64_C(1)<<39)-1u;
+    assert(c3_bis_plan_build_index(&info,C3_BT_CLOCK_WRAP_HUS-6000u,1,&choices[0]));
+    delivered[0]=false;
+    assert(c3_bis_plan_select_receive(&info,choices,1,C3_BT_CLOCK_WRAP_HUS-2000u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.payload_count==info.payload_count && copy==1);
+    delivered[0]=true;counters[0]=info.payload_count;
+    assert(c3_bis_plan_select_receive(&info,choices,1,C3_BT_CLOCK_WRAP_HUS-2000u,1000u,delivered,counters,&chosen,&copy));
+    assert(chosen.payload_count==0 && copy==0);
+    /* Actual source1198us spacing:1100us miss completion plus2500us
+     * planning lead cannot reach another copy of the same event. This policy
+     * fix cannot manufacture tighter native publication timing. */
+    info.payload_count=123;info.sub_interval_us=1198;info.bis_spacing_us=3594;
+    assert(c3_bis_plan_build_index(&info,0,1,&choices[0]));
+    delivered[0]=false;
+    uint64_t after_miss=choices[0].start_hus[0]-500u+2200u;
+    assert(c3_bis_plan_select_receive(&info,choices,1,after_miss,5000u,delivered,counters,&chosen,&copy));
+    assert(chosen.payload_count==124 && copy==0);
+    saved=chosen;uint8_t old_copy=copy;
+    assert(!c3_bis_plan_select_receive(&info,choices,0,0,1000u,delivered,counters,&chosen,&copy));
+    assert(!memcmp(&saved,&chosen,sizeof saved) && copy==old_copy);
     return 0;
 }

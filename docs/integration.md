@@ -715,3 +715,24 @@ The40ms local startup delay is not a public ISO presentation-time guarantee.
 Radio/decoder callbacks do not log or allocate per packet. Vendor decoder-internal
 allocation behavior remains separately unqualified. Normal ISO/BAP playback and
 its timestamps/three-copy backend are unchanged.
+
+### Experimental stream recovery and admission trace
+
+`C3_CIS_RE_ACL_STREAM_RECOVERY` defaults OFF and requires controller stream.
+It selects the earliest eligible copy across both shifted BIS plans instead of
+strictly alternating channels. Only a successfully copied100-byte frame marks
+its payload counter delivered; a miss leaves later copies eligible. Successful
+counters suppress remaining copies. This does not guarantee a later copy fits:
+the existing5000/6000HUS setup lead and concrete ACL guard still apply.
+
+The first hardware trial did not establish improved playback: worst-channel
+PLC3.85%, three PCM output drops, with clean native retirement. Keep this policy
+experimental. Do not infer that zero selected RX misses means zero audio loss.
+
+Stream diagnostics include per-copy good/missing totals. Fixed32-entry prefixes
+record distinct per-BIS payload admission refusals and delivered-counter gaps;
+overflow is counted without overwriting records. They are printed from the
+normal logger only after stream completion. Refusals contain proposed RX time,
+capture time and scheduled ACL anchor/event. They show protection-check failure,
+not necessarily an actual RF overlap: state/freshness checks can also reject.
+The trace does not measure actual ACL event-end time or capture an audible click.

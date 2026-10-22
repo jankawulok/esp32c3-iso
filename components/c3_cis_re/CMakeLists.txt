@@ -1284,3 +1284,10 @@ if(C3_CIS_RE_ACL_STREAM_EARLY_END AND NOT C3_CIS_RE_ACL_CONTROLLER_STREAM)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_STREAM_EARLY_END=$<BOOL:${C3_CIS_RE_ACL_STREAM_EARLY_END}>)
+
+option(C3_CIS_RE_ACL_STREAM_RECOVERY "Experimental earliest-copy recovery across both BISes" OFF)
+if(C3_CIS_RE_ACL_STREAM_RECOVERY AND NOT C3_CIS_RE_ACL_CONTROLLER_STREAM)
+    message(FATAL_ERROR "Stream recovery requires controller stream")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_RECOVERY=$<BOOL:${C3_CIS_RE_ACL_STREAM_RECOVERY}>)

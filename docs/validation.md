@@ -3384,3 +3384,59 @@ Serial8b65bb6f2ec21ccc82d75abf5b754605dfdb0b605de97db6fc4d2622839a9039
 centralde2f6c914ed1355165df513cb9ccce3df51d9e796a445f99f4f6e4f188f7e081
 source4869ecd91c332b68da57c691ed8c111ba3ebc32aeb9b16c14433932617dd9d10
 Installed image remains afabe2ff26b5360cbc701314e84466defcda03ae0a99a6875aa938ebdbc46ef8.
+
+## 2026-10-22 — Earliest-copy recovery, first trial
+
+ASan/UBSan pure BIS-plan test and full receiver host gate PASS. Firmware built
+with active experimental stereo/ACL stream and earliest-copy recovery. Initial
+selection test compilation had a local variable name collision, corrected before
+flashing; target build caught an always-false32bit-vs-clock-range comparison,
+replaced with the explicit20000HUS supported lead bound. No ABI/MMIO additions.
+
+First image SHA2563128534e90caaea1a300d51b481fd3d555517ae176df89d482a6a232f822eccb.
+C3v0.4, IDF6.1/controller51d9dfd, nRF controlled two-BIS48k100byte source,
+negotiated300ms ACL. Log SHA256a23882296e5505f8f0bd27197658f01c599b9464dbabe82825893a2f29d68109.
+Final3875selected =1945+1924good +1+5misses. Copies good1181/1900/788,
+missing1/1/4. PCM2001frames,1894complete pairs,1944/1924valid,57/77PLC,
+output_drop3, decoder errors0;1998PCM frames pushed and consumed, native lease
+and codec/output cleanup clean. ACL remained connected through cleanup and was
+then explicitly disconnected. No observed panic/assert/watchdog/reset.
+
+Capture checker correctly FAILS on decoder/output failure because of the three
+PCM drops. This trial does not demonstrate a quality improvement over previous
+~3.5%PLC/zero-output-drop run; phase/load differ, causality is unproven. Later-copy
+reception alone is not proof of recovery from a failed earlier attempt. Refusal
+and delivered-counter-gap traces were added afterward for targeted follow-up.
+
+### Bounded refusal/gap trace follow-up
+
+Built in isolated `/tmp/c3-recovery-trace-build` with explicit controller-stream
+prerequisites, recoveryON; changed RX/preflight translation units also compile
+with recoveryOFF. No generated artifacts committed. Reconstruction from the old
+build-acl configuration required constructor-scope diagnosticOFF and map3 with
+normal first-activity1; the controller lease still validates its explicit
+2/3/8/4/5/6/7 record set. These configuration changes mean this is not a strict
+one-variable performance comparison against the first trial.
+
+Image SHA25662f6921602d901e2640eab9ba5e99baff4370124cb345651a0e69f1579e09bf5.
+Serial SHA256f482d2443336ba1e088ddd86eeddd25d42b3e175c6c04aa26f080d53d29a84ff.
+3788selected =1921/1853good +14/0misses; good copy counts366/1781/1627,
+misses0/14/0. PCM2001,1787complete pairs,1921/1853valid,80/148PLC,
+output_drop1, errors0, cleanup rc0/0. Capture gate FAILS its3800event threshold;
+it also would fail zero-output-drop requirements. No observed panic/assert/
+watchdog/reset; requested ACL disconnect followed clean native/PCM cleanup.
+
+Fixed gap prefix32/overflow196; refusal prefix32/overflow100. Offline exact
+BIS/payload join finds16 gap records matching protection refusals. BIS1 refusal
+counters increase by30 for all15 adjacent pairs; corresponding ACL anchor steps
+are about300005us. First example: missing BIS1 payload8361015; request copy2 at
+15862568HUS, captured at15856650HUS, ACL anchor15860825HUS. Subsequent matching
+missing counters8361045,8361075,etc follow the300ms cadence. BIS2 can survive a
+refusal at the same counter, demonstrating that refusal is not itself proof of
+final frame loss. Other missing frames are not explained by this prefix join.
+No actual ACL EOF timing or timestamped subjective click capture was collected.
+
+The pure-plan sanitizer test additionally confirms that1198us copy spacing and
+2500us planning lead force the next ISO event after a1100us missed receive.
+This supports preparing fallback work ahead of time; it does not authorize
+shortening native guards. Recovery remains defaultOFF, normal ISO path unchanged.

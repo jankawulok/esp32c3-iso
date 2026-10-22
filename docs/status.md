@@ -2781,3 +2781,46 @@ User reports audible dropouts approximately every0.3s. The last experimental
 stereo/ACL configuration negotiated300ms ACL timing. Alignment with protected
 ACL airtime is LIKELY, not measured or confirmed. Next correlate missing payload
 counters with actual ACL anchors before assigning the cause or changing guards.
+
+## 2026-10-22 — Alternate-copy selection experiment
+
+CONFIRMED software behavior: experimental stream previously retired a payload
+counter after any attempt, including misses. Added default-off
+`C3_CIS_RE_ACL_STREAM_RECOVERY`: retain failed counters for later-copy selection,
+select earliest opportunity across both BISes, suppress copies after success.
+Normal public ISO backend and native ownership/ACL timing guards unchanged.
+Host sanitizer tests cover recovery, channel ordering, duplicate suppression,
+clock/payload wrap and transactional failure; full receiver host gate passed.
+
+First20s hardware trial:3875selected,1945/1924good,1/5selected misses;
+2001stereo frames,1944/1924valid,57/77PLC (~3.85% worse channel), decoder errors0,
+but PCM output_drop3. Exact native retirement/lease/codec/output cleanup passed;
+no observed assert/watchdog/reset. This is NOT a successful dropout fix or a
+qualified replacement for the preceding image. Added bounded admission-refusal
+and payload-gap traces to locate the scheduling holes before changing margins.
+
+LIKELY limiting mechanism, derived from configured timing: this source spaces
+copies1198us apart (2396us first-to-third), while the experimental owner-driven
+selector requires2500us setup lead after rearm. After a1100us missed-RX deadline,
+there cannot be enough remaining time to schedule the third copy of that same
+BIS event through this path. This is a software timing restriction, not proof of
+a baseband limit. Retaining missed counters is necessary but insufficient for
+same-event recovery here. A preprepared later opportunity or a separately
+qualified faster publication path is needed; do not simply bypass native guards.
+
+Trace follow-up CONFIRMED: first32 gap records contain16 exact BIS/payload
+matches to the first32 protection-refusal records. BIS1 refusal counters advance
+by30 each time and ACL anchors by ~300005us, matching the negotiated300ms
+control cadence. This establishes a periodic software admission hole for those
+captured frames, not proof that every audible dropout or every loss is ACL-caused.
+Other captured gaps lack this match. Prefix overflow is explicit (gaps196,
+refusals100), so the trace is not a full-session loss map.
+
+Reconstructed isolated diagnostic build, recoveryON:3788selected,
+1921/1853good,14/0selected misses;2001PCM frames,1921/1853valid,80/148PLC
+(~7.40% worse channel), output_drop1, decoder errors0, clean radio/codec/output
+retirement. This is a failed quality gate, not a recommended playback image.
+Recovery remains defaultOFF; no reservation, ACL guard or RF settings reduced.
+The diagnostic image remains installed,20s/session exhausted; no normal firmware
+restore. Next: preprepare fallback opportunities while retaining exact native
+ownership/retirement, and independently resolve PCM output capacity failures.

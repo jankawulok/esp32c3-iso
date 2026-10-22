@@ -89,6 +89,11 @@ static atomic_bool stream_stop,stream_done,stream_clean;
 static int64_t stream_until;
 static atomic_uint last_good_tick;
 static atomic_uint stream_packets[2],stream_missing[2],stream_events,stream_packet_ends;
+static atomic_uint stream_copy_good[3],stream_copy_miss[3];
+static struct {uint64_t first,last;uint8_t bis,copy;} stream_gaps[32];
+static unsigned stream_gap_count,stream_gap_dropped;
+static bool stream_gap_logged;
+
 bool c3_acl_controller_stream_bind(c3_acl_stream_sink_t sink,void *context)
 {
     if(atomic_load(&source_ready) || stream_sink || !sink)return false;
@@ -168,11 +173,24 @@ bool c3_acl_controller_rx_source_ready(void)
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 {
     if(!out || !c3_acl_controller_rx_source_ready())return false;
-#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+#if C3_CIS_RE_ACL_STREAM_RECOVERY
+    c3_bis_plan_t candidates[2];uint8_t copy;
+    if(!shifted_source(&candidates[0],next_bis) ||
+       !shifted_source(&candidates[1],next_bis==1u?2u:1u) ||
+       !c3_bis_plan_select_receive(&source_info,candidates,2u,now,
+           C3_CIS_RE_ACL_STREAM_EARLY_END?5000u:6000u,have_previous,previous_payload,
+           &owner_plan,&copy))return false;
+    *out=(c3_iso_sched_request_t){
+        .start_hus=(owner_plan.start_hus[copy]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS,
+        .duration_hus=3000u,.token=1,.bis=owner_plan.bis_index,.copy=copy,
+        .payload_count=owner_plan.payload_count};
+    return true;
+#elif C3_CIS_RE_ACL_CONTROLLER_REPEAT
     if(!shifted_source(&owner_plan,next_bis))return false;
 #else
     owner_plan=source_plan;
 #endif
+#if !C3_CIS_RE_ACL_STREAM_RECOVERY
     if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,C3_CIS_RE_ACL_STREAM_EARLY_END?5500u:6500u,have_previous[next_bis-1u],previous_payload[next_bis-1u]))return false;
     for(unsigned i=0;i<owner_plan.count;++i) {
         uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
@@ -182,6 +200,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
             .bis=owner_plan.bis_index,.copy=i,.payload_count=owner_plan.payload_count};return true;
     }
     return false;
+#endif
 }
 bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *request)
 {
@@ -394,10 +413,21 @@ static void log_report(const rx_report_t *v)
 void c3_acl_controller_rx_drain(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    bool done_clean;
+    if(!stream_gap_logged && c3_acl_controller_stream_done(&done_clean)) {
+        stream_gap_logged=true;
+        ESP_LOGI("c3_acl_ctrl_gap","records=%u dropped=%u",stream_gap_count,stream_gap_dropped);
+        for(unsigned n=0;n<stream_gap_count;++n)
+            ESP_LOGI("c3_acl_ctrl_gap","bis=%u first=%" PRIu64 " last=%" PRIu64 " resumed_copy=%u",
+                stream_gaps[n].bis,stream_gaps[n].first,stream_gaps[n].last,stream_gaps[n].copy);
+    }
     ESP_LOGI("c3_acl_ctrl_stream","events=%u good=%u/%u missing=%u/%u stopped=%u",
         atomic_load(&stream_events),atomic_load(&stream_packets[0]),atomic_load(&stream_packets[1]),
         atomic_load(&stream_missing[0]),atomic_load(&stream_missing[1]),atomic_load(&stream_done));
     ESP_LOGI("c3_acl_ctrl_stream","packet_end_requests=%u",atomic_load(&stream_packet_ends));
+    ESP_LOGI("c3_acl_ctrl_stream","copies good=%u/%u/%u missing=%u/%u/%u",
+        atomic_load(&stream_copy_good[0]),atomic_load(&stream_copy_good[1]),atomic_load(&stream_copy_good[2]),
+        atomic_load(&stream_copy_miss[0]),atomic_load(&stream_copy_miss[1]),atomic_load(&stream_copy_miss[2]));
 #elif C3_CIS_RE_ACL_CONTROLLER_BUFFERED
     unsigned r=atomic_load_explicit(&report_read,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&report_write,memory_order_acquire);
@@ -421,8 +451,22 @@ bool c3_acl_controller_rx_reported(void)
         const rx_report_t *v=&report_scratch;
         if(!v->retired || v->fault || v->bis<1u || v->bis>2u)return false;
         bool good=v->copied==100u && !v->bad;
-        if(good){atomic_store_explicit(&last_good_tick,(unsigned)xTaskGetTickCount(),memory_order_release);atomic_fetch_add(&stream_packets[v->bis-1u],1u);}
+        if(good) {
+            unsigned b=v->bis-1u;
+            uint64_t distance=(v->payload_count+(UINT64_C(1)<<39)-previous_payload[b])&((UINT64_C(1)<<39)-1u);
+            if(C3_CIS_RE_ACL_STREAM_RECOVERY && have_previous[b] && distance>1u && distance<(UINT64_C(1)<<38)) {
+                if(stream_gap_count<32u) {
+                    unsigned n=stream_gap_count++;
+                    stream_gaps[n].first=(previous_payload[b]+1u)&((UINT64_C(1)<<39)-1u);
+                    stream_gaps[n].last=(v->payload_count-1u)&((UINT64_C(1)<<39)-1u);
+                    stream_gaps[n].bis=v->bis;stream_gaps[n].copy=v->copy;
+                } else ++stream_gap_dropped;
+            }
+            atomic_store_explicit(&last_good_tick,(unsigned)xTaskGetTickCount(),memory_order_release);
+            atomic_fetch_add(&stream_packets[b],1u);
+        }
         else atomic_fetch_add(&stream_missing[v->bis-1u],1u);
+        atomic_fetch_add(good?&stream_copy_good[v->copy-1u]:&stream_copy_miss[v->copy-1u],1u);
         atomic_fetch_add(&stream_events,1u);
         atomic_fetch_add(&stream_packet_ends,packet_ends);
         if(stream_sink && !stream_sink(v->bis,v->payload_count,good?v->data:NULL,good?100u:0u,stream_context))
@@ -465,7 +509,12 @@ bool c3_acl_controller_rx_rearm(void)
     if(absent) {
         observed=observe_phase();
         unsigned bis=controller_plan.bis_index-1u;
-        previous_payload[bis]=controller_plan.payload_count;have_previous[bis]=true;
+        /* A miss leaves later copies eligible; successful delivery suppresses
+         * every remaining copy for this BIS/payload counter. */
+#if C3_CIS_RE_ACL_STREAM_RECOVERY
+        if(copied==100u && !bad)
+#endif
+        {previous_payload[bis]=controller_plan.payload_count;have_previous[bis]=true;}
 #if C3_CIS_RE_ACL_CONTROLLER_STEREO
         next_bis=controller_plan.bis_index==1u?2u:1u;
 #endif

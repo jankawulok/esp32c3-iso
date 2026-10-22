@@ -69,6 +69,31 @@ static c3_iso_scheduler_t stream_model,stream_workspace;
 static c3_iso_sched_request_t stream_request;
 static atomic_uint stream_checks,stream_fits,stream_stage[5];
 static uint32_t stream_generation;
+/* Immutable bounded prefix, controller task produces; logger reads only after
+ * stream_done. No callback UART, allocation or overwritten evidence. */
+#define REFUSALS 32u
+static struct {
+    uint64_t now,acl,receive,payload;
+    uint16_t event;uint8_t bis,copy;
+} refusals[REFUSALS];
+static atomic_uint refusal_count,refusal_dropped;
+static uint64_t refusal_last[2];
+static bool refusal_seen[2],refusal_logged;
+static void stream_refusal(uint64_t now)
+{
+    unsigned b=stream_request.bis-1u;
+    if(b>1u || (refusal_seen[b] && refusal_last[b]==stream_request.payload_count))return;
+    refusal_seen[b]=true;refusal_last[b]=stream_request.payload_count;
+    unsigned n=atomic_load_explicit(&refusal_count,memory_order_relaxed);
+    if(n==REFUSALS){atomic_fetch_add(&refusal_dropped,1u);return;}
+    refusals[n].now=now;
+    refusals[n].acl=(uint64_t)stream_second.scheduled_coarse*625u+stream_second.scheduled_fine;
+    refusals[n].receive=stream_request.start_hus;refusals[n].payload=stream_request.payload_count;
+    refusals[n].event=stream_second.identity.event_counter;
+    refusals[n].bis=stream_request.bis;refusals[n].copy=stream_request.copy;
+    atomic_store_explicit(&refusal_count,n+1u,memory_order_release);
+}
+
 /* task.o r_btdm_task_post_hack: a0 event,a1 pointer,a2 length,a3 wait selector.
  * Event0 is excluded by0x2f84; impl skips payload/queue and gives existing
  * native scheduler semaphore. intc.o uses the ISR counterpart with event0.
@@ -102,8 +127,11 @@ static void stream_poll(void)
     if(ok)ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
         NULL,0u,now,3075u,&stream_workspace);
     if(ok)atomic_fetch_add(&stream_stage[2],1u);
-    if(ok)ok=c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,
-        handle,now,2000u,2500u,2500u,3075u);
+    if(ok) {
+        ok=c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,
+            handle,now,2000u,2500u,2500u,3075u);
+        if(!ok)stream_refusal(now);
+    }
     if(ok)atomic_fetch_add(&stream_stage[3],1u);
     if(ok) {
         static const uint8_t ids[7]={2,3,8,4,5,6,7};uint16_t mask=0;
@@ -175,6 +203,17 @@ void c3_acl_controller_preflight_drain(void)
     c3_acl_controller_noop_drain();
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    bool stream_clean;
+    if(!refusal_logged && c3_acl_controller_stream_done(&stream_clean)) {
+        refusal_logged=true;
+        unsigned n=atomic_load_explicit(&refusal_count,memory_order_acquire);
+        ESP_LOGI("c3_acl_ctrl_refusal","records=%u dropped=%u",n,atomic_load(&refusal_dropped));
+        for(unsigned i=0;i<n;++i)
+            ESP_LOGI("c3_acl_ctrl_refusal","bis=%u copy=%u payload=%" PRIu64 " now_hus=%" PRIu64
+                " receive_hus=%" PRIu64 " acl_hus=%" PRIu64 " acl_event=%u",
+                refusals[i].bis,refusals[i].copy+1u,refusals[i].payload,refusals[i].now,
+                refusals[i].receive,refusals[i].acl,refusals[i].event);
+    }
     ESP_LOGI("c3_acl_ctrl_stream","controller_checks=%u fits=%u",atomic_load(&stream_checks),atomic_load(&stream_fits));
     ESP_LOGI("c3_acl_ctrl_stream","wakes=%u errors=%u",atomic_load(&stream_wakes),atomic_load(&stream_wake_errors));
     ESP_LOGI("c3_acl_ctrl_stream","stages capture/request/model/protection/backing=%u/%u/%u/%u/%u",atomic_load(&stream_stage[0]),atomic_load(&stream_stage[1]),atomic_load(&stream_stage[2]),atomic_load(&stream_stage[3]),atomic_load(&stream_stage[4]));
