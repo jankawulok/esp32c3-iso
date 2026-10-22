@@ -3189,3 +3189,58 @@ This does not establish that every pair fits alongside every ACL anchor. Next:
 decouple receipts from UART, qualify reusable node lifetime and paired admission,
 then connect the existing stereo SDU/ISO/player path. Diagnostic left installed;
 no playback restoration between experiments.
+
+## 2026-10-22 — Buffered receipt handoff and one qualified native-node recycle
+
+Pinned environment unchanged: IDF fff9895c82d744c7237be8847347bdd1b07c6643,
+controller51d9dfd, C3v0.4, existing nRF two-BIS48k/10ms source, Debian MT7925 ACL.
+Two hardware experiments, with the same left-tone/right-silence source and no
+nRF firmware changes:
+
+1. Buffered receipt path: seven matching100byte packets, both BIS identities,
+   all native receipts clean and final release=1. Six owner rearms occurred at
+   6788..7289ms while the first buffered payload dump began7725ms (an initial
+   receipt could be logged earlier). This confirms payload UART is not the
+   per-event gate. Several targets remain100ms apart, and one later target was
+   delayed; this is not10ms throughput. Capture checker PASS7/7. ACL6666..34309ms,
+   requested disconnect. Logger/sampler minimum free640/832bytes, periodic484.
+   Serial SHA:fdd0d406b8dca7c4793b0c1c7fd3321a720430dc6d11cf4ac70b94697206c3d3
+   central:c8c265c512a3a8de0e8508899bb59dec2c56937454ac148f5ade8e20fca221a0
+   source:fa36b0dd48e72c9ff2e4a833fb409dbd2eae4ca9641f393bd54ee222c80508ba
+
+2. Optional single recycle: eight matching100byte packets, identities1/2/1/2/1/2/
+   1/2, channels26/27/35/5/14/13/28/28, selected copies1/1/3/1/3/1/1/2. These are
+   selected opportunities, not retransmission recovery. Packet counters7056760/
+   7056781/7056799/7056859/7056879/7056929/7056940/7056950; gaps were unscheduled.
+   Node0 at3fc9ffd8 was first programmed(19982,457), retired with queue000b0b->
+   000c0c, then after log acknowledgment/reference checks programmed(26077,283),
+   retired with000909->000a0a. Seven clock observations accepted,0 rejected,
+   final correction-383HUS. Final backing restoration/lease release passed.
+   ACL6779..34031ms (~27.25s), requested disconnect reason531. No observed assert,
+   panic, watchdog/reset or HCI corruption. Logger/sampler free736/832bytes,
+   periodic logger372bytes: observed compact headroom, not WCET/stack proof.
+
+RX reports copy payload and metadata to eight static slots in normal owner task
+only after clean retirement; fault reports never authorize rearm. Sixteen static
+preflight records archive controller results before mailbox reset. Acquire/release
+indices publish immutable records; full storage stops progression. Controller and
+ISR callback work unchanged. Raw receipt acknowledgment flags now atomic. Recycle
+requires all seven old nodes retired, old node0 receipt consumed, no matching
+pending/active/secondary pointer or module programmer callback, plus current
+rearm's existing alarm/queue/retirement checks. No native list reset or forced
+ownership release, no new ABI/layout/register guesses. Exactly one reuse only.
+
+Capture checker PASS8/8 with `--allow-single-recycle` and distinct BIS2 expected
+frames; default no-reuse mode rejects it. This mode requires attempts0..7, eight
+clean native receipts with exactly one duplicated slot0 and one qualified reuse
+marker. Previous seven-event buffered capture still passes default checks.
+Full host gate and buffered/recycle ON/OFF builds checked. No audio decoder/I2S
+was started; no continuous stereo coexistence claim.
+
+Tested installed image1960010bb0a5ae5c584c21ec6f980f6acef81aa1ae00ff3fbcc87ae1dff6cbfd
+serial19bc4e81a6f9adb9595f2b5b33ef687bc912ad6314af4a49789c6c1616e46f22
+centrald14774ebedf00eabe0de0e916b02193a9116b836b6a05cd0b6aa4dbd6106c93f
+source09d9e00abc50b461d2bce43287ed12e36484a69a1a208444d00f6271bbed7923
+Raw artifacts stay outside Git. Diagnostic remains installed; no normal playback
+restoration, serial ports closed, Debian disconnected. Next repeated safe cycling,
+controller-paced paired admission and ISO/SDU delivery, then audible stereo+ACL.

@@ -21,8 +21,13 @@ bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *);
 #endif
 
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
-/* Owner task only, after exact retirement and logger acknowledgment. Keeps
+/* Owner task only, after exact retirement and receipt acknowledgment (buffered
+ * owner archive or legacy logger). Keeps
  * timer allocated/enabled, rejects any remaining native reference. */
 bool c3_acl_controller_rx_reported(void);
 bool c3_acl_controller_rx_rearm(void);
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+/* Owner task only, clean retirement and no module callback queued required. */
+bool c3_acl_controller_rx_node_absent(uintptr_t candidate);
+#endif
 #endif

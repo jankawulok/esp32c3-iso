@@ -22,13 +22,29 @@ static struct {
 } request;
 static c3_acl_timing_snapshot_t current;
 static c3_backing_observation_t backing;
-static struct {
+typedef struct {
     uintptr_t task;
     uint32_t offered_tick,tick,before,after,cycles;
     uint16_t handle,event;
     bool readable,captured,fit,backing_valid;
     uint16_t backing_mask;
-} result;
+} preflight_result_t;
+static preflight_result_t result;
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+#define RECEIPTS 16u
+static preflight_result_t receipts[RECEIPTS];
+static atomic_uint receipt_write,receipt_read;
+void c3_acl_controller_preflight_collect(void)
+{
+    if(atomic_load_explicit(&state,memory_order_acquire)!=4u)return;
+    unsigned w=atomic_load_explicit(&receipt_write,memory_order_relaxed);
+    unsigned r=atomic_load_explicit(&receipt_read,memory_order_acquire);
+    if(w-r==RECEIPTS)return; /* Backpressure, never overwrite unconsumed evidence. */
+    receipts[w%RECEIPTS]=result;
+    atomic_store_explicit(&receipt_write,w+1u,memory_order_release);
+    atomic_store_explicit(&state,0u,memory_order_release);
+}
+#endif
 static portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 bool c3_acl_controller_preflight_offer(uint16_t handle,
     const c3_acl_timing_snapshot_t *timing,const c3_iso_scheduler_t *model)
@@ -82,17 +98,30 @@ void c3_acl_controller_preflight_poll(void)
     portEXIT_CRITICAL(&mux);
     atomic_store_explicit(&state,4u,memory_order_release);
 }
+static void log_result(const preflight_result_t *value)
+{
+    ESP_LOGI("c3_acl_ctrl_check","task=%08" PRIxPTR " name=%s handle=%u event=%u delay_ticks=%" PRIu32
+        " readable=%u captured=%u fit=%u epoch=%" PRIu32 "/%" PRIu32 " cycles=%" PRIu32
+        " dropped=%u preflight_only=%u backing_preview=%u backing_mask=%03x writes=0 lease=0",
+        value->task,pcTaskGetName((TaskHandle_t)value->task),value->handle,value->event,
+        value->tick-value->offered_tick,value->readable,value->captured,value->fit,
+        value->before,value->after,value->cycles,atomic_load_explicit(&dropped,memory_order_relaxed),!C3_CIS_RE_ACL_CONTROLLER_NOOP,value->backing_valid,value->backing_mask);
+}
 void c3_acl_controller_preflight_drain(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP
     c3_acl_controller_noop_drain();
 #endif
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+    unsigned r=atomic_load_explicit(&receipt_read,memory_order_relaxed);
+    unsigned w=atomic_load_explicit(&receipt_write,memory_order_acquire);
+    while(r!=w) {
+        log_result(&receipts[r%RECEIPTS]);
+        atomic_store_explicit(&receipt_read,++r,memory_order_release);
+    }
+#else
     if(atomic_load_explicit(&state,memory_order_acquire)!=4u)return;
-    ESP_LOGI("c3_acl_ctrl_check","task=%08" PRIxPTR " name=%s handle=%u event=%u delay_ticks=%" PRIu32
-        " readable=%u captured=%u fit=%u epoch=%" PRIu32 "/%" PRIu32 " cycles=%" PRIu32
-        " dropped=%u preflight_only=%u backing_preview=%u backing_mask=%03x writes=0 lease=0",
-        result.task,pcTaskGetName((TaskHandle_t)result.task),result.handle,result.event,
-        result.tick-result.offered_tick,result.readable,result.captured,result.fit,
-        result.before,result.after,result.cycles,atomic_load_explicit(&dropped,memory_order_relaxed),!C3_CIS_RE_ACL_CONTROLLER_NOOP,result.backing_valid,result.backing_mask);
+    log_result(&result);
     atomic_store_explicit(&state,0u,memory_order_release);
+#endif
 }

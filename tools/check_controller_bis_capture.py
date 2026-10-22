@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture', type=Path)
     parser.add_argument('frames', type=Path, help='concatenated fixed-size raw LC3 frames')
+    parser.add_argument('--allow-single-recycle', action='store_true', help='require eight clean events and one qualified slot0 reuse')
     parser.add_argument('--bis2-frames', type=Path, help='distinct expected frames for BIS2; requires both BIS identities')
     parser.add_argument('--frame-size', type=int, default=100)
     parser.add_argument('--min-events', type=int, default=1)
@@ -35,8 +36,16 @@ def main():
         raise SystemExit('FAIL: unconfirmed cleanup or controller fault')
     completions = re.findall(r'c3_acl_ctrl_rx: published=1 EOF=1 retired=1 fault=0', log)
     receipts = re.findall(r'c3_acl_ctrl_noop: receipt slot=(\d+) state=4 kind=2 .*?remove_rc=0', log)
-    if len(completions) != len(reports) or len(set(receipts)) < args.min_events:
+    if args.allow_single_recycle:
+        attempts = list(map(int, re.findall(r'c3_acl_ctrl_rx: identity bis=\d+ attempt=(\d+)', log)))
+        if (len(reports) != 8 or sorted(map(int, receipts)) != [0, 0, 1, 2, 3, 4, 5, 6]
+                or attempts != list(range(8))
+                or log.count('recycle slot=0 absent=1 retired=1 receipt_archived=1') != 1):
+            raise SystemExit('FAIL: missing exact eight-event/single-recycle evidence')
+    elif len(set(receipts)) < args.min_events:
         raise SystemExit('FAIL: insufficient distinct clean native retirements')
+    if len(completions) != len(reports) or len(receipts) != len(reports):
+        raise SystemExit('FAIL: RX and native retirement receipt counts differ')
     connected = log.find('ACL connected;')
     disconnected = log.find('ACL disconnected;', connected + 1)
     previous = {}

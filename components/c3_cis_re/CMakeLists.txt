@@ -1256,3 +1256,17 @@ if(C3_CIS_RE_ACL_CONTROLLER_STEREO AND NOT C3_CIS_RE_ACL_CONTROLLER_REPEAT)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_STEREO=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_STEREO}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_BUFFERED "Buffer bounded RX/preflight receipts independently of UART" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_BUFFERED AND NOT C3_CIS_RE_ACL_CONTROLLER_REPEAT)
+    message(FATAL_ERROR "Buffered controller receipts require controller repeat")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_BUFFERED=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_BUFFERED}>)
+
+option(C3_CIS_RE_ACL_CONTROLLER_RECYCLE "Qualify one retired node reuse (eight RX events total)" OFF)
+if(C3_CIS_RE_ACL_CONTROLLER_RECYCLE AND NOT C3_CIS_RE_ACL_CONTROLLER_BUFFERED)
+    message(FATAL_ERROR "Controller recycle requires buffered controller repeat")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_CONTROLLER_RECYCLE=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_RECYCLE}>)

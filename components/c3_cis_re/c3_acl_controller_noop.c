@@ -27,7 +27,8 @@ extern uint8_t sch_arb_env[],sch_prog_env[];
 #define NOOP_SLOTS 3u
 #endif
 static DRAM_ATTR _Alignas(4) uint32_t nodes[NOOP_SLOTS][33];
-/* UNUSED/CALLING/ACCEPTED/CALLBACK/RETIRED/UNCERTAIN; never recycled. */
+/* UNUSED/CALLING/ACCEPTED/CALLBACK/RETIRED/UNCERTAIN. Default never recycles;
+ * optional bounded experiment permits one qualified slot0 reuse. */
 static DRAM_ATTR atomic_uint states[NOOP_SLOTS],ready;
 static DRAM_ATTR atomic_bool fault;
 static DRAM_ATTR atomic_uint called_mask,accepted_mask;
@@ -37,6 +38,9 @@ static atomic_uint planned_mask;
 static uint32_t reported_retired=UINT32_MAX;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
 static unsigned rx_slot;
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+static bool recycled;
+#endif
 #endif
 #endif
 typedef struct {
@@ -45,7 +49,8 @@ typedef struct {
 } noop_receipt_t;
 static DRAM_ATTR noop_receipt_t receipts[NOOP_SLOTS];
 static uint32_t insertion_rc[NOOP_SLOTS],publication_lead[NOOP_SLOTS];
-static bool submit_logged[NOOP_SLOTS],receipt_logged[NOOP_SLOTS],fault_logged;
+static atomic_bool submit_logged[NOOP_SLOTS],receipt_logged[NOOP_SLOTS];
+static bool fault_logged;
 static int IRAM_ATTR slot_of(uintptr_t object)
 {
     for(unsigned i=0;i<NOOP_SLOTS;++i)if(object==(uintptr_t)nodes[i])return (int)i;
@@ -280,14 +285,42 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
             atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
         if(!c3_acl_controller_rx_reported())return;
-        if(rx_slot+1u<NOOP_SLOTS && c3_acl_controller_rx_source_ready()) {
+        unsigned next_slot=rx_slot+1u;
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+        bool recycle=!recycled && next_slot==NOOP_SLOTS;
+        if(recycled)next_slot=NOOP_SLOTS; /* One reuse only, not an unbounded loop. */
+        if(recycle) {
+            /* Raw receipt storage must not be overwritten while the logger
+             * still reads it. Packet receipts have already been archived above. */
+            if(!atomic_load_explicit(&receipt_logged[0],memory_order_acquire))return;
+            if(!c3_acl_controller_rx_node_absent((uintptr_t)nodes[0])) {
+                atomic_store_explicit(&lease_state,3u,memory_order_release);
+                ESP_LOGE("c3_acl_ctrl_lease","recycle reference check failed; ownership retained");return;
+            }
+            next_slot=0;
+        }
+#endif
+        if(next_slot<NOOP_SLOTS && c3_acl_controller_rx_source_ready()) {
             bool rearmed=c3_coex_backing_stage(handle,true) &&
                 c3_acl_controller_rx_rearm() && c3_coex_backing_stage(handle,false);
             if(!rearmed) {
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
                 ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");return;
             }
-            ++rx_slot;
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+            if(recycle) {
+                /* Native remove + exact programmer pop were confirmed for this
+                 * node; current programmer has also passed rearm's absence scan.
+                 * Reset only our receipt/state bookkeeping, never native lists. */
+                atomic_fetch_and_explicit(&ready,~1u,memory_order_acq_rel);
+                atomic_store_explicit(&states[0],0u,memory_order_release);
+                atomic_store(&submit_logged[0],false);atomic_store(&receipt_logged[0],false);
+                atomic_fetch_and(&planned_mask,~1u);atomic_fetch_and(&called_mask,~1u);
+                atomic_fetch_and(&accepted_mask,~1u);recycled=true;
+                ESP_LOGI("c3_acl_ctrl_lease","recycle slot=0 absent=1 retired=1 receipt_archived=1");
+            }
+#endif
+            rx_slot=next_slot;
             atomic_store_explicit(&batch_claimed,false,memory_order_release);
             ESP_LOGI("c3_acl_ctrl_lease","rearmed next_slot=%u retained_lease=1 timer_allocations=0",rx_slot);
             return;

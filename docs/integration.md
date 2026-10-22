@@ -657,3 +657,16 @@ keeps separate previous-payload counters. It does not enable audible stereo or
 pair both BISes in one ISO interval. The capture checker accepts
 `--bis2-frames FILE` to require and independently validate both BIS identities;
 use different source payloads for the two channels. No official API change.
+
+`C3_CIS_RE_ACL_CONTROLLER_BUFFERED` (OFF by default, requires repeat) archives
+RX and preflight results in fixed SPSC storage from the sampler owner task.
+The logger consumes immutable copies; rearm no longer waits for payload UART
+output. Full storage keeps ownership/evidence and delays progression. Sampling
+is still100ms, so this is a bounded diagnostic rather than a streaming backend.
+
+`C3_CIS_RE_ACL_CONTROLLER_RECYCLE` (OFF, requires buffered) performs exactly eight
+receives using seven nodes: node0 is reused once. It additionally waits for the
+old raw node receipt to be logged and verifies absent native references before
+reusing storage. Failure retains ownership. Capture check requires
+`--allow-single-recycle --min-events 8 --min-packets 8` and, for distinct stereo
+source validation, `--bis2-frames FILE`. Defaults still prohibit node reuse.

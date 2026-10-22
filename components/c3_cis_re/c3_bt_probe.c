@@ -526,6 +526,9 @@ sample_task(void *arg)
 
     for (;;) {
         uint16_t handle = connected_handle_get();
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+        c3_acl_controller_preflight_collect();
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
         c3_acl_controller_noop_owner_poll(handle);
 #endif

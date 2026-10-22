@@ -274,35 +274,105 @@ bool c3_acl_controller_rx_cleanup(void)
     return gptimer_set_alarm_action(timer,NULL)==ESP_OK && gptimer_stop(timer)==ESP_OK &&
         gptimer_disable(timer)==ESP_OK && gptimer_del_timer(timer)==ESP_OK;
 }
-void c3_acl_controller_rx_drain(void)
+typedef struct {
+    unsigned published,eof,retired,fault,packets,bad,copied;
+    uint32_t frames,status,removal,alarms,stops,attempt,aa;
+    uint64_t payload_count;
+    uint16_t event,words[10];
+    uint8_t bis,copy,channel,data[200];
+} rx_report_t;
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+/* Owner task produces, logger consumes. Seven bounded events; no callback
+ * copies or UART work added. Full ring prevents rearm rather than losing data. */
+#define RX_REPORTS 8u
+static rx_report_t reports[RX_REPORTS];
+static atomic_uint report_write,report_read;
+#else
+static rx_report_t report_scratch;
+#endif
+static bool snapshot(rx_report_t *v)
 {
-    if(atomic_load_explicit(&logged,memory_order_acquire) || (!atomic_load(&retired) && !atomic_load(&fault)))return;
-    /* Compact task snapshot: fault paths may still have a later deadline/EOF. */
+    if(atomic_load_explicit(&logged,memory_order_acquire) ||
+       (!atomic_load_explicit(&retired,memory_order_acquire) && !atomic_load(&fault)))return false;
     portENTER_CRITICAL(&mux);
-    unsigned p=atomic_load(&published),e=atomic_load(&eof),r=atomic_load(&retired),f=atomic_load(&fault);
-    uint32_t n=frames,status=last_status,rc=removal,a=alarms,s=stops;
+    v->published=atomic_load(&published);v->eof=atomic_load(&eof);
+    v->retired=atomic_load(&retired);v->fault=atomic_load(&fault);
+    v->frames=frames;v->status=last_status;v->removal=removal;
+    v->alarms=alarms;v->stops=stops;v->attempt=attempt;
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
-    unsigned pn=packets,bn=bad,cn=copied;
+    v->packets=packets;v->bad=bad;v->copied=copied;
+    v->event=controller_plan.event_counter;v->payload_count=controller_plan.payload_count;
+    v->aa=controller_plan.access_address;v->bis=controller_plan.bis_index;
+    v->copy=selected_copy+1u;v->channel=selected_channel;
 #endif
     portEXIT_CRITICAL(&mux);
-    ESP_LOGI("c3_acl_ctrl_rx","published=%u EOF=%u retired=%u fault=%u frames=%" PRIu32
-        " last_status=%" PRIu32 " removal=%" PRIu32 " alarms=%" PRIu32 " stops=%" PRIu32,
-        p,e,r,f,n,status,rc,a,s);
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
-    ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32 " copy=%u channel=%u",
-        pn,bn,cn,controller_plan.event_counter,controller_plan.payload_count,controller_plan.access_address,selected_copy+1u,selected_channel);
-    ESP_LOGI("c3_acl_ctrl_rx","identity bis=%u attempt=%" PRIu32,controller_plan.bis_index,attempt);
-    if(r && !f && cn) {
-        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",payload,cn);
-        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",packet_words,sizeof packet_words);
+    /* Clean retirement makes these immutable until the owner acknowledges.
+     * Fault evidence never authorizes rearm; do not read a live packet buffer. */
+    if(v->retired && !v->fault) {
+        for(unsigned i=0;i<v->copied;++i)v->data[i]=payload[i];
+        for(unsigned i=0;i<10u;++i)v->words[i]=packet_words[i];
     }
 #endif
+    return true;
+}
+static void log_report(const rx_report_t *v)
+{
+    ESP_LOGI("c3_acl_ctrl_rx","published=%u EOF=%u retired=%u fault=%u frames=%" PRIu32
+        " last_status=%" PRIu32 " removal=%" PRIu32 " alarms=%" PRIu32 " stops=%" PRIu32,
+        v->published,v->eof,v->retired,v->fault,v->frames,v->status,v->removal,v->alarms,v->stops);
+#if C3_CIS_RE_ACL_CONTROLLER_BIS
+    ESP_LOGI("c3_acl_ctrl_rx","packets=%u bad=%u copied=%u event=%u payload_count=%" PRIu64 " AA=%08" PRIx32 " copy=%u channel=%u",
+        v->packets,v->bad,v->copied,v->event,v->payload_count,v->aa,v->copy,v->channel);
+    ESP_LOGI("c3_acl_ctrl_rx","identity bis=%u attempt=%" PRIu32,v->bis,v->attempt);
+    if(v->retired && !v->fault && v->copied) {
+        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",v->data,v->copied);
+        ESP_LOG_BUFFER_HEX("c3_acl_ctrl_rx",v->words,sizeof v->words);
+    }
+#endif
+}
+void c3_acl_controller_rx_drain(void)
+{
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+    unsigned r=atomic_load_explicit(&report_read,memory_order_relaxed);
+    unsigned w=atomic_load_explicit(&report_write,memory_order_acquire);
+    while(r!=w) {
+        log_report(&reports[r%RX_REPORTS]);
+        atomic_store_explicit(&report_read,++r,memory_order_release);
+    }
+#else
+    if(!snapshot(&report_scratch))return;
+    log_report(&report_scratch);
     atomic_store_explicit(&logged,true,memory_order_release);
+#endif
 }
 
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
 bool c3_acl_controller_rx_reported(void)
-{ return atomic_load_explicit(&logged,memory_order_acquire); }
+{
+#if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
+    if(!atomic_load_explicit(&logged,memory_order_acquire)) {
+        unsigned w=atomic_load_explicit(&report_write,memory_order_relaxed);
+        unsigned r=atomic_load_explicit(&report_read,memory_order_acquire);
+        if(w-r==RX_REPORTS || !snapshot(&reports[w%RX_REPORTS]))return false;
+        atomic_store_explicit(&report_write,w+1u,memory_order_release);
+        atomic_store_explicit(&logged,true,memory_order_release);
+    }
+#endif
+    return atomic_load_explicit(&logged,memory_order_acquire);
+}
+#if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
+bool c3_acl_controller_rx_node_absent(uintptr_t candidate)
+{
+    if(!candidate || !atomic_load_explicit(&retired,memory_order_acquire) || atomic_load(&fault))return false;
+    portENTER_CRITICAL(&mux);
+    bool absent=word(sch_arb_env,0)!=candidate && word(sch_arb_env,8)!=candidate &&
+        word(sch_arb_env,12)!=candidate;
+    for(unsigned i=0;i<16u && absent;++i)
+        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==program[0])absent=false;
+    portEXIT_CRITICAL(&mux);return absent;
+}
+#endif
 bool c3_acl_controller_rx_rearm(void)
 {
     if(!c3_acl_controller_rx_reported() || !atomic_load_explicit(&retired,memory_order_acquire) ||

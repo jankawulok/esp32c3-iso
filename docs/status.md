@@ -2701,3 +2701,30 @@ recycle native nodes only after exact queue retirement plus absent references,
 and admit both BIS windows against fresh ACL timing before feeding the existing
 stereo SDU/decoder worker. Do not solve throughput by bypassing retirement guards
 or issuing a host HCI command for every audio packet.
+
+## 2026-10-22 — Buffered receipts and first native-node reuse
+
+CONFIRMED: optional bounded receipt buffers decouple owner progression from UART
+payload/admission dumps. Sampler archives completed controller checks (16 fixed
+records); RX archives payload+identity+retirement evidence (8 fixed records).
+Producer/consumer publication is atomic; full buffers backpressure instead of
+replacing evidence. No new callback copying, logging or per-event allocation.
+A seven-event live test still matched both sender channels byte-for-byte with
+ACL connected. Owner rearmed several events before their payload dumps appeared.
+
+A separate eight-event test then reused native node0 once after its original
+receipt was consumed, exact retirement confirmed, and native pending/active/
+secondary/programmer references absent. All8 packets matched: four BIS1 tone,
+four BIS2 silence. Old and reused node0 receipts identify the same address and
+distinct programmed times. Final timer/backing/lease cleanup passed; ACL lasted
+~27.25s until requested disconnect, no observed assert/reset/watchdog. Enabled/
+disabled target builds and full host gate checked; capture checker requires an
+explicit single-recycle mode and exact eight-receipt/attempt evidence.
+
+LIMIT: one node reuse is not indefinite streaming qualification. Owner sampling
+remains100ms, host HCI kick is diagnostic, and only one selected BIS opportunity
+is admitted at a time; no same-interval paired stereo or audible coexistence yet.
+Source cache remains15s. Normal playback backend and official API unchanged.
+Next replace diagnostic pacing with a bounded controller/owner streaming handoff,
+archive native receipts without per-node UART acknowledgment, qualify repeated
+node cycling, then paired admission and existing stereo ISO/SDU delivery.
