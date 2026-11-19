@@ -112,3 +112,19 @@ Run `tools/check_controller_stream_capture.py CAPTURE` for receipt checks and
 `tools/check_controller_audio_pair.py` for host buffer/wrap checks. Logs and raw
 vendor frames stay outside the repository. On uncertain retirement, native
 ownership remains retained; do not force a restart without analyzing the receipt.
+
+
+### Optional player output-phase calibration
+
+`-DC3_SAMPLE_I2S_EXTRA_DELAY_US=5000` is a speaker-only+5ms trial adjustment.
+It defaults to0 and requires timestamped I2S startup. The broadcast's BASE value
+and native ISO timestamps remain intact; PCM playback tags receive the local
+trim, including the references used by automatic rate correction. For a40ms
+BASE this tests a45ms local playback target while another receiver remains at
+its announced target. Source packet format, PCM frame sizes and radio scheduling
+are unchanged. The test does not establish the acoustic latency of either device.
+
+The input guard allows0..10000us, but only the+5ms profile has a bounded live
+check. That run reached all four existing PCM slots without dropping data;
+larger offsets and heavy-loss backpressure require separate qualification.
+Keep the default0 for other projects until output timing is measured/calibrated.

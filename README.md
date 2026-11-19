@@ -206,3 +206,35 @@ arbiter, timer, RF and programmer are retained. This does not enable normal
 BIS+ACL coexistence. Bounded two-BIS tests passed clean retirement; long-run and
 callback timing/stack qualification remain. See the
 [scheduler adapter report](docs/reverse_engineering/custom_scheduler.md).
+
+
+### Planned component-owned BIS/ACL arbiter
+
+The [implementation plan](docs/reverse_engineering/scheduler_replacement_plan.md)
+sets the500us working baseline, staged native-compatibility and ownership gates,
+H4/Ghidra cross-checks, audio-first QoS and official ISO integration. It is a plan,
+not an implemented global replacement. REA is connected but its current adapter
+rejects the original C3 relocatable/soft-float inputs; this limitation is recorded
+separately from successful direct Ghidra analysis.
+
+
+The BIS player also has opt-in timestamped startup and guarded C3 fractional
+I2S clock tuning with fixed-point drift learning. This is experimental audio
+playout work, separate from ISO API coverage and Bluetooth scheduling. See
+[clock actuator, validation and limits](docs/i2s_fractional_actuator.md).
+
+### Scheduler reconstruction update (2026-11-14)
+
+The custom scheduler now includes a unified fixed-storage engine, deferred retry,
+planner search, slices, independent HS/HUS services, guarded raw queue observers
+and native route-image staging. Host checks and both C3 builds pass. Global
+native takeover remains incomplete and inactive; the player has not switched to
+this engine. No firmware was flashed in this batch. See the
+[engine contract and remaining native integration](docs/reverse_engineering/scheduler_engine.md)
+and [current status](docs/status.md).
+
+Scheduler follow-up: successive preparations now retain older programmer leases,
+state6 skip receipts can retire a proven non-head slot, and next-timer arming can
+coexist with a returned active callback. Full host checks and both C3 builds pass;
+native route activation remains incomplete. See
+[start/skip evidence and limits](docs/reverse_engineering/start_isr_skip.md).

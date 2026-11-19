@@ -61,8 +61,27 @@ int main(void)
     assert(c3_acl_protection_selection(&model,1,&first,&omitted));
     assert(first==0 && omitted==0);
     assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075));
+    /* Diagnostic classification shares the same evaluator as admission. */
+    assert(c3_acl_protection_check_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075)==C3_ACL_ADMIT_OK);
+    assert(c3_acl_protection_check_before_anchor(&model,1,&a,&b,1,63000,2000,2500,2500,3075)==C3_ACL_ADMIT_LEAD);
+    assert(c3_acl_protection_check_before_anchor(&model,2,&a,&b,1,62500,2000,2500,2500,3075)==C3_ACL_ADMIT_SELECTION);
+    assert(c3_acl_protection_check_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,20001)==C3_ACL_ADMIT_ARGUMENT);
+    c3_acl_timing_snapshot_t occupied=a;occupied.identity.arbiter_active=occupied.identity.link_env;
+    assert(c3_acl_protection_check_before_anchor(&model,1,&occupied,&occupied,1,62500,2000,2500,2500,3075)==C3_ACL_ADMIT_OWNERSHIP);
+    c3_acl_timing_snapshot_t stale=a;stale.lifecycle_epoch++;
+    assert(c3_acl_protection_check_before_anchor(&model,1,&stale,&stale,1,62500,2000,2500,2500,3075)==C3_ACL_ADMIT_SNAPSHOT);
+    /* Same pair fits only the newly opened 250us admission strip. */
+    b=a;b.scheduled_coarse=a.scheduled_coarse=122;
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075));
+    assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2000,2500,3075));
+    b=a;b.scheduled_coarse=a.scheduled_coarse=120;
+    assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2000,2500,3075));
+    assert(c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,1000,1000,3075));
     b=a;b.scheduled_coarse=a.scheduled_coarse=115; /* Tail crosses protected ACL. */
     assert(!c3_acl_protection_before_anchor(&model,1,&a,&b,1,62500,2000,2500,2500,3075));
+    c3_iso_scheduler_t lone={0};c3_iso_sched_request_t primary=pair[0];primary.duration_hus=3000;
+    assert(c3_iso_scheduler_load(&lone,1,&primary,1,NULL,0,62500,3075));
+    assert(c3_acl_protection_before_anchor(&lone,1,&a,&b,1,62500,2000,2500,2500,3075));
     model.entries[1].request.bis=2;
     assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
     model.entries[1].request.bis=1;model.entries[1].request.payload_count++;

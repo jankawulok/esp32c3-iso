@@ -71,6 +71,12 @@ static c3_iso_sched_request_t stream_request;
 static c3_iso_sched_request_t stream_pair[2];
 #endif
 static atomic_uint stream_checks,stream_fits,stream_stage[5];
+/* Selection/admission attempts, not unique SDUs or native publications.
+ * Controller task updates; task logger drains only after stream completion. */
+static atomic_uint request_by_bis_copy[2][3],fit_by_bis_copy[2][3];
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+static atomic_uint pair_primary_only;
+#endif
 static uint32_t stream_generation;
 /* Immutable bounded prefix, controller task produces; logger reads only after
  * stream_done. No callback UART, allocation or overwritten evidence. */
@@ -126,13 +132,18 @@ static void stream_poll(void)
     uint64_t now=(uint64_t)stream_second.captured_coarse*625u+stream_second.captured_fine;
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
     if(ok)atomic_fetch_add(&stream_stage[1],1u);
+    bool selected=ok && stream_request.bis>=1u && stream_request.bis<=2u && stream_request.copy<3u;
+    if(selected)atomic_fetch_add(&request_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
     if(++stream_generation==0u)++stream_generation;
 #if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
     if(ok) {
         stream_pair[0]=stream_request;
-        ok=c3_acl_controller_rx_pair_tail(&stream_request,&stream_pair[1]) &&
-            c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_pair,2u,
-                NULL,0u,now,3075u,&stream_workspace);
+        unsigned count=1u;
+        if(stream_request.copy==0u) {
+            ok=c3_acl_controller_rx_pair_tail(&stream_request,&stream_pair[1]);count=2u;
+        }
+        if(ok)ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_pair,count,
+            NULL,0u,now,3075u,&stream_workspace);
     }
 #else
     if(ok)ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
@@ -141,7 +152,19 @@ static void stream_poll(void)
     if(ok)atomic_fetch_add(&stream_stage[2],1u);
     if(ok) {
         ok=c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,
-            handle,now,2000u,2500u,2500u,3075u);
+            handle,now,2000u,C3_CIS_RE_ACL_STREAM_SETUP_HUS,C3_CIS_RE_ACL_STREAM_TAIL_HUS,3075u);
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+        if(!ok && stream_model.count==2u) {
+            /* No native publication occurred. Keep a safe first opportunity
+             * even when only its fallback crosses the protected ACL boundary. */
+            if(++stream_generation==0u)++stream_generation;
+            ok=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
+                NULL,0u,now,3075u,&stream_workspace) &&
+                c3_acl_protection_before_anchor(&stream_model,stream_generation,&current,&stream_second,
+                    handle,now,2000u,C3_CIS_RE_ACL_STREAM_SETUP_HUS,C3_CIS_RE_ACL_STREAM_TAIL_HUS,3075u);
+            if(ok)atomic_fetch_add(&pair_primary_only,1u);
+        }
+#endif
         if(!ok)stream_refusal(now);
     }
     if(ok)atomic_fetch_add(&stream_stage[3],1u);
@@ -152,7 +175,10 @@ static void stream_poll(void)
     }
     if(ok)atomic_fetch_add(&stream_stage[4],1u);
     atomic_fetch_add(&stream_checks,1u);
-    if(ok){atomic_fetch_add(&stream_fits,1u);c3_acl_controller_noop_try(&stream_model,&stream_second);}
+    if(ok){
+        if(selected)atomic_fetch_add(&fit_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
+        atomic_fetch_add(&stream_fits,1u);c3_acl_controller_noop_try(&stream_model,&stream_second);
+    }
     portEXIT_CRITICAL(&mux);
 }
 #endif
@@ -218,6 +244,11 @@ void c3_acl_controller_preflight_drain(void)
     bool stream_clean;
     if(!refusal_logged && c3_acl_controller_stream_done(&stream_clean)) {
         refusal_logged=true;
+        for(unsigned b=0;b<2u;++b)
+            ESP_LOGI("c3_acl_ctrl_admission","bis=%u requests=%u/%u/%u fits=%u/%u/%u",
+                b+1u,atomic_load(&request_by_bis_copy[b][0]),atomic_load(&request_by_bis_copy[b][1]),
+                atomic_load(&request_by_bis_copy[b][2]),atomic_load(&fit_by_bis_copy[b][0]),
+                atomic_load(&fit_by_bis_copy[b][1]),atomic_load(&fit_by_bis_copy[b][2]));
         unsigned n=atomic_load_explicit(&refusal_count,memory_order_acquire);
         ESP_LOGI("c3_acl_ctrl_refusal","records=%u dropped=%u",n,atomic_load(&refusal_dropped));
         for(unsigned i=0;i<n;++i)
@@ -226,6 +257,9 @@ void c3_acl_controller_preflight_drain(void)
                 refusals[i].bis,refusals[i].copy+1u,refusals[i].payload,refusals[i].now,
                 refusals[i].receive,refusals[i].acl,refusals[i].event);
     }
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+    ESP_LOGI("c3_acl_ctrl_stream","primary_only=%u",atomic_load(&pair_primary_only));
+#endif
     ESP_LOGI("c3_acl_ctrl_stream","controller_checks=%u fits=%u",atomic_load(&stream_checks),atomic_load(&stream_fits));
     ESP_LOGI("c3_acl_ctrl_stream","wakes=%u errors=%u",atomic_load(&stream_wakes),atomic_load(&stream_wake_errors));
     ESP_LOGI("c3_acl_ctrl_stream","stages capture/request/model/protection/backing=%u/%u/%u/%u/%u",atomic_load(&stream_stage[0]),atomic_load(&stream_stage[1]),atomic_load(&stream_stage[2]),atomic_load(&stream_stage[3]),atomic_load(&stream_stage[4]));

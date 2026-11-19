@@ -86,3 +86,42 @@ bool c3_iso_scheduler_protect(c3_iso_scheduler_t *,uint32_t generation,
  * and control. Does not change state or authorize native ownership release. */
 bool c3_iso_scheduler_split_selection(const c3_iso_scheduler_t *,uint32_t generation,
     uint8_t *first,uint8_t *omitted);
+
+/* Component representation of recovered C3 arbiter timer policy; NOT a native
+ * ABI and does not program any timer. coarse=UINT32_MAX,fine=0 disables it.
+ * Native policy clamps a pending preparation time to now+400HUS (200us),
+ * subtracting prog_delay in coarse625HUS ticks. This is separate from native
+ * insertion lead and RF reservation. Output unchanged on invalid input. */
+typedef struct {uint32_t coarse,fine;} c3_iso_timer_target_t;
+bool c3_iso_scheduler_native_timer_target(uint32_t now_coarse,uint32_t now_fine,
+    bool pending,uint32_t pending_coarse,uint32_t pending_fine,uint8_t prog_delay,
+    c3_iso_timer_target_t *out);
+
+/* Recovered six-way C3 conflict relation, for shadow arbitration only.
+ * Values match the native conflict-check return on valid nonambiguous times;
+ * these are our request records, NOT native node declarations. Exact half-wrap
+ * coarse separation is rejected. No priority, list or hardware state is changed. */
+typedef enum {
+    C3_ISO_REL_BEFORE=0,        /* A ends at/before B starts. */
+    C3_ISO_REL_OVERLAP_RIGHT=1, /* A starts before B, ends inside/at B end. */
+    C3_ISO_REL_CONTAINS=2,      /* A starts before B and ends after B. */
+    C3_ISO_REL_CONTAINED=3,     /* B starts at/before A and ends at/after A. */
+    C3_ISO_REL_OVERLAP_LEFT=4,  /* B starts at/before A, ends inside A. */
+    C3_ISO_REL_AFTER=5          /* B ends at/before A starts. */
+} c3_iso_native_relation_t;
+bool c3_iso_scheduler_native_conflict(const c3_iso_sched_request_t *a,
+    const c3_iso_sched_request_t *b,c3_iso_native_relation_t *out);
+
+/* One comparison within native insertion, for shadow analysis only. Does not
+ * implement deadline checks, list splicing, hooks, callbacks or radio admission.
+ * option_mode is exactly the raw node+20 upper2bits, not a public BLE flag.
+ * existing_active means identity with native arbiter+8, not software job state. */
+typedef enum {
+    C3_ISO_PAIR_STOP_BEFORE=0,C3_ISO_PAIR_WALK_AFTER,
+    C3_ISO_PAIR_DISPLACE_STOP,C3_ISO_PAIR_DISPLACE_WALK,
+    C3_ISO_PAIR_SHIFT,C3_ISO_PAIR_ACTIVE_STOP,C3_ISO_PAIR_ACTIVE_WALK,
+    C3_ISO_PAIR_REFUSE
+} c3_iso_native_pair_action_t;
+bool c3_iso_scheduler_native_pair_action(c3_iso_native_relation_t relation,
+    uint8_t candidate_priority,uint8_t existing_priority,bool existing_active,
+    uint8_t option_mode,c3_iso_native_pair_action_t *out);

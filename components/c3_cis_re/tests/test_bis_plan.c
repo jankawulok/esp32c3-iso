@@ -147,6 +147,16 @@ int main(void)
     uint64_t after_miss=choices[0].start_hus[0]-500u+2200u;
     assert(c3_bis_plan_select_receive(&info,choices,1,after_miss,5000u,delivered,counters,&chosen,&copy));
     assert(chosen.payload_count==124 && copy==0);
+    /* After a successful first pair's no-radio tail, a shorter selection
+     * lead can keep BIS2's first copy instead of skipping to its middle. */
+    assert(c3_bis_plan_build_index(&info,0,1,&choices[0]));
+    assert(c3_bis_plan_build_index(&info,0,2,&choices[1]));
+    delivered[0]=true;counters[0]=123;delivered[1]=false;
+    uint64_t after_skip=choices[0].anchor_hus+3116u;
+    assert(c3_bis_plan_select_receive(&info,choices,2,after_skip,3500u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==2 && copy==0 && chosen.payload_count==123);
+    assert(c3_bis_plan_select_receive(&info,choices,2,after_skip,5000u,delivered,counters,&chosen,&copy));
+    assert(chosen.bis_index==2 && copy==1 && chosen.payload_count==123);
     saved=chosen;uint8_t old_copy=copy;
     assert(!c3_bis_plan_select_receive(&info,choices,0,0,1000u,delivered,counters,&chosen,&copy));
     assert(!memcmp(&saved,&chosen,sizeof saved) && copy==old_copy);

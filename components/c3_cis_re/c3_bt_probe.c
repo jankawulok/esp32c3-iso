@@ -491,11 +491,18 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
         .token=i+1u,.bis=i<6u?i/3u+1u:0u,.copy=i<6u?i%3u:0u,.payload_count=1};
 #endif
     s_epoch_model=(c3_iso_scheduler_t){0};
+    /* The non-repeating RX recorder submits only slot0 (noop_try planned=1).
+     * Model that exact workload; seven synthetic reservations unnecessarily
+     * refuse short Mac ACL intervals even though six are never submitted.
+     * Keep the original seven-opportunity model for other diagnostics. */
+    const unsigned request_count=(C3_CIS_RE_ACL_CONTROLLER_BIS ||
+        (C3_CIS_RE_ARBITER_RECEIPT_REPLAY && C3_CIS_RE_ACL_CONTROLLER_RX &&
+         !C3_CIS_RE_ACL_CONTROLLER_REPEAT))?1u:7u;
     bool ready=
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
         live &&
 #endif
-        c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,C3_CIS_RE_ACL_CONTROLLER_BIS?1u:7u,
+        c3_iso_scheduler_load_workspace(&s_epoch_model,1,s_epoch_requests,request_count,
         NULL,0,now,3075u,&s_epoch_workspace);
     bool fits=ok && ready && c3_acl_protection_before_anchor(&s_epoch_model,1,
         &record->timing,&s_epoch_second,handle,now,2000u,2500u,2500u,3075u);

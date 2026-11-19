@@ -14,3 +14,10 @@ bool c3_acl_epoch_read(const c3_acl_epoch_t *,uint32_t *ticket);
 void c3_acl_epoch_transition_begin(void);
 void c3_acl_epoch_transition_end(void);
 bool c3_acl_epoch_current(uint32_t *ticket);
+
+/* Separate allocation/cleanup observation: ordinary frame/arbiter transitions
+ * do not invalidate this ticket. Still NOT a lifetime lock or complete runtime
+ * coverage proof. Only qualified lifecycle hooks may bracket native changes. */
+void c3_acl_lifetime_transition_begin(void);
+void c3_acl_lifetime_transition_end(void);
+bool c3_acl_lifetime_current(uint32_t *ticket);

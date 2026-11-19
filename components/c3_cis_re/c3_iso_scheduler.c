@@ -39,6 +39,64 @@ bool SCHED_IRAM c3_iso_scheduler_native_earliest(uint32_t c,uint32_t f,uint8_t d
     *out=value>=C3_ISO_SCHED_WRAP?value-C3_ISO_SCHED_WRAP:value;
     return true;
 }
+bool SCHED_IRAM c3_iso_scheduler_native_timer_target(uint32_t c,uint32_t f,
+    bool pending,uint32_t pc,uint32_t pf,uint8_t delay,c3_iso_timer_target_t *out)
+{
+    if(!out || c>0x0fffffffu || f>624u ||
+       (pending && (pc>0x0fffffffu || pf>624u)))return false;
+    c3_iso_timer_target_t result={UINT32_MAX,0u};
+    if(pending) {
+        uint32_t minimum_c=c,minimum_f=f+400u;
+        if(minimum_f>624u){minimum_f-=625u;minimum_c=(minimum_c+1u)&0x0fffffffu;}
+        uint32_t wanted_c=(pc-delay)&0x0fffffffu;
+        uint32_t distance=(wanted_c-minimum_c)&0x0fffffffu;
+        /* Preserve the native strict0x07ffffff coarse comparison. No inferred
+         * half-wrap convention is substituted at this boundary. */
+        if(distance>=0x07ffffffu)result=(c3_iso_timer_target_t){minimum_c,minimum_f};
+        else result=(c3_iso_timer_target_t){wanted_c,
+            wanted_c==minimum_c && pf<minimum_f?minimum_f:pf};
+    }
+    *out=result;return true;
+}
+bool SCHED_IRAM c3_iso_scheduler_native_conflict(const c3_iso_sched_request_t *a,
+    const c3_iso_sched_request_t *b,c3_iso_native_relation_t *out)
+{
+    if(!a || !b || !out || a->start_hus>=C3_ISO_SCHED_WRAP || b->start_hus>=C3_ISO_SCHED_WRAP ||
+       a->duration_hus<625u || a->duration_hus>400000u ||
+       b->duration_hus<625u || b->duration_hus>400000u)return false;
+    uint32_t coarse_distance=((uint32_t)(b->start_hus/625u)-(uint32_t)(a->start_hus/625u))&0x0fffffffu;
+    if(coarse_distance==0x08000000u)return false;
+    int64_t start=delta(b->start_hus,a->start_hus);
+    int64_t end=start+b->duration_hus;
+    c3_iso_native_relation_t result;
+    if(start>0) {
+        if(a->duration_hus<=start)result=C3_ISO_REL_BEFORE;
+        else result=a->duration_hus>end?C3_ISO_REL_CONTAINS:C3_ISO_REL_OVERLAP_RIGHT;
+    } else {
+        if(end<=0)result=C3_ISO_REL_AFTER;
+        else result=a->duration_hus<=end?C3_ISO_REL_CONTAINED:C3_ISO_REL_OVERLAP_LEFT;
+    }
+    *out=result;return true;
+}
+bool SCHED_IRAM c3_iso_scheduler_native_pair_action(c3_iso_native_relation_t relation,
+    uint8_t candidate_priority,uint8_t existing_priority,bool active,
+    uint8_t mode,c3_iso_native_pair_action_t *out)
+{
+    if(!out || relation<C3_ISO_REL_BEFORE || relation>C3_ISO_REL_AFTER || mode>3u)return false;
+    c3_iso_native_pair_action_t result;
+    if(relation==C3_ISO_REL_BEFORE)result=C3_ISO_PAIR_STOP_BEFORE;
+    else if(relation==C3_ISO_REL_AFTER)result=C3_ISO_PAIR_WALK_AFTER;
+    else if(candidate_priority>existing_priority && !active)
+        result=relation==C3_ISO_REL_OVERLAP_RIGHT || relation==C3_ISO_REL_CONTAINED?
+            C3_ISO_PAIR_DISPLACE_STOP:C3_ISO_PAIR_DISPLACE_WALK;
+    else if(mode)result=C3_ISO_PAIR_SHIFT;
+    else if(candidate_priority>existing_priority && active && relation==C3_ISO_REL_CONTAINED)
+        result=C3_ISO_PAIR_ACTIVE_STOP;
+    else if(candidate_priority>existing_priority && active && relation==C3_ISO_REL_OVERLAP_LEFT)
+        result=C3_ISO_PAIR_ACTIVE_WALK;
+    else result=C3_ISO_PAIR_REFUSE;
+    *out=result;return true;
+}
 static bool SCHED_IRAM regions_overlap(const void *a,size_t an,const void *b,size_t bn)
 {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;

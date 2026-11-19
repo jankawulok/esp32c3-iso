@@ -1,5 +1,129 @@
 # Packaging validation
 
+## Frozen route-publication mechanism — 2026-11-16
+
+Final receipt: focused strict-warning Clang ASan/UBSan handoff and INIT/idle
+fixtures PASS; full receiver host gate PASS (radio not tested); normal C3 build
+and enabled/retained handoff build PASS. The enabled build has no player caller
+and was not flashed. Pinned-GCC object inspection of `.text.native_publish`
+shows exactly one `R_RISCV_LO12_S r_ip_funcs_p` store relocation (`sw`) between
+two `fence rw,rw` instructions. This verifies generated publication code, not
+actual exclusion, timing or silicon execution. Own static stack frames reported
+by pinned GCC: transaction run16B, native prepare96B, native install16B, native
+publish16B; these exclude transitive qualification/bootstrap calls and are not
+aggregate stack budgets. Task-only installer code is intentionally FLASH/cache-on.
+
+Retained ELF SHA256: `1f7d891aac1ac6b8ccfbbc10706063ed175fab7fe22444a5fc7b969db53cb717`.
+Existing eleven runtime/slice/planner/alarm/init/retry/timer roots still pass
+direct code placement (344 reached functions, no placement failures); the audit
+reports not fully closed. Installer roots are not ISR-placement roots. Native
+provider, callback/data/ROM closure, aggregate stack, exclusion duration and
+reset/wake remain unqualified. No native store, activation, trap or chip-revision
+query was executed. Temporary builds/configuration/assembly/logs are outside Git;
+IDF commit remains `fff9895c82d744c7237be8847347bdd1b07c6643`.
+
+Implemented a full-image handoff transaction and default-OFF native task pointer
+publisher. New-table readback precedes explicit frozen activation (timer-owner
+completion and entry binding), resolving the bootstrap ordering dependency.
+Every post-store failure retains ownership/storage and stops; no rollback or
+producer resume. Logical idle staging does not relax existing INIT/runtime owner
+checks. Actual lifecycle/activation providers, reset/wake and hardware qualification
+remain open; no player caller or flash. See [implementation and limits](reverse_engineering/scheduler_route_handoff.md).
+
+
+## Full-table route staging and fail-stop integration — 2026-11-15
+
+Final batch receipt: full host gate PASS; focused ASan/UBSan catalog, bundle
+and route tests PASS; normal, diagnostic and retained enabled C3 builds PASS.
+Enabled build explicitly includes ROUTE_SNAPSHOT and retains capture/build/verify
+symbols. Direct closure audit from eleven slice/runtime/planner/alarm/init/retry/
+timer roots reaches343 ELF functions with no direct-placement failure; it reports
+not fully closed. Indirect/data/ROM/IRQ/timing qualification remains open.
+Retained ELF SHA256: `5ba3d110ca9237e9daf0350428cd8c56f1604c024af34ec60d9fc78c81d46100`.
+Isolated pinned-GCC `-fstack-usage` reports own static frames: full capture32B,
+catalog decode336B, bundle build448B, bundle verify16B. These are individual
+frames, not transitive stack budgets. New full-table scratch is2532B only with
+ROUTE_SNAPSHOT enabled. An initial enabled compile caught pointer/integer
+comparison warnings in capture rechecks; explicit pointer-width casts fixed them
+before all final builds. No runtime assert, trap, native read/write or flash was
+performed. Artifacts/logs remain under `/private/tmp`, outside Git.
+
+Added complete read-only table capture (default OFF), original-address catalog
+decode, and full38-route candidate staging/verification preserving595 other
+words. Core-only whitelist stays unchanged. Fixed silent ownership-failure
+returns in native slice/runtime thunks; they now stop instead of letting
+controller callers continue. Focused sanitizers and host gate pass; no flash
+or native execution. Pointer takeover, proof providers and hardware qualification
+remain open. See [contracts and remaining work](reverse_engineering/scheduler_route_bundle.md).
+
+
+## All-entry adapter batch — 2026-11-15
+
+Implemented targets for all34 pinned core slots plus four programmer
+prerequisites, with explicit bounded profiles and default-OFF native switches.
+Full host gate and normal/diagnostic/enabled builds pass; forced retained relink
+and selected direct placement audit pass. Native binding/proof providers,
+atomic takeover, reset/wake and hardware qualification remain open. Hook860 is
+separately gated pending baseline proof; catalog completeness is address coverage
+only. No flash or native execution. See [batch evidence and limits](reverse_engineering/scheduler_all_entries.md).
+
+
+## Insertion/conflict/retry native composition — 2026-11-15
+
+Implemented disabled ROM-profile IP+6b0 insertion and IP+6a0 conflict entries,
+refusal-time coarse writeback, publication/head-timer/retry/SW-request service.
+Corrected duplicate-cookie preflight and start-callback timer-rearm restriction;
+known start/alarm/frame retries now retain existing physical leases. Focused
+sanitizers, full host gate and normal/diagnostic/enabled builds pass. Direct code
+placement passes;22 indirect sites and full runtime qualification remain open.
+No routes installed, native calls/traps executed or firmware flashed.
+See [scope, evidence and remaining gates](reverse_engineering/scheduler_insert_entry.md).
+
+
+## Arbiter removal native composition — 2026-11-15
+
+Implemented disabled IP+6b8 removal thunk, model/publication/confirmed timer
+service and separate opt-in task-excluded clock/timer support. Focused sanitizer
+fixtures pass, including removal inside the start callback with programmer lease
+retained. Full host gate and normal/diagnostic/ISR-enabled/task-enabled builds
+pass. Direct placement passes (17 indirect sites remain unqualified).
+Native failures trap instead of returning a fabricated0/2. No trap,
+native route installation, hardware execution or flash performed.
+See [scope, evidence and remaining work](reverse_engineering/scheduler_remove_entry.md).
+
+
+## Slice native entry/service composition — 2026-11-15
+
+Implemented seven default-OFF native slice wrappers, staged model/publication/
+restart service, and separately opt-in saved-MIE task publication support.
+Full host gate, focused sanitizers and normal/diagnostic/enabled builds pass.
+Selected direct code placement passes;16 indirect sites and aggregate ISR/task
+execution remain unqualified. No routes installed, native execution or flash.
+See [implementation and exact limits](reverse_engineering/scheduler_slice_entry.md).
+
+
+## Slice raw-entry adapters — 2026-11-15
+
+Implemented captured-register adapters for seven slice operations, preserving
+full-width input checks, native duration truncation and scan-restart intent.
+Focused ASan/UBSan tests, full host gate, normal and retained-symbol builds
+pass. Adapter direct IRAM closure passes (12 functions, no indirect sites).
+No native thunks/routes installed or firmware
+flashed. See [scope and ABI evidence](reverse_engineering/scheduler_slice_entry.md).
+
+
+## Backend/runtime integration — 2026-11-15
+
+Added owned end/skip retirement, kick service, arbiter and alarm/planner/slice
+publication, ISR callback composition, runtime orchestration and a pre-packer
+backing guard. All new native paths remain default OFF and uninstalled; no flash
+or native execution. Focused ASan/UBSan tests, full host gate and all three firmware builds pass.
+Direct runtime placement passes;27 indirect sites remain unqualified.
+Raw API adapters, atomic full
+route takeover and native reset/wake integration remain programming work.
+See [implementation, evidence and exact remaining scope](reverse_engineering/scheduler_backend_runtime.md).
+
+
 2026-10-14, ESP-IDF commit fff9895c82d744c7237be8847347bdd1b07c6643:
 
 - Fresh BIS player project build from the standalone repository: PASS.
@@ -3503,3 +3627,978 @@ Both jobs precede one concrete ACL anchor; this does not qualify schedules
 crossing ACL or reduce the earlier observed PLC fraction. Generalized multi-BIS
 contexts, repeated groups, natural interference and early pending-node cancellation
 remain unfinished. Fixtures/captures/images remain outside Git.
+
+
+## 2026-10-22 — Repeated fallback and leading ACL margin diagnostic
+
+Repeated first/third groups and remaining-copy single jobs are default OFF.
+Both native nodes require exact retirement/absence before reuse; never-published
+late requests can retry only with no native calls/references/publication.
+Baseline repeated groups passed bounded ownership checks but failed stereo
+quality (rightPLC350/2001 at5000HUS lead).3500HUS lead also worsened channel
+admission. No dropout fix claimed.
+
+Experimental `C3_CIS_RE_ACL_STREAM_SETUP_HUS=2000` reduces only the leading ACL
+margin to1ms (default2500HUS=1.25ms; trailing margin/native duration unchanged).
+First hardware run FAILED native lifetime after~16s audio:3011started/3009retired,
+two accepted nodes uncertain; stop_refused0,no observed baseband assert/reset.
+User heard fewer dropouts before stop. Do not use reduced margin for normal
+playback or reduce the other side yet. Native ownership retained after failure.
+Added cancellation/start/retirement fault receipts; no stop-permission relaxation.
+H4 instructions rechecked: independent hardware-reference checks and conditional
+record copying confirmed; H4 abort semantics remain unknown. Host receiver gate
+and focused admission sanitizer test PASS. Details and hashes:
+[prequeued fallback investigation](reverse_engineering/prequeued_fallback.md).
+
+
+Correction to preceding margin report: the2000HUS preflight still encountered a
+2500HUS final submission check. Those were mixed-policy tests, NOT effective1ms
+clearance tests. Their failure/listening changes cannot be attributed to1ms.
+Final stream admission now shares the configured setup/tail guards. User-requested
+1000/1000HUS (500us each) bounded test is separate. `before_anchor` only consumes
+the protected start as cutoff; trailing clearance is not independently qualified.
+Second mixed-policy run retired3998/3998nodes but failed audio quality (PLC74/1666,
+output_drop1). Defaults remain2500/2500HUS. See detailed investigation.
+
+
+## 2026-10-22 — Working500us baseline and queue-attributed handoff
+
+User selected500us per side as the controller-stream working baseline (defaults
+`ACL_STREAM_SETUP_HUS=1000`, `ACL_STREAM_TAIL_HUS=1000`). Native ACL duration,
+3075HUS publication guard and global-stop ownership unchanged. Before-anchor
+admission only directly exercises leading clearance, not a post-ACL guard.
+
+Read-only Ghidra/objdump recovered native completion by queue callback/token,
+followed by exact validity/count/consumer pop. A next own tail may prepare before
+the previous reservation ends. Added default-off `ACL_STREAM_PAIR_DEFER`: hold
+that own tail without RF until exact first retirement; skip without RF after a
+good first, resume only with checked lead after a miss, or retire an unprogrammed
+late tail with a missing receipt. Foreign ownership still faults. Atomic RX faults
+now reach owner so the diagnostic cannot silently stall. Fixed a native-return
+register lifetime bug in the new held-tail release helper; checked emitted code.
+
+Non-injected20s:3941/3941native starts/retirements,2595deliveries,good1959/632,
+clean restoration; audio quality FAIL (PLC42/1368 of2000frames,output_drop1).
+Forced-first-loss20s:4002/4002native starts/retirements,1994fallback recoveries,
+4failed pairs,clean restoration; second BIS starvation remains. Neither corrected
+run exercised a held tail, so that branch still needs a successful live receipt.
+User reports longer undistorted periods. No long-run/stereo-quality pass claimed.
+REA tools now connected but reject C3 ET_REL/soft-float ET_EXEC; direct read-only
+Ghidra used with explicit provenance. [Evidence/design](reverse_engineering/deferred_bis_handoff.md).
+
+Listening duration `ACL_STREAM_SECONDS` is1..120(default20); intentional loss OFF.
+Normal public ISO/BAP backend remains ACL-idle; controller-stream is experimental.
+
+
+## 2026-10-22 — Arbiter replacement implementation plan
+
+Added [staged implementation plan](reverse_engineering/scheduler_replacement_plan.md).
+Fresh read-only Ghidra/objdump check covers C3 insert/remove/cancel/timer/start
+and H4 per-record preparation/ledger consumers. Global takeover remains gated on
+complete native routing, callback quiescence, sleep/coexistence and programmer
+ownership.500us is the working stream baseline. Latest Mac listening run timed
+out ACL despite4089/4089BIS retirements and10safe late-tail skips; audio quality
+failed. No further RF/settings changes were made for this planning request.
+REA6.7.0 connected; native analysis rejects original ET_REL/soft-float inputs.
+Recorded2residual unknowns and exported ledger outside Git; no REA artifact
+verification claimed. Prepared boundary-trace image builds; hardware capture is
+next. The plan includes channel-fair audio QoS with guaranteed ACL maintenance.
+
+## 2026-10-22 — Separate first/fallback software records
+
+IDF/controller pins unchanged; C3 revision0.4. Target build and receiver host gate
+PASS (`c3-ownership-records-host.log`, outside Git). Two fixed event records occupy
+800 bytes total in the ELF. No per-event allocation. Experimental20-second run,
+500us setup/tail policy, lead3500HUS, boundary trace enabled, discard-first OFF:
+
+- Image SHA256 `4c2083ed9e887565a680ba286abf3e76b8759b51a774d25f4613c613e590ef12`.
+-3998nodes started/retired,2002absence checks; lease release/restoration clean.
+-1996pairs+6singles;1987first-success skips,8fallback recoveries,1late failed pair.
+-One held tail safely retired late; no global-stop refusal, assert or ownership fault.
+-Selected2002receipts:2000BIS1,1BIS2,1missing. PCM2001frames, valid1999/1,
+  PLC2/2000, output drops0, decoder errors0. Audio quality FAIL: BIS2 starved.
+-ACL stayed connected until the scripted disconnect (remote reason0x13).
+
+This qualifies a bounded serial record/retirement transition, not stereo quality,
+long-term coexistence, or overlapping physical activities. Same-settings comparison
+with the pre-separation source is the next check before attributing starvation.
+
+2026-10-23 follow-up: pre-separation comparison was inconclusive (late ACL,
+zero valid payloads). The subsequent known-tone source could not open the missing
+nRF USB device. Do not interpret either run as an RF/audio comparison. The final
+additional first-record reuse guard is build-qualified, not yet flashed/tested.
+
+## 2026-10-23 — Reconnected nRF, controlled-source comparison
+
+The Mac HAL reported stopped, default output was DisplayPort; the diagnostic
+feeder was the sole nRF USB writer. Two bounded43-second source runs sent4300
+stereo records each; C3 receive duration20seconds, ACL300ms,500us margins,
+lead3500HUS and boundary tracing unchanged.
+
+Separate-record image `05b87e7b837a3fb552b0c8cb468cebeaaa3f9e78c754f6b8eda779a4eeef111b`:
+2509selected receipts, good1983/511, missing12/3;3979/3979nodes retired;
+1470pairs+1039singles,1459first skips,5recoveries,6late failed pairs.
+Clean lease restoration and scripted ACL disconnect. PCM2001, valid1983/511,
+PLC18/1490, drops0, decoder errors0. Stereo quality FAIL.
+
+Pre-separation image `7231da5611e1679f6f4b1a31deeffde2a256c68e5803de789c4bf1aa89539ec4`:
+2021selected, good1993/23, missing5/0. Clean idle lease restoration.
+PCM2000, valid1992/23, PLC8/1977, drops0, decoder errors0. Stereo quality FAIL.
+Both builds exhibit BIS2 starvation: it predates event storage separation.
+These phase-uncontrolled bounded runs do not establish a performance improvement
+or quantify loss probability. Source counters are cumulative across runs; boundary
+restart/gap/error counters must not be reported as RF packet loss.
+
+Added fixed atomic per-BIS/copy selection and preflight-fit attempt counters.
+They drain once after stream completion; fits do not imply native insertion or
+payload reception. Target build passes; the next run diagnoses this imbalance.
+
+Admission diagnostic image SHA256
+`cb05894595bc09cac481601b24994ef30ae14ee1d7e8c17640228e6f9bd5b0be`:
+4000/4000nodes,2023groups,1977pairs+46singles, all1977pairs first-success skips;
+no held-tail exercise in this particular run. Clean lease release/restoration;
+2001/22valid payloads, no selected misses. PCM2001valid2000/22 PLC1/1979,
+no output/decoder errors. Complete host gate PASS. BIS2 preflight fits2191attempts
+across copies2/3, with only22received payloads. Attempts repeat and cannot be
+subtracted from unique delivery counts as an RF loss calculation. Final insertion
+refusal/lead evidence is still required before assigning a specific cause.
+
+## 2026-10-23 — Normal speaker restored for Samsung trial
+
+Clean default player build in `/private/tmp/c3-samsung-normal-build` passed and
+was flashed app-only to C3 revision0.4. Image SHA256
+`f11bb0d21db0be8a2ebba0a4efbbdfc4267aa7e3d109abc1b6ff6a4c9e89812c`.
+First-compatible selection ON, BIS1, continuous normal native receiver, I2S ON;
+ACL controller-stream diagnostic OFF. Existing WS1/BCLK2/DATA3/GAIN4-low wiring,
++12dB amplifier and unity PCM retained. Samsung interoperability remains untested;
+its advertised BASE/BIGInfo must meet the receiver's admitted profile. Disconnect
+competing nRF source and reset C3 before the phone trial if it was already selected.
+
+2026-10-24 final-admission preparation: complete receiver host gate PASS;
+focused tests cover allow, insufficient lead, generation selection, bad argument,
+occupied ownership and stale epoch/snapshot results. Existing boolean boundary
+checks pass through the same evaluator. Experimental target build PASS. No new
+radio result and no diagnostic flash; Samsung playback image remains installed.
+
+## 2026-10-24 — Offline timer model and cancellation contract
+
+Original C3 sch_arb.o/modules_funcs.o inspected read-only with objdump/readelf;
+retained direct Ghidra export used for control-flow cross-check. Hashes and exact
+function-relative offsets in reverse_engineering/arbiter_timer_cancel.md.
+No native REA target was opened (known unsupported input lane); no live board used.
+
+Pure scheduler timer-target helper added without connecting it to hardware.
+Complete receiver host gate PASS; scheduler ASan/UBSan binary PASS. Timer tests
+include1250fine/delay combinations, no-pending sentinel, delay subtraction,
+coarse/fine rollover, exact native comparison boundary and transactional invalid
+input rejection. Experimental and normal player target builds PASS; no flash.
+
+Existing final-admission test demonstrates a possible lead-consumption gap:
+first start66000HUS at now62500 has3500HUS lead; at now63000 it has3000HUS,
+which fails3075HUS even while snapshot age500HUS is admitted. This is a software
+boundary example, not a measurement of actual controller preparation duration.
+BIS2 failure attribution and live timer/cancel changes remain unqualified.
+
+2026-10-24 conflict/priority shadow models:420000differential host cases PASS,
+ASan/UBSan PASS; explicit priority branch-table/invalid-input cases PASS. Test is
+registered in the complete receiver host gate (PASS). Experimental and normal
+player target builds PASS. Original ROM/archive static cross-check documented in
+reverse_engineering/arbiter_priority_conflicts.md. No original ROM CPU execution,
+radio qualification, live priority change or firmware flash is claimed.
+
+2026-10-26 whole-list shadow: explicit transaction/wrap/deadline/alias cases and
+10000deterministic accepted-proposal invariants PASS under ASan/UBSan. Registered
+in receiver host gate (PASS). No ROM emulation, native list commit or RF result
+is claimed. No firmware flash; speaker retains the Samsung test image.
+Experimental and normal player target builds both PASS with the new shadow source.
+Final focused sanitizer run also includes unsorted and half-wrap-winding pending
+input rejection. Live binary installation and scheduling policy are unchanged.
+
+## PCM/DMA observation increment,2026-10-28
+
+[Implementation/evidence](i2s_sync_progress.md): PCM timing sidecars and a descriptor-addressed DMA EOF observation ring added, with explicit phase_valid0 and no clock adjustment. Timeline sanitizer tests and full host gate PASS; fresh normal player/I2S target build PASS. Exact PCM-to-DMA association remains unqualified because the IDF write path can abandon partial queued buffers. C3 is not currently visible over USB; no flash or hardware result.
+
+## Offline playout models,2026-10-28
+
+[New models/evidence](i2s_playout_models.md): explicit DMA-generation/write-commit ledger, wrap-safe bracketed clock map, and bounded fixed-point shadow PI added without live callers. Focused ASan/UBSan and normal C3 build PASS. Synthetic30minute drift tests cover0/+50/-50ppm with jitter; this is not measured speaker synchronization. Exact live write-buffer attribution, clock observation integration and active rate tuning remain pending. No flash.
+
+Offline playout model final check: complete receiver host gate PASS, including playout_model and pcm_tracking; normal target build PASS. No additional runtime changes or hardware execution.
+
+## Optional write-buffer observer,2026-10-28
+
+[Implementation/limits](i2s_write_observer.md): default-OFF, hash-pinned build-local I2S copy hooks publish actual buffer/offset/sample events; ISR only records EOF, task replays ownership model. Overflow and unknown writes invalidate attribution. Observer sanitizer tests, full host gate and instrumented target build PASS. Candidate completion is not proven prefetch/DAC phase; no clock control, SDK mutation, hardware execution or flashing.
+
+## Candidate PCM/EOF timing pipeline,2026-10-29
+
+[Task-side integration](i2s_candidate_pipeline.md) preserves presentation metadata through observed driver writes and EOF callbacks, samples bracketed controller/local time at1Hz in opt-in mode, and reports estimated candidate errors. Source metadata/timestamp-wrap sanitizer tests and instrumented target build PASS. GDMA read-start/FIFO/DAC timing is not qualified: phase_valid0, actuatorOFF and no accepted real shadow-control samples. Default observer stays OFF; no flashing.
+
+Candidate timing pipeline final regression: full receiver host gate and observer ASan/UBSan tests PASS; observerON and observerOFF target builds PASS. OFF compile manifest contains original SDK i2s_common.c and no instrumented source. No clock actuation or hardware results.
+
+## Pure C3 I2S rate planner,2026-10-29
+
+[Arithmetic, resolution and limits](i2s_rate_planner.md): independently implemented rational-divider bracketing and arithmetic level averaging, with C3 HAL limits and constant-integer safety gate. Optional READY-state driver-info query/log only; no clock writes. Sweeps, combined quantized-servo simulations and observer tests PASS under sanitizers; host gate and observerON/OFF target builds PASS. Clock actuation remains gated on qualified chronology and real BCLK/LRCK measurements. No flash.
+
+I2S rate follow-up: independent rational-rate averaging checks and a one-hour
+slow drift-reversal simulation PASS under ASan/UBSan. Exploratory abrupt
++50/-50 ppm reversal exceeds the shadow controller's 2 ms phase admission:
+explicit reacquisition remains required. See [rate planner](i2s_rate_planner.md).
+Test/documentation changes only; no flash or clock writes.
+
+Explicit PCM recovery primitive added: producer-serialized discard/park/disable,
+then silent DMA preload and new generation on explicit begin. Failure latches
+restart refusal. No automatic trigger or clock writes. C3 target build PASS;
+hardware recovery behavior NOT tested. See [plan](i2s_sync_implementation_plan.md).
+
+PCM recovery failure injection PASS under ASan/UBSan for 2/3/4 DMA descriptors,
+using actual output code and test-only driver/RTOS shims. Observer regression
+PASS. Tests cover stop/restart ordering and refusal after injected failures;
+real writer concurrency, silent DMA output and restart remain unqualified.
+No flashing or clock writes. Run `python3 tools/check_pcm_recovery.py`.
+
+Recovery follow-up: production writer-loop host cases and complete receiver host gate PASS (radio not tested). No production change in this follow-up; next hardware acceptance experiment recorded in the I2S sync plan. C3 not visible, no flash.
+
+Custom arbiter shadow lifecycle: focused ASan/UBSan PASS (10,000 insertion
+invariants plus transaction/version/capacity/receipt/no-ID-reuse cases). C3 target
+build PASS. No radio/native mutation test or global scheduler handover performed.
+
+Scheduler lifecycle focused ASan/UBSan and target build PASS: explicit pending
+cancel, exact acknowledgment/new-ID retry, stale proposal/generation refusal,
+quiescent generation change, and 20,000-operation conservation/nonoverlap test.
+No captured native comparison or hardware/RF execution in this increment.
+
+Full receiver host gate also PASS after scheduler cancel/retry changes (radio not tested).
+
+Arbiter comparator focused ASan/UBSan, CLI exit-status smoke cases and target
+build PASS. Synthetic fixtures only; native agreement is NOT established.
+
+Scheduler ROM seam recheck: retry can reinsert displaced nodes before insertion
+returns. Corrected comparator to require independently observed pre-retry victim
+transfer; post-return membership alone is incomplete. Raw retry-field helper
+passes 327,680 sanitizer cases and stage-flag CLI regression. Target build PASS.
+No native recorder/handover/flash; direct objdump evidence, no REA native result.
+
+Scheduler retry scan added: ROM-derived single deferred-node geometry/field
+progression, including non-displacing collisions and raw latest-bound refusal.
+Focused ASan/UBSan PASS with 10,000 additional retry invariants; target build
+PASS. Offline only; no native callback/timer/ownership change or flashing.
+
+Whole deferred retry-pass model added: identity-preserving ordered retries,
+retained failures, one aging step per original event and deferred-work flag.
+Focused sanitizer checks, all625fine-phase seven-event chains, complete receiver
+host gate and C3 build PASS. Offline only; no software interrupt, callback,
+native list/timer takeover or flash. See arbiter timer/cancel notes.
+
+Cancellation dispatch ownership model added: initial-count pass, FIFO pop before
+callback handoff, separate in-flight callback receipt and generation/reentrancy
+refusals. Focused sanitizer tests and C3 build PASS, including full-queue callbacks
+that append next-pass work. No native callbacks/interrupts, takeover or flashing.
+
+Full receiver host gate PASS after dispatch-model integration (radio not tested).
+
+Scheduler preparation timing: ROM-derived WAIT/DUE/LATE classifier and calendar
+head timer intent added without writes.787,500focused sanitizer cases and C3
+build PASS. Late-head software assertion path documented separately from RF.
+No native timer/callback/active ownership change or flashing.
+
+Custom scheduler active-event subset added: DUE handoff records active ownership
+before start receipt; arbiter removal and programmer retirement are independent.
+Unknown publication retains ownership. Focused sanitizer tests and target build
+PASS. One live event only, no concurrent insertion/native receipt capture or
+hardware scheduling changes; no flash. See arbiter timer/cancel notes.
+
+Full receiver host gate PASS after active-lifetime model integration (radio not tested).
+
+2026-10-30: default-OFF no-radio native receipt adapter added to existing
+non-stream task drain. Focused sanitizer tests and diagnostic ON/normal OFF
+builds PASS. All temporary observer/preflight/no-op options restored OFF.
+Only a programming-delay byte is added to the opt-in callback record; replay
+uses static task scratch, no native mutations/new calls. Live capture not run;
+RX/insertion-policy evidence remains incomplete. See arbiter timer/cancel notes.
+
+Full receiver host gate PASS after native no-op receipt adapter. Read-only USB
+inventory shows only nRF Mac BIS Broadcast (2FE3:B150), no C3 serial endpoint.
+No target execution or native MATCH count reported. Normal default flags OFF.
+
+2026-10-30: RX lifecycle receipt replay adapter added with independent publication,
+active-removal and exact queue-pop evidence; tested at all16ring slots including
+wrap. Focused ASan/UBSan, full host gate and normal C3 build PASS. RX raw capture
+hooks remain pending; booleans do not fill missing fields. No live native RX
+comparison, timer handover, controller change or flash. Sony work deferred.
+
+2026-10-30: opt-in RX raw receipt capture now implemented at publication,
+active removal and native queue-pop boundaries. Full isolated capture-ON RX
+build PASS; normal playback flag remains OFF. Fixed per-event records and static
+task replay scratch; no added callback logging/allocation or clock calls, and
+existing retirement guards retained. Hardware capture/classification and overhead
+remain untested; no native scheduler takeover or flash. See arbiter timer/cancel notes.
+
+RX recorder follow-up validation: full receiver host gate PASS (radio not tested),
+normal playback rebuild PASS. Capture-ON RX object disassembly places direct
+replay/log call relocations only in task `log_report`; no allocator call
+relocations found in that object. This is a direct-call audit, not a transitive
+ISR safety or runtime timing proof. Diagnostic build artifacts remain in /tmp.
+
+2026-10-30 integrated scheduler pass: added transactional serial dispatch step
+(late-head deferral, DUE handoff, next timer intent, cancellation indication,
+atomic double-late refusal). ASan/UBSan: 24,000 starts/4,000 cancellations across
+wrap, synthetic only. Added raw task-side RX receipt logs and actual-C offline
+replay with incomplete/duplicate handling. Original ROM confirms timer setter's
+rwip_env+4 write is consumed by sleep; timer/SW handler table routes mapped with
+fresh relocation hashes. REA provider still rejects original soft-float ROM.
+No native takeover, RF change, margin change or flash. See scheduler replacement
+plan and arbiter_timer_routing.md for exact limits and remaining hardware gates.
+
+Final integrated pass checks: normal capture-OFF and isolated non-stream RX
+capture-ON target builds PASS; full receiver host gate PASS including dispatch
+and actual-C log replay regressions; focused ASan/UBSan shadow/dispatch tests
+PASS; git diff whitespace check PASS. Direct RX object call-relocation audit
+confirms replay/logging confined to task log_report and no allocator calls in
+that object (not a transitive ISR/WCET proof). No C3 serial endpoint available;
+no runtime test, crash/assert observation, native MATCH or flashing this pass.
+Normal ACL setup/tail remain1000HUS each (500us); recorder remains OFF.
+
+2026-10-30 local hardware: user connected C3 v0.4; diagnostic flashed and verified.
+Debian is remote over VPN, so Mac CoreBluetooth/Bleak supplied local ACL instead.
+Found and corrected recorder workload mismatch (modeled7, actually submitted1):
+only non-repeating RX receipt mode now models1. No timing/ownership guards changed.
+Native RX raw receipt mask31 and offline actual-C replay MATCH at12.5ms ACL;
+one event accepted/retired, fault0, lease restored/released. ACL remained live12s
+until requested disconnect and re-advertised. Earlier15ms run also MATCH/25s ACL;
+30ms request was rejected and removed from final code. No observed assertion/
+watchdog/unexpected reset. Normal and diagnostic builds PASS. Left silent test
+firmware installed; serial closed. This is lifecycle evidence, not BIS audio,
+custom global dispatch or takeover. Unstarted-no-admission diagnostic disconnect
+cleanup remains TODO; no forced release. Details/hashes: arbiter_timer_routing.md.
+
+2026-10-30: reduced combined dispatch step's local frame896->144bytes through
+prevalidation/commit, with40,000differential transactions PASS. Both native
+receipt adapters now exercise combined step in task-side shadow. Corrected RX
+probe repeated MATCH; new combined-step image also native receipt MATCH, clean
+restoration,12s Mac ACL and successful re-advertising. Logger/sampler measured
+minimum free stack760/840bytes. Diagnostic/normal builds and full host gate PASS.
+No global takeover or real BIS payload tested. Silent diagnostic left installed,
+serial/ACL closed. Unstarted-disconnect restoration still requires recovered
+ownership contract; no guards bypassed. See arbiter_timer_routing.md for hashes.
+
+
+2026-10-30: stereo presentation startup and opt-in automatic I2S feedback
+implemented and flashed on C3v0.4. nRF BASE and installed Mac HAL now advertise
+30ms (CoreAudio1440frames/48kHz). Stereo remains twoBIS100B/channel, DAC receives
+both channels, +12dB hardware gain/unity PCM. Fresh task-side clock anchors fixed
+feedback sample starvation without relaxing guards. Final55s capture:46feedback
+windows,7424accepted samples,28successful API updates, fault/errors0;
+I2S4821pushed/4810consumed, drops/underruns/writeerrors0, writer free stack1272B,
+PCM rails0/0. RX4801decoded/7missing/0decodererrors; missing did not increase
+through the final~18s. DMA candidate range11..133us, not calibrated DAC phase.
+Commands stayed near zero and quantized to nominal12,288,000Hz: nonzero physical
+clock correction and long-term/acoustic synchronization remain unqualified.
+Initial empty acquisition retried cleanly. No asserts or unexpected resets in
+this bounded capture. Full host gate PASS; focused mocked feedback/failure tests
+PASS. Playback left running, serial closed. Custom scheduler/ACL coexistence
+unchanged. Details: i2s_presentation_start.md.
+
+
+2026-10-30 listening regression investigation: the preceding summary's
+4801decoded/7missing describes BIS1 ONLY. Full stereo counters in that same
+capture are valid4801/3748, lost7/1060. It is NOT a stereo quality pass.
+User reports intermittent choppiness. Follow-up capture reproduces predominant
+BIS2 loss while I2S has no underruns/errors. nRF consecutive console summaries
+advance BIS1/BIS2 equally by500 with no change in USB underflow/gap/CRC counters.
+This does not rule out over-air or receiver-side loss. Per-channel admission
+late/stale/rejected counters added to task-side progress snapshots. Automatic
+live tuning disabled temporarily for an otherwise unchanged stereo comparison;
+30ms presentation and timestamped startup retained. Cause/fix pending.
+
+
+2026-10-30 stereo choppiness correction: CONFIRMED receiver task-side late
+admission, not merely presumed radio loss. With auto tuning OFF and12ms SDU
+cutoff,29s capture reached valid2397/1948, lost6/455, late0/1343. At16ms,
+55s capture reached valid4794/4791, lost13/16, late15/18, rejected0/0;
+I2S drops/underruns/writeerrors0, decoder errors0. Some initial losses and sparse
+later losses remain, so this is a large regression reduction, not lossless
+qualification. No crashes/asserts observed. Per-channel admission telemetry added
+to preallocated task progress records; no ISR logging/allocations added.
+30ms BASE/Mac delay, stereo DAC, +12dB/unity unchanged. Installed listening
+profile: I2S_AUTO_RATE=OFF, PRESENTATION_START=ON, SDU_DELAY_US=16000.
+Clock servo implementation retained but active tuning deferred for controlled
+listening and elimination of needless quantized no-op divider rewrites.
+Playback left running, capture closed. C3 application SHA256:
+36cea3aa448d25f8f728183d695be5c573e495ff6829103954b2a24c560607ed
+Next: user listening comparison; separate decode/drain scheduling if sparse late
+arrivals remain; requalify automatic actuation independently of stereo recovery.
+
+
+2026-10-30 automatic tuning re-enabled at user's request, recovery deadline16ms
+retained, presentation30ms/stereo/+12dB/unity unchanged. Build and flash hash
+verification PASS.55s hardware capture:46feedback windows/9408samples,
+28successful tuning calls, no feedback faults/driver errors; I2S
+4810pushed/4801consumed, drops/underruns/writeerrors0. Stereo valid4794/4795,
+lost8/7 (includes startup), admission late0/0, rejected0/0, decoder errors0.
+Commands near0ppm quantized to nominal12,288,000Hz; this is not proof of nonzero
+physical correction or long-term/acoustic synchronization. Playback left
+running, serial closed. Image SHA256:
+420a23570b441f10926427972dd27354d98d2c3edc2567f70b7d93e73cf82220.
+
+
+2026-10-30 redundant I2S divider writes suppressed; user listening result:
+"Glitches reduced". Automatic tuning remains ON, recovery16ms/presentation30ms,
+stereo/+12dB/unity unchanged. Full receiver host gate and focused mocked policy
+regressions PASS; build/flash hash verification PASS.55s live capture:
+46feedback windows,9416accepted samples,24real tuning API calls,15rounded-away
+requests skipped; command5ppm, actualMCLK12,288,058Hz (about+4.72ppm vs nominal),
+errors/fault0. Stereo valid4797/4797, lost5/5 including startup, late0/0,
+rejected0/0, decoder errors0. I2S drops/underruns/writeerrors0, writer stack
+1272B minimum free. This is real nonzero rate actuation, not acoustic phase
+qualification. No crashes/asserts observed; playback remains running, C3 serial
+capture closed. Image SHA256:
+b3c2b7f609b0259bb03024eda95936d096a0c7b3a2aa51ab44f0d180c05ab836.
+
+Remaining: user hears close but distinct Sony/C3 timing gap with unknown sign;
+no blind delay trim made. Measure inter-device acoustic/pin latency separately.
+nRF7s console also showed USB underflow79->80; source inserts10ms LC3 silence
+on underflow. Sparse receiver losses, real live-divider changes and source
+silence insertion are distinct remaining glitch candidates. No sender firmware
+or Mac driver edits in this step. Internal SDK HAL used only for arithmetic;
+actual actuation still uses the public driver API, documented in
+i2s_presentation_start.md. No stock Bluetooth scheduling or controller changes.
+
+
+2026-10-30 final fractional-clock/refill image implemented and flashed onC3v0.4.
+CONFIRMED: guarded fractional-only one-word writes, existing independent rational
+planner/dithering, fast continued-fraction brackets, fixed-point15s drift
+centering, read-only source/ownership audit and independent DMA cadence check.
+Short critical path verified inIRAM; maximum observed4us. Radio scheduler,
+PHY, ISO public API, stereo DAC mapping, +12dB/unity and30ms BASE/Mac delay
+unchanged. Recovery16ms retained. Legacy player decodes at most one stereo pair
+per radio-drain cycle. Startup requires a consecutive lookahead frame; bounded
+4ms refill wait after each complete write prevents eager10ms silence insertion.
+Original unbuffered start helper remains7.5ms minimum; buffered helper admits2ms
+only after lookahead validation. No per-frame allocation, no new task/ISR work.
+
+Full host gate PASS (includes actual writer late-producer/timeout tests, mono/
+right-only stereo, failed/cancelled preload, fixed-point learner and fractional
+ownership tests). Normal option-OFF and combined C3 target builds PASS.
+Final180s capture: stereo valid17220/17219, lost13/14 including startup,
+late3/3, stale0/0, rejected0/0, decoder errors0. I2S17245pushed/17228consumed,
+drops/underruns/writeerrors0; clock faults/errors0, center windows10, mean
+request+30ppm. Independent15s DMA cadence measurements follow actual correction
+changes; reported mean target is NOT driver-reported instantaneous frequency.
+Last-minute logged physical residual66..213us (30progress samples), not a
+calibrated DAC/acoustic phase. Writer minimum free stack1272B, clock critical
+maximum4us, planner wall maximum320us including possible preemption. No asserts,
+watchdogs or unexpected resets observed. Speaker left playing, serial closed.
+Image SHA25603758c6442540a890e246107c19a3ce78c7fe55e65bcc0d539c994a80bf6f072.
+
+Earlier20ms and one16ms fairness-only startup trials inserted silence and froze
+timing; those are FAILs, not clock successes. Root queue/refill handling was
+then corrected and tested without relaxing fault guards. User heard both drift
+and glitches improve with fractional actuation but subsequently reported
+residual drift; final refill-image listening feedback is pending. Remaining:
+measured acoustic alignment with Sony, longer stability, sparse packet loss,
+source USB underflows and explicit recovery after genuine output chronology
+faults. See i2s_fractional_actuator.md for implementation/evidence and limits.
+
+
+2026-10-30 fixed-offset investigation: user reports no choppiness, but a fixed
+Sony/C3 gap absent in an earlier non-synchronized version. Controlled comparison
+retained timestamped startup/refill, stereo and30ms BASE while disabling only
+AUTO_RATE/FRACTIONAL/RATE_CENTER; user reports "Gap remains". This does not
+establish the actuator as the cause. The unframed BN1 synchronization reference
+was crosschecked against Bluetooth Core6.3 PartG3.2.2 and local Zephyr ISOAL:
+BIG anchor + BIG_Sync_Delay; BAP presentation adds BASE delay. No ISO interval
+or BIG synchronization term was removed speculatively.
+
+User requested changing the advertised broadcast delay to40ms to test Sony
+compatibility. The abandoned C3-only extra-delay patch was removed and was
+never flashed. Shared sender/Mac header changed30000->40000; codec, PHY, USB
+queue and other QoS unchanged. C3 continues to follow received BASE with no local
+override. Correction remainsOFF for this controlled comparison; restore the
+qualified fractional-clock profile after phase comparison. Installation/runtime
+confirmation and listening outcome follow. Sony's actual minimum delay remains
+UNKNOWN; improved listening at40ms alone is not a measurement of that limit.
+
+
+2026-10-30 advertised40ms test installed: nRF application-only DFU reports
+Device programmed; C3 BASE reports presentation_delay_us=40000 and estimated
+BIG_sync_us=7038. Installed Mac HAL reports1920frames/40ms at48kHz, output
+buffer36frames/0.75ms unchanged. C3-local delay proposal fully removed and never
+flashed. No C3 flash was needed to follow the new BASE; no packet format/codec/
+BIS geometry, radio or receiver buffering change in this step. C3 correction
+remainsOFF for the30->40ms controlled comparison; timed startup/refill remainON.
+The short C3 capture has2799/2799valid,2/2lost including startup, and no I2S
+underruns/errors, but sender USB_valid=0 then: silence packets, NOT an audio
+quality result. User asked to resume Mac BIS playback and SW1 Sony reassistance
+after nRF reset. Relative phase/listening result pending. Sony minimum supported
+presentation delay remainsUNKNOWN.
+
+
+2026-10-30: user reports smaller Sony/C3 gap with advertised40ms; this does not
+prove a Sony minimum-delay limit. At user's request re-enabled AUTO_RATE,
+I2S_FRACTIONAL and I2S_RATE_CENTER, leaving BASE/Mac delay40000us and recovery
+16000us unchanged. No C3-only delay override, no source/codec/buffer or gain
+change. Configuration-only rebuild; C3 image again matches qualified refill
+image SHA25603758c6442540a890e246107c19a3ce78c7fe55e65bcc0d539c994a80bf6f072.
+Build/flash hash verification PASS.90s hardware check: BASE40000, stereo
+valid8409/8409, lost7/7 including startup, decoder errors0; I2S drops/underruns/
+writeerrors0. Five slow-learning windows, real DMA cadence measurements follow
+fractional adjustments, clock errors/fault0; critical maximum4us, writer minimum
+free stack1272B. Last correction+36ppm, last physical residual402us during
+acquisition (not acoustic phase). Music PCM nonzero on both channels. No asserts,
+watchdogs or unexpected resets observed. Playback left running; capture closed.
+The learner continues settling after this bounded check. Exact Sony/C3 acoustic
+alignment, remaining fixed offset and extended stability remain unqualified.
+
+
+2026-10-30 speaker-only phase calibration trial: user now identifies C3 as early.
+Added example-only C3_SAMPLE_I2S_EXTRA_DELAY_US (default0;0..10000us admission,
+requires timestamped I2S startup). Trial value5000 shifts both mono/stereo PCM
+presentation tags +10000HUS with controller-wrap handling before submission to
+the output component. ISO callbacks/timestamps and BASE remain unchanged. The
+clock learner sees the same shifted playback timeline, so it does not undo the
+trim. Broadcast/Mac stay40000us, local player target45000us. No sample insertion
+or extra allocation; existing480sample frames and fixed rings retained.
+
+CONFIRMED build and flash hash verification PASS;90s live check BASE40000,
+player trim5000/local45000, correctionON. Stereo valid8402/8403, lost8/7
+including startup, decoder errors0. PCM drops/underruns/writeerrors0, tuning
+faults/errors0. Clock center windows5, critical path4us maximum, writer free
+stack1272B. PCM depth maximum4 (existing capacity4); larger trims are NOT
+qualified by this result. This is an unmeasured listening calibration trial,
+not proof of Sony latency or synchronized-rendering compliance. User comparison
+pending; leave image playing and serial closed.
+Image SHA2567a3f812c189f2aaf6e30c5a8ffe99b44cebe166582e585cafd92155594813031.
+
+2026-10-31 sender latency: Mac instrumented HAL Release build and code signature verification PASS; installed with backup. nRF V14-based timing build/DFU PASS (331120B flash,81056B RAM). Fixed queue timestamp added without wire/profile changes.30s tone: nRF3001validated stereo records, mean3074us queue residence, CRC/overflow/gaps/duplicate/stale0. Mac measured frame collection/worker/write mean~10.10ms for oldest sample. No C3 flash or acoustic alignment claim. USB disconnect/DFU caused host pending replacements; nRF underflow increased when finite tone stopped. These are outside the running-source queue observation. Both serial readers and tone process completed; presentation remains40ms. Complete USB/controller latency and timestamped-startup rollback remain unqualified.
+
+2026-10-31 BASE25ms trial: nRF build/package/flash PASS, C3 over-air BASE25000us
+and player local25000us confirmed. Mac header now distinguishes BASE25ms and
+provisional sender15ms; total40ms rebuild matches installed driver SHA256, no
+CoreAudio restart. No C3 firmware change.90s capture includes~30s receiver run:
+first acquisition retired cleanly before any PCM, next ran stereo2582/2580valid,
+20/22lost, errors0, nonzero peak20877. I2S drops/underruns/errors0. Timed startup
+skipped4frames; rate correctionOFF, local trim0. BASS Sony assistance ready1,
+peer1,phase8. Captures/tone completed. Audio alignment is a listening trial,
+not measured compliance or zero-loss qualification.
+
+2026-10-31 sync diagnosis: full receiver host gate PASS after120byte dual-profile
+admission and passive startup counters; focused PCM recovery/presentation tests
+PASS after single-frame startup and8ms refill changes.120byte boot codec test
+PASS (max_pair_us5468). Diagnostic runtime reproduced startup skip storm and
+then one10ms silence write after the first ordinary write. First-silence record
+at target+14194us,blocks2,consumed2; initial8ms grace alone DISPROVEN as complete
+fix. Final regular8ms grace build/flash hash verified; live test awaits source
+USB recovery. No adaptive clock writes, source bitrate changes or DAC/acoustic
+phase calibration. Copies/EOF observer phase remains advisory. Source40ms
+comparison package SHA2568fd37bf4c77b438e235199f222533501960a6eed75dc0eb3d7c9556fbc6e7355;
+not yet flashed. Runtime logs/artifacts outside repository.
+
+2026-10-31 installed40ms source (DFU Device programmed) with final C3 image
+0db0e8f01d0d817651e14abdb536b659752cf110b4c17f19ec85b18c1cb2a77b.
+Combined40ms+8ms-refill profile: bounded live/source-audio observations show no
+I2S drops/underruns/writeerrors, nonzero stereo PCM. Additional~40s capture
+3799/3800valid,4/3lost, decoder errors0; first DMA EOF4975us after target in that
+generation. No observed assert/watchdog/reset. Full acoustic sync NOT PASS:
+user says C3 early. RAM microphone recordings:13.026..13.038s,44100Hz,zero
+sample gaps/clipping. Sony-only level~28dB below C3, paired-fit control test
+fails confidence; no timing trim derived. AVFoundation initial take rejected.
+No active microphone/tone processes left between captures.
+
+2026-11-13 scheduler offline validation: full receiver host gate PASS with the
+new event/bridge/programmer/prefix/timer-owner/route suites; normal and isolated
+route-snapshot diagnostic actual IDF builds PASS. `test_scheduler_routes.py`
+four cases PASS; RX replay three cases PASS. These tests do not qualify global
+scheduler takeover, live route snapshots, callback stack margin or RF behavior.
+No firmware flashed.
+
+2026-11-13 removal/successor increment: original ROM+archive disassembly cross-
+checked; focused strict-warning ASan/UBSan bridge tests and full receiver host
+gate PASS; normal and diagnostic IDF builds PASS. New tests retain ownership for
+active callback removal, all publication outcomes, same-cookie successor,
+no-op status0 and absent status2. Deferred-list mutation during an open callback
+pass remains explicitly unsupported. Earlier blanket early-removal test failed
+on the deliberate contract correction and was replaced with stale-generation
+refusal plus explicit new lifetime coverage. No hardware assert/crash or flash.
+
+2026-11-13 native admission adapter: new strict-warning ASan/UBSan suite included
+in full receiver host gate, PASS. Covers11 family labels x4 decoded modes,
+requested/effective geometry separation, all truncated prefix lengths, aliasing,
+invalid fine/latest fields, successor family/cookie mismatch, exact callback
+selection before/after removal/return, stale metadata, and null callback targets.
+Existing RX replay three tests and route parser four tests PASS; normal and
+route-diagnostic actual IDF builds PASS with no new warning in their incremental
+logs. No native callback invocation, live compatibility or radio validation.
+Artifacts/logs `/private/tmp/c3-native-adapter-*`, outside repository.
+
+2026-11-13 writeback validation: strict-warning ASan/UBSan focused suite PASS and
+included in full receiver host gate, PASS. Cases include shifted/unchanged
+writes; every original prefix byte changed individually; all132 node bytes
+checked for unrelated changes; stale plan/key/revision/epoch, native/transition/
+unknown owner, due/late time, malformed fine time, alias/short/misaligned node,
+deferred event and guarded component-removal refusal. Normal and diagnostic
+actual IDF builds PASS; incremental logs have no new warning. Logs/artifacts
+`/private/tmp/c3-writeback-*`, outside repository. No hardware node touched or
+firmware flashed; this does not prove cross-ISR serialization, live DRAM
+ownership, native insertion/removal compatibility or timer/sleep handover.
+
+2026-11-13 active-admission final validation: complete receiver host gate PASS
+(radio not tested), including active/proposal regressions, writeback and native
+adapter suites. Normal and diagnostic actual IDF builds PASS. Original failed
+host expectations and their evidence-based corrections are recorded in the
+scheduler replacement plan. No live controller mutation or flashing.
+
+2026-11-13 timer readback: strict-warning ASan/UBSan test PASS,1250fine/wrap
+pairs plus disabled stale-register handling, mirror disagreement, incomplete/
+unstable observations and handover gate failures. Full receiver host gate PASS
+(radio not tested), normal and diagnostic actual IDF builds PASS. Build logs
+show no new warnings. Artifacts `/private/tmp/c3-readback-*`, outside Git.
+No device registers read or written; no flash or native handover qualification.
+
+2026-11-13 timer command service: fake-service ASan/UBSan tests PASS for18
+pending/empty and success/fault scenarios, plus wrong-epoch/transfer refusal.
+Includes possible partial write, readback mismatch, expired time, changed
+calendar revision, reentry and unwritten time output. Full receiver host gate
+and normal/diagnostic actual IDF builds PASS. SDK component-dependency warnings
+appear during configure; no timer-service compiler error. Artifacts/logs
+`/private/tmp/c3-timer-service-*`, outside Git. No hardware timer invocation,
+flashing, IRQ/sleep proof or live native replacement.
+
+2026-11-13 native timer binding: disabled-path host test and full receiver host
+gate PASS. Normal build and native-binding-ON diagnostic build PASS. GNU object
+disassembly confirms moves into a0/a1 then R_RISCV_CALL_PLT to
+r_rwip_timer_hus_set; no hardcoded interior address call. Enabled compilation
+executes no binding or timer call. Supplied readback/real ownership remain
+unqualified. Logs/disassembly `/private/tmp/c3-native-timer-*`, outside Git.
+The corrected synthetic parser fixture uses thunk400014cc; four tests PASS.
+
+Final configuration check: diagnostic native-timer option restored OFF and
+rebuilt PASS; normal final rebuild PASS. This restores a build option only,
+not device firmware. No serial/flash/device execution occurred.
+
+2026-11-13 MMIO timer readback: full host gate PASS; focused strict ASan/UBSan
+pair tests reject mismatch in every operand, incomplete input and output aliasing.
+Disabled reader preserves output. Both-option-ON C3 build PASS; object review
+shows loads at pinned operands, fences and no MMIO stores in sampling function.
+Latest binding-preflight change passes isolated enabled target compilation.
+These are compile/synthetic tests only; no MMIO read or setter executed.
+Both options restored OFF, diagnostic rebuild PASS. Native hardware semantics,
+awake/serialization proof and IRQ/sleep handover remain unqualified.
+
+2026-11-14 alarm core: strict-warning ASan/UBSan focused tests PASS for all625
+fine phases under both clamps, wrap, tie ordering, queued duplicate refusal,
+callback-held same-cookie successor, stale completion, full capacity, clear/
+program intents, unaligned prefix decode and revision exhaustion. Full receiver
+host gate PASS; normal and diagnostic actual IDF builds PASS. Native timer/MMIO
+options remain OFF. No firmware flash or controller/hardware execution.
+Evidence and artifact identity: reverse_engineering/alarm_scheduler.md.
+Logs/build products `/private/tmp/c3-alarm-*`, outside repository.
+
+2026-11-14 planner registry/selection: focused strict ASan/UBSan tests and full
+receiver host gate PASS; normal/diagnostic actual IDF builds PASS. Covers append/
+remove order, capacity/duplicate/stale-generation refusal, atomic zero-period
+wrap rejection, RV32 overflow fixture, unaligned/truncated prefix and callback
+choice for higher/lower/tie priority, absent targets and non-conflict status.
+No on-air or native planner execution. Evidence: reverse_engineering/planner_scheduler.md.
+Artifacts/logs `/private/tmp/c3-plan-*`, outside Git. No firmware flashed.
+
+## Scheduler completion batch, 2026-11-14 (offline)
+
+PASS: complete `tools/check_receiver_host.py` against the actual configured C3
+build/public headers; new retry and engine suites plus planner search/raw adapter,
+slice, route-image, native arbiter staging, callback-OFF, queue observations,
+HS service/native-OFF and existing receiver regressions. Scheduler suites run
+strict compiler warnings and ASan/UBSan. No RF/LLD/controller behavior is tested.
+
+PASS: actual normal `/private/tmp/c3-scheduler-firmware-check` and diagnostic
+`/private/tmp/c3-scheduler-diagnostic-check` IDF builds. PASS: isolated original
+compile-command builds of native callback/HUS/HS sources with their execution and
+MMIO readback flags ON. Configuration defaults remain OFF. This is compilation,
+not native binding or execution. Logs and enabled objects remain outside Git.
+
+The first target build found misleading-indentation warnings in two engine timer
+wrappers; corrected, then both builds passed. The retry dispatch fixture initially
+used mode1 removal on a pending event, contrary to the recovered no-op semantics;
+corrected to mode0, then the full host gate passed. No relaxed controller guard,
+guessed return status or ABI change was used to pass these checks.
+
+No flash, native route/list/global mutation, callback execution, timer MMIO read,
+RF test or sleep/coexistence handover. Single-preparation behavior and external
+context/backing proof remain integration limits. See `reverse_engineering/scheduler_engine.md`.
+
+## Successive preparation and skip receipts, 2026-11-14 (offline)
+
+PASS: focused strict-warning ASan/UBSan engine, queue observer, timer service,
+bridge and arbiter dispatch tests. PASS: complete receiver host gate after these
+changes. PASS: normal and diagnostic actual pinned C3 IDF builds. No flash or
+controller execution. Logs are `/private/tmp/c3-next-prepare-{host-final,normal,diag}.log`,
+outside Git.
+
+New checks cover three successive preparations with independently held leases,
+no-publication supersession, WAIT preserving the previous active event,
+non-head state6 retirement, wrong-state/missing-scope rejection and later pop
+across the resulting hole. Observer skip cases: 13,312 phase/position/depth cases
+plus forbidden-byte mutation checks. Timer rearming while an active event remains
+is accepted only after its start callback returned; ownership stays held.
+
+Original archive members were freshly extracted and hashed, then disassembled
+without executing them. Exact evidence and remaining native limitations are in
+`reverse_engineering/start_isr_skip.md`. This does not qualify actual native
+multi-preparation, skip interception, physical callback source binding or IRQ/
+IRAM/sleep/coexistence behavior. Default native execution options remain OFF.
+
+## Deferred dispatch alongside active work, 2026-11-14 (offline)
+
+PASS: focused strict-warning ASan/UBSan engine, bridge, arbiter dispatch and timer
+service checks. PASS: full receiver host gate. PASS: normal and diagnostic actual
+pinned C3 builds. No flash, native callback/IRQ/timer execution, route publication
+or radio testing. Logs remain `/private/tmp/c3-cancel-active-{host,normal,diag}.log`,
+outside Git.
+
+New coverage: preparation with deferred notifications pending; bounded cancellation
+while current/retained programmer leases remain; same-cookie callback successor
+while another event is active; unchanged held event/lease after notification;
+callback-created cancellation stays for the next initial-count pass; exact final
+cleanup; next timer alongside active ownership and an unchanged deferred list.
+Callback execution reentry remains refused.
+
+Two prior fixtures expected pending deferred work alone to block fresh timer
+validation. Corrected to the native start ISR's software-request-then-timer
+sequence. A stale timer plan still refuses and fresh timer planning does not
+acknowledge cancellation. Exact ROM addresses and supported subset are in
+`reverse_engineering/deferred_dispatch.md`. IRQ request/ack/latching and native
+installation remain unqualified and unimplemented.
+
+## Pending scheduler work / persistent timer intents, 2026-11-14 (offline)
+
+PASS: focused strict-warning ASan/UBSan `test_sched_dispatch`; complete receiver
+host gate; normal and diagnostic actual pinned C3 builds. New module is compiled
+into the component archive, with no player instantiation/native route call. No
+flash, device IRQ/MMIO, native callback or radio test occurred.
+
+Coverage includes HS/HUS/SW order and budget, callback repost retention, busy
+engine/timer preservation, stale owner epochs, callback-created deferred work,
+late-to-SW notification, terminal callback failure/epoch mutation, non-scheduler
+IRQ preservation, persistent missing-service rearm, notification during setter,
+both bound timer confirmations and partial-setter stop without retry.
+
+Additional actual-target compile with `-fstack-usage` reports112bytes own frame
+for run/apply_timers, excluding callees. Undefined references are only engine
+steps/timer services/validation and timer-owner matching; no heap/logging helper
+reference appears in this object. This is not transitive stack, ISR latency,
+IRAM/cache closure or hardware safety qualification. Evidence/contracts:
+`reverse_engineering/scheduler_dispatch.md`.
+
+Logs `/private/tmp/c3-dispatch-{host,normal,diag}.log` and isolated audit object/
+stack report remain outside Git. Native execution flags remain at their previous
+default-OFF settings; existing playback path is unchanged.
+
+## Default-OFF native entry boundary, 2026-11-14 (offline)
+
+PASS: focused strict-warning ASan/UBSan mailbox checks, including64capture/repost
+cases, failed-transfer retention, stale ticket/alias refusal, unexpected-entry
+fault and disabled native API behavior. PASS: complete receiver host gate and
+normal/diagnostic pinned C3 builds. The native-entry option remains OFF in both
+builds. No firmware flash, native entry/IRQ execution or route installation.
+
+PASS: isolated actual diagnostic compile commands for mailbox/core and native
+shim with `C3_CIS_RE_SCHED_NATIVE_ENTRY=1`. Symbol tables and relocation disassembly
+confirm all three entry thunks, their common helper and mailbox post helper in
+IRAM sections;28-byte mailbox in DRAM. Entry path calls only its IRAM post helper;
+no engine, RTOS, heap, libc or logger call appears in that path. Stack reports:
+source thunk16bytes + common entry16bytes + post0 =32bytes, excluding native outer
+ISR/linker-generated behavior. Task-only management APIs are separate.
+
+These object checks do not qualify live interrupt exclusion, NMI behavior,
+latency, final linker placement, native ownership or cache-disabled execution.
+The native mailbox supplies no owner wakeup/real-time dispatch. Original handler
+boundaries, saved-MIE protocol and remaining native publication/handover gates are
+recorded in `reverse_engineering/scheduler_native_entry.md`. Logs and enabled
+objects/disassembly remain `/private/tmp/c3-entry-*`, outside Git.
+
+## Scheduler core IRAM / stack reduction, 2026-11-14 (offline)
+
+PASS: full receiver host gate, nine new linked-audit parser/negative tests, focused
+ASan/UBSan engine/retry/transaction suites, normal C3 player build and diagnostic
+build. PASS: separate IRAM-placement retained-root actual C3 link build. Native
+entry remains OFF in every build; placement is OFF in normal/diagnostic and ON
+only in `/private/tmp/c3-scheduler-rt-link-check`. No flashing or controller access.
+
+Final direct linked-code placement audit PASS:136reached ELF functions,
+30,060summed function bytes in IRAM; three helpers independently resolved in the
+pinned ROM. `fully_closed=false`: eight supplied callback/clock/timer sites remain
+indirect. Initial auditor false negatives for ABS SDK aliases were corrected by
+requiring actual executable thunk instructions/labels in the pinned `.fixed.text`
+ROM, rather than accepting raw ABS addresses. Tests cover both acceptance and
+refusal without ROM instruction evidence, unordered sections, missing bodies,
+flash targets, unmapped targets and discarded roots.
+
+Actual GCC stack reports after removing automatic scratch/copies: commit128B,
+proposal176B, live retry builder144B, retry bridge128B, engine retry144B. Before:
+928B/448B/1184B/288B/304B respectively. Caller-owned staging may change on refusal;
+public bridge/legacy-wrapper failure atomicity remains.10,000calendar transaction
+invariants and40,000dispatch comparisons pass. The legacy1072B retry wrapper is
+not in the retained live graph. Fixed engine size9776B includes3504B retry workspace.
+
+The configured1536B ISR stack was not changed. Own-frame reductions are not a
+combined interrupt-stack proof; supplied callbacks, native LLD context, ROM stacks,
+data residency, timing and handover remain unqualified. Exact tool invocation,
+scope and remaining gates: `reverse_engineering/scheduler_rt_placement.md`.
+Logs/objects/JSON/stack files remain `/private/tmp/c3-rt-*`, outside Git.
+
+## Guarded ISR clock candidate, 2026-11-14 (offline)
+
+PASS: strict-warning ASan/UBSan raw OSI prefix tests/native-OFF behavior; four
+same-image manifest parser tests; full receiver host gate; normal/diagnostic C3
+builds. PASS: experimental retained RT link build with clock binding ON, entry
+execution OFF. No native reader/critical hook, MMIO or device IRQ was executed.
+
+Final linked code audit of reader plus named SDK critical wrappers PASS:
+25ELF functions/1828summed bytes in IRAM, three verified ROM targets, zero
+unresolved indirect sites in this explicitly selected ELF portion. The ROM
+getter's two OSI hooks were followed manually into SDK source and checked in the
+compiled `osi_funcs_ro` bytes. A same-image expectation manifest was extracted
+with input ELF SHA256; it is not live lifetime/wakeup/route proof.
+
+Normal/diagnostic clock flag remains OFF. Other timer/setter/readback/callback
+bindings remain task-only. The core's eight supplied sites are not automatically
+wired or qualified by this new candidate. Combined stack, source/lifetime/awake,
+sleep/coexistence/reset and hardware timing qualification remain. Exact evidence
+and limitations: `reverse_engineering/scheduler_rt_clock.md`.
+
+Logs/manifests/audits `/private/tmp/c3-clock-*`, outside Git. Source SDK bt.c hash
+and ROM body addresses are retained in the evidence document; no undocumented
+native C function prototype or guessed structure was introduced.
+
+## ISR HS/HUS service candidates — 2026-11-14
+
+PASS: focused strict-warning ASan/UBSan clock/timer tests; full receiver host gate;
+normal/diagnostic default-OFF C3 builds; enabled retained RT link; same-image clock
+manifest; linked service/critical-wrapper placement audit (46 ELF functions,
+3464 summed bytes, five verified ROM targets). Fixed context148B. Individual
+service-root frames16B, output guard96B, task binder240B; no aggregate stack claim.
+Artifacts: `/private/tmp/c3-rt-timers-*`; no firmware flashed, runtime timer calls,
+route installation or player-path change. Hardware semantics remain untested.
+
+## Callback copied-prefix matcher — 2026-11-14
+
+PASS: focused strict-warning ASan/UBSan four-domain operand matcher tests and
+normal/diagnostic default-OFF C3 builds. No native callback executed or route
+installed. Full receiver host gate PASS (radio not tested). Artifacts remain
+`/private/tmp/c3-callback-snapshot-*`, outside Git.
+
+## Engine callback ownership verifier — 2026-11-14
+
+PASS: strict-warning ASan/UBSan engine suite, full receiver host gate, and normal/
+diagnostic C3 builds. START exercised across all modeled families; CANCEL and
+ALARM use their separate modeled callback lifetimes. Wrong epochs/key/target,
+changed snapshot and non-dispatch context refuse. Initial target warning for
+misleading indentation was fixed before successful rebuilds. No ISR-placement,
+native lifetime/backing or hardware behavior claim; no native execution/flash.
+Artifacts: `/private/tmp/c3-callback-owner-*`, outside Git.
+
+## ACL source/publication and stale geometry — 2026-11-14
+
+PASS: strict-warning ASan/UBSan ACL source suite (6250 ID/fine-time combinations
+cross-checked against reconstructed programmer output), sanitizer engine suite,
+normal and diagnostic C3 builds. Full host gate passed after source changes;
+the final host rerun also includes an actual model-retry regression: old copied
+geometry refuses, corrected copied evidence matches, with no native write.
+Truncation, epoch mismatch/untracked ticket, changed node operands and hardware
+selector/time all refuse. Engine checks now compare native-prefix geometry with
+committed current geometry, preserving retry-writeback requirements.
+
+Original archive/ROM hashes were freshly verified and selected functions
+re-extracted/disassembled under `/private/tmp/c3-sched-acl-source-evidence`.
+Cleanup free-before-table-clear is CONFIRMED static ordering, not a live race or
+hardware test. No native callback invocation, MMIO change, flash or route switch.
+Artifacts `/private/tmp/c3-sched-acl-source-*` and
+`/private/tmp/c3-acl-source-engine-sanitized` remain outside Git.
+
+## Callback composition / lifecycle hooks — 2026-11-14
+
+PASS: strict-warning ASan/UBSan engine, ACL-source and lifecycle tests; complete
+receiver host gate; normal/diagnostic C3 builds; actual diagnostic ELF initial
+routes+320/+3b0/+890 point to the new IRAM wrappers, and reset-time constructor
+binding resolves to the wrapper. Both wrapper own frames16B; no aggregate stack
+claim. Tests include nested transitions, forwarding/return preservation under
+observer fault, foreign event families and all16 programmer positions with
+wraparound, selected-hardware mismatch, truncation, aliases and failure atomicity.
+No hardware execution, flash, native scheduler route activation or player change.
+Artifacts `/private/tmp/c3-composite-*`; details in scheduler_callback_composition.md.
+
+## Native ACL capture candidate — 2026-11-14
+
+PASS: complete receiver host gate; strict-warning ASan/UBSan lifecycle, copied-
+image/native-OFF, engine and ACL-source suites; normal/diagnostic default builds;
+separate enabled retained RT build.6250 decoder cases verify native field
+assembly, stale metadata rejection/replacement and failure preservation. Native
+OFF preserves caller state/output without executing the machine-call path.
+
+Direct placement audit of reader+SDK critical wrappers passes:74 ELF functions,
+9754 summed function bytes, six pinned ROM targets, no unresolved indirect sites
+in that selected ELF graph. Original ROM internals/error paths remain separate
+qualification work. RV32 fixed context1832B/output904B. Compiler own frames:
+reader80B, output guard176B, pure decoder192B, task prepare288B. No aggregate ISR
+stack/WCET claim or stack-size change. The initial enabled link found a missing
+task identity-capture dependency; CMake now requires it and the enabled build
+passes. No native read, flash, route install, RF change or hardware crash test.
+Artifacts `/private/tmp/c3-acl-native-capture-*`, `/private/tmp/c3-native-capture-*`.
+
+## ISR entry delivery / post-start barrier — 2026-11-14
+
+PASS: strict-warning ASan/UBSan entry/dispatcher tests; receiver host gate; normal
+and diagnostic default builds; enabled retained RT link. ISR-delivery direct
+placement audit:24 ELF functions/2082 summed bytes, no unresolved indirect/ROM
+targets in that selected graph. Own frames48B adapter/80B delivery/128B dispatch/
+112B timer apply/64B completion; dispatcher24B/mailbox28B, no aggregate stack claim.
+Tests cover mailbox merge/retention, busy/held delivery, stale/aliased/failing
+handoff, blocked callbacks/timers, completion identity and saturation. Focused
+regressions also preserve outstanding programmer leases and require post-start
+inspection for a null callback. No native kick/skip, flash or route installation.
+Artifacts `/private/tmp/c3-entry-delivery-*`; hardware behavior remains untested.
+
+## Kick getter candidate / skip producer normalization — 2026-11-15
+
+PASS: strict-warning ASan/UBSan kick classifier/OFF, dispatcher, observer and
+engine tests; complete receiver host gate; normal/diagnostic default builds;
+enabled retained RT link.65536 byte pairs,1680 sparse non-head plus224 head/
+adjacent-survivor normalization cases, exact tail/survivor lease/pop regression
+across all16 ring positions. Wrong producer/unrelated mutations remain refused.
+Direct poll placement:41 ELF functions/4244 summed bytes, no ROM/unresolved
+indirect targets in that selected graph. Own poll/ready frames48B; getter adapter
+16B. Original archive/member hashes and linked getter/updater same-byte behavior
+were checked. No native getter/skip executed, no flag clear, flash or route install.
+Artifacts `/private/tmp/c3-kick-*`; successor-scope integration remains incomplete.
+
+## Completion-scope update — 2026-11-15
+
+Programmer-completion same-cookie successor scope is implemented and host-tested.
+The old programmer/backing lease remains held until a separate retirement receipt;
+one successor is allowed only after arbiter removal. Native callback invocation,
+per-retirement skip capture and global scheduler installation remain pending.
+Normal, diagnostic and opt-in retained builds pass; frame begin/end direct IRAM
+closure passes (33 ELF functions, pinned ROM memset). No firmware was flashed.
+See [current status](status.md) for qualification limits.
+
+## Completion driver update — 2026-11-15
+
+Capture/scope/invoke/capture/close is implemented with preallocated command state.
+Default-OFF `C3_CIS_RE_SCHED_RT_FRAME` adds the distinct a0/a1/a2 ISR adapter;
+RT clock/placement and a separately qualified native verifier are mandatory.
+Completion claims persist through callback return and clear only at exact native
+retirement. No native capture/skip interception, hook or global handover is
+installed. Host/sanitizer gates and three builds pass; direct IRAM placement
+passes with five unresolved indirect sites, so complete ISR qualification is
+still pending. See [driver contract](reverse_engineering/scheduler_frame_driver.md). Nothing flashed.
+
+## Programmer capture / retirement update — 2026-11-15
+
+`C3_CIS_RE_SCHED_PROGRAM_CAPTURE` adds default-OFF read-only, double-sampled
+software/hardware queue capture. Requires C3 RT clock/placement and independently
+qualified source/awake/exclusion verifier; installs no route. Frame commands now
+remain pending until `c3_sched_frame_retire` verifies an exact per-entry pop/skip
+receipt for the original completion ticket and held backing. No aggregate scan
+receipt, callback return or elapsed time permits reuse. Native interception and
+runtime verifier wiring remain pending. Focused sanitizers, full host gate and
+normal/diagnostic/enabled builds pass; direct placement passes with unresolved
+verifier/ISR qualification. No native queue writes or flashing. See
+[capture/retirement contract](reverse_engineering/scheduler_program_capture.md).

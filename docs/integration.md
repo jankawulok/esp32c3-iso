@@ -1,5 +1,84 @@
 # API and integration
 
+## Frozen route-publication mechanism — 2026-11-16
+
+Implemented a full-image handoff transaction and default-OFF native task pointer
+publisher. New-table readback precedes explicit frozen activation (timer-owner
+completion and entry binding), resolving the bootstrap ordering dependency.
+Every post-store failure retains ownership/storage and stops; no rollback or
+producer resume. Logical idle staging does not relax existing INIT/runtime owner
+checks. Actual lifecycle/activation providers, reset/wake and hardware qualification
+remain open; no player caller or flash. See [implementation and limits](reverse_engineering/scheduler_route_handoff.md).
+
+
+## Full-table route staging and fail-stop integration — 2026-11-15
+
+Added complete read-only table capture (default OFF), original-address catalog
+decode, and full38-route candidate staging/verification preserving595 other
+words. Core-only whitelist stays unchanged. Fixed silent ownership-failure
+returns in native slice/runtime thunks; they now stop instead of letting
+controller callers continue. Focused sanitizers and host gate pass; no flash
+or native execution. Pointer takeover, proof providers and hardware qualification
+remain open. See [contracts and remaining work](reverse_engineering/scheduler_route_bundle.md).
+
+
+## All-entry adapter batch — 2026-11-15
+
+Implemented targets for all34 pinned core slots plus four programmer
+prerequisites, with explicit bounded profiles and default-OFF native switches.
+Full host gate and normal/diagnostic/enabled builds pass; forced retained relink
+and selected direct placement audit pass. Native binding/proof providers,
+atomic takeover, reset/wake and hardware qualification remain open. Hook860 is
+separately gated pending baseline proof; catalog completeness is address coverage
+only. No flash or native execution. See [batch evidence and limits](reverse_engineering/scheduler_all_entries.md).
+
+
+## Insertion/conflict/retry native composition — 2026-11-15
+
+Implemented disabled ROM-profile IP+6b0 insertion and IP+6a0 conflict entries,
+refusal-time coarse writeback, publication/head-timer/retry/SW-request service.
+Corrected duplicate-cookie preflight and start-callback timer-rearm restriction;
+known start/alarm/frame retries now retain existing physical leases. Focused
+sanitizers, full host gate and normal/diagnostic/enabled builds pass. Direct code
+placement passes;22 indirect sites and full runtime qualification remain open.
+No routes installed, native calls/traps executed or firmware flashed.
+See [scope, evidence and remaining gates](reverse_engineering/scheduler_insert_entry.md).
+
+
+## Arbiter removal native composition — 2026-11-15
+
+Implemented disabled IP+6b8 removal thunk, model/publication/confirmed timer
+service and separate opt-in task-excluded clock/timer support. Focused sanitizer
+fixtures pass, including removal inside the start callback with programmer lease
+retained. Full host gate and normal/diagnostic/ISR-enabled/task-enabled builds
+pass. Direct placement passes (17 indirect sites remain unqualified).
+Native failures trap instead of returning a fabricated0/2. No trap,
+native route installation, hardware execution or flash performed.
+See [scope, evidence and remaining work](reverse_engineering/scheduler_remove_entry.md).
+
+
+## Slice native entry/service composition — 2026-11-15
+
+Implemented seven default-OFF native slice wrappers, staged model/publication/
+restart service, and separately opt-in saved-MIE task publication support.
+Full host gate, focused sanitizers and normal/diagnostic/enabled builds pass.
+Selected direct code placement passes;16 indirect sites and aggregate ISR/task
+execution remain unqualified. No routes installed, native execution or flash.
+See [implementation and exact limits](reverse_engineering/scheduler_slice_entry.md).
+
+
+## Backend/runtime integration — 2026-11-15
+
+Added owned end/skip retirement, kick service, arbiter and alarm/planner/slice
+publication, ISR callback composition, runtime orchestration and a pre-packer
+backing guard. All new native paths remain default OFF and uninstalled; no flash
+or native execution. Focused ASan/UBSan tests, full host gate and all three firmware builds pass.
+Direct runtime placement passes;27 indirect sites remain unqualified.
+Raw API adapters, atomic full
+route takeover and native reset/wake integration remain programming work.
+See [implementation, evidence and exact remaining scope](reverse_engineering/scheduler_backend_runtime.md).
+
+
 Public application API: `esp_ble_iso_common_api.h` from ESP-IDF. `c3_native_receiver.h` and related attachment/profile/session helpers supply the current backend integration; they are component extensions, not Espressif APIs. Internal `c3_*` headers contain recovered controller ABI and must remain version-pinned.
 
 Current common/BIG API subset supports receiver initialization, callback registration, one selected receive channel or the admitted experimental BIS1/BIS2 pair, sync/termination and receive data-path operations. All 21 official header symbols are defined; only eight are functional within the admitted receiver subset. Other functions return unsupported errors. This is not full ISO feature coverage. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_unsupported.c` and `docs/reverse_engineering/native_iso_api_plan.md` for exact contracts.
@@ -753,3 +832,377 @@ See [design and ownership sequence](reverse_engineering/prequeued_fallback.md).
 native receipts and100-byte source identity. Add `--first-rx` for intentional
 loss, or `--success-first` for first delivery with no-radio tail, and `--bis 2`
 when selecting BIS2. A passing probe is not a continuous-stereo quality gate.
+
+
+## 2026-10-22 — Repeated fallback and leading ACL margin diagnostic
+
+Repeated first/third groups and remaining-copy single jobs are default OFF.
+Both native nodes require exact retirement/absence before reuse; never-published
+late requests can retry only with no native calls/references/publication.
+Baseline repeated groups passed bounded ownership checks but failed stereo
+quality (rightPLC350/2001 at5000HUS lead).3500HUS lead also worsened channel
+admission. No dropout fix claimed.
+
+Experimental `C3_CIS_RE_ACL_STREAM_SETUP_HUS=2000` reduces only the leading ACL
+margin to1ms (default2500HUS=1.25ms; trailing margin/native duration unchanged).
+First hardware run FAILED native lifetime after~16s audio:3011started/3009retired,
+two accepted nodes uncertain; stop_refused0,no observed baseband assert/reset.
+User heard fewer dropouts before stop. Do not use reduced margin for normal
+playback or reduce the other side yet. Native ownership retained after failure.
+Added cancellation/start/retirement fault receipts; no stop-permission relaxation.
+H4 instructions rechecked: independent hardware-reference checks and conditional
+record copying confirmed; H4 abort semantics remain unknown. Host receiver gate
+and focused admission sanitizer test PASS. Details and hashes:
+[prequeued fallback investigation](reverse_engineering/prequeued_fallback.md).
+
+
+Correction to preceding margin report: the2000HUS preflight still encountered a
+2500HUS final submission check. Those were mixed-policy tests, NOT effective1ms
+clearance tests. Their failure/listening changes cannot be attributed to1ms.
+Final stream admission now shares the configured setup/tail guards. User-requested
+1000/1000HUS (500us each) bounded test is separate. `before_anchor` only consumes
+the protected start as cutoff; trailing clearance is not independently qualified.
+Second mixed-policy run retired3998/3998nodes but failed audio quality (PLC74/1666,
+output_drop1). Defaults remain2500/2500HUS. See detailed investigation.
+
+
+## 2026-10-22 — Working500us baseline and queue-attributed handoff
+
+User selected500us per side as the controller-stream working baseline (defaults
+`ACL_STREAM_SETUP_HUS=1000`, `ACL_STREAM_TAIL_HUS=1000`). Native ACL duration,
+3075HUS publication guard and global-stop ownership unchanged. Before-anchor
+admission only directly exercises leading clearance, not a post-ACL guard.
+
+Read-only Ghidra/objdump recovered native completion by queue callback/token,
+followed by exact validity/count/consumer pop. A next own tail may prepare before
+the previous reservation ends. Added default-off `ACL_STREAM_PAIR_DEFER`: hold
+that own tail without RF until exact first retirement; skip without RF after a
+good first, resume only with checked lead after a miss, or retire an unprogrammed
+late tail with a missing receipt. Foreign ownership still faults. Atomic RX faults
+now reach owner so the diagnostic cannot silently stall. Fixed a native-return
+register lifetime bug in the new held-tail release helper; checked emitted code.
+
+Non-injected20s:3941/3941native starts/retirements,2595deliveries,good1959/632,
+clean restoration; audio quality FAIL (PLC42/1368 of2000frames,output_drop1).
+Forced-first-loss20s:4002/4002native starts/retirements,1994fallback recoveries,
+4failed pairs,clean restoration; second BIS starvation remains. Neither corrected
+run exercised a held tail, so that branch still needs a successful live receipt.
+User reports longer undistorted periods. No long-run/stereo-quality pass claimed.
+REA tools now connected but reject C3 ET_REL/soft-float ET_EXEC; direct read-only
+Ghidra used with explicit provenance. [Evidence/design](reverse_engineering/deferred_bis_handoff.md).
+
+Listening duration `ACL_STREAM_SECONDS` is1..120(default20); intentional loss OFF.
+Normal public ISO/BAP backend remains ACL-idle; controller-stream is experimental.
+
+
+## Experimental C3 I2S clock discipline
+
+The optional BIS player clock path is independent of ISO-header compatibility.
+Build flags (defaultOFF): C3_CIS_RE_I2S_FRACTIONAL requires I2S_AUTO_RATE;
+C3_CIS_RE_I2S_RATE_CENTER additionally requires fractional mode. Automatic mode
+requires the existing presentation-start/observer/twoDMA/one-prebuffer profile
+and zero fixed READY-state ppm calibration. C3 source/ownership audit must pass;
+there is no automatic fallback to live public-divider writes on an invariant
+failure. Only the sole output task writes the C3 fractional word; DMA callbacks
+remain record-only. Private register definitions are pinned to the SDK/C3.
+
+The qualified short listening profile has16ms SDU recovery and30ms BASE delay,
+48kHz stereo100B/channel, existing two240sample DMA descriptors, +12dB/unity.
+Timestamped startup waits for one complete consecutive lookahead PCM frame,
+without shifting that frame's presentation target. After each complete write,
+a bounded producer wait avoids inserting silence merely because the software
+queue is momentarily empty. This does not add a permanent10ms delay or alter
+the official ISO API. It may skip stale initial frames to start a fresh epoch.
+Genuine output chronology faults still freeze correction and require controlled
+owner recovery; do not force reuse. Electrical edge/acoustic synchronization
+and extended stability remain unqualified. Details: i2s_fractional_actuator.md.
+
+### Scheduler route diagnostics (development only)
+
+`C3_CIS_RE_SCHED_ROUTE_SNAPSHOT=ON` enables advisory task-only capture. The
+existing controller-RX diagnostic logger emits it once per boot; this flag alone
+does not enable that experimental lane. Keep it OFF in normal player builds.
+Capture records table identities, timer setter and46 IP offset/target rows.
+It performs no calls through captured pointers and no native table writes.
+
+Compare a complete serial capture offline with the original-artifact audit JSON:
+
+```sh
+python3 tools/check_scheduler_routes.py --capture SERIAL_LOG --routes ROUTES_JSON \
+  --elf LINKED_PLAYER_ELF --nm PATH_TO_RISCV_NM
+```
+
+Generate `ROUTES_JSON` with `tools/audit_scheduler_routes.py` using the pinned
+original IP object and ROM ELF. Keep artifacts outside the repository. The
+comparison labels installed overrides; MATCH is not authorization to intercept
+or replace a route. Actual native callback serialization/timer handover remains
+unimplemented and the replacement remains inactive.
+
+### Private scheduler producer adapter (not active controller routing)
+
+`c3_sched_bridge_admit_native` accepts a caller-stabilized native common-prefix
+snapshot with independently established family/cookie and controller time. Keep
+its returned requested metadata and effective timing in a separate fixed record
+for each event key; never overwrite a predecessor record when its cancellation
+callback reinserts the same source node. The explicit predecessor key is accepted
+only for the current cancellation callback's same-cookie/family successor.
+
+`c3_sched_bridge_callback_select` checks exact callback ownership before returning
+its raw target/cookie. It neither calls that target nor writes native state.
+Null targets still require modeled callback completion. Bridge/private headers
+are implementation APIs, not additions to the official public ISO header.
+Native producer routes, timestamp/list writeback, retry and actual dispatch
+execution are not installed. Do not enable runtime interception on build success.
+
+### Private scheduler writeback seam (not installed)
+
+`c3_sched_writeback_plan/commit` can apply the admitted coarse timestamp to an
+exclusively caller-owned ordinary RAM node. Commit verifies the entire original
+36-byte prefix, exact identity, pending ownership, revision/epoch and future
+preparation phase. Only+4..7 can change. A plan is not permission to touch a live
+native node: verified serialization, node lifetime and actual timer handover are
+external prerequisites. The software owner state cannot prove them. This code
+is disconnected from controller hooks; do not wire it into an ISR on build
+success. It performs no list/timer changes or callback execution.
+
+`c3_sched_owned_remove` gates removal from the component calendar, returning
+pending-head timer intent without writing native lists/timers. Refused writeback
+retains existing component admission; never automatically fall back to native
+insertion or recycle an uncertain programmer record.
+
+### Private timer readback adapter
+
+`c3_sched_timer_readback_matches` compares supplied raw observations with a
+recovered setter target, including rwip_env+4 sleep coupling. The new transfer
+begin/complete readback wrappers derive disabled status from that observation;
+other quiescence and route checks remain mandatory. These routines perform no
+hardware reads/writes. Do not construct complete/stable samples or quiescence
+flags as a substitute for native capture, serialization and IRQ evidence.
+Actual native timer handover remains unimplemented and inactive.
+
+### Private timer command service (no native backend)
+
+`c3_sched_timer_service_apply` accepts internal now/set/read service callbacks
+and one preallocated command record unique to its timer owner. It validates
+fresh time/calendar/epoch before set and confirms raw readback plus fresh state
+afterward. Any unconfirmed post-set outcome latches uncertainty in command and
+owner; do not reset those records to retry. Serialize the entire call and driver
+callbacks against producer/IRQ changes. These component service signatures do
+not declare native ABIs; the native driver and live route handover are absent.
+
+### Default-off native timer backend
+
+`C3_CIS_RE_SCHED_NATIVE_TIMER` defaults OFF and is not used by the player. Its
+experimental task-only binding requires C3 ECO3+, route capture, actual externally
+verified component ownership and a separately qualified readback service. It
+calls the SDK setter symbol with the recovered raw register convention and
+refuses a different installed setter. It neither installs routes nor establishes
+serialization/ownership. There is no MMIO readback implementation or automatic
+activation. Do not enable native timer calls merely because this code compiles.
+
+### Read-only timer operand experiment
+
+`C3_CIS_RE_SCHED_TIMER_MMIO_READBACK` independently enables a task-only readback
+experiment; default OFF. It reads the pinned timer operands and sleep mirror
+twice, accepts equal complete observations, and writes no device register. No
+player call is installed. Keep controller-awake and exclusive access externally
+proven before a hardware experiment. Read semantics remain unqualified; equal
+samples do not establish IRQ quiescence, ownership or valid handover. Supplying
+this callback to the native service context does not make takeover qualified.
+
+### Private alarm core
+
+`c3_sched_alarm` is a separate fixed-storage task/offline core for native coarse
+alarms. It does not use the HUS preparation setter. Keep popped callback records
+until exact completion, including when that callback inserts a same-cookie
+successor. Clear-last does not imply a timer-disable command; explicit empty
+program does. These are private implementation APIs; native node/HS timer/IRQ
+routing remains unbound. See reverse_engineering/alarm_scheduler.md for evidence
+and supported subset. No new official ISO application API is required.
+
+### Private planner registry
+
+`c3_sched_plan` provides fixed registration/phase metadata, bounded interval/offset
+search and raw callback/tag selection. These are component operations; they do
+not publish native planner state or establish radio admission. Planner callbacks
+receive raw tag+20, unlike node-pointer event/alarm callbacks. Preserve that
+convention in any future native dispatcher. No native list or callback is
+modified/executed by this module; raw/opaque fields remain component snapshots.
+See reverse_engineering/planner_scheduler.md for ROM versus patched behavior.
+
+## Custom scheduler engine (offline, 2026-11-14)
+
+`c3_sched_engine` is a private fixed-storage task/offline component seam. It is
+compiled with the component but no player route installs it. Keep its engine and
+scratch in persistent preallocated storage. Native callback/HUS/HS execution
+flags default OFF; enabling a compilation flag does not establish ownership or
+ISR safety. The staged IP clone preserves all633words and native programmer/LLD
+routes. It is never published by the image builder.
+
+Use the [engine contract](reverse_engineering/scheduler_engine.md) and
+[retry contract](reverse_engineering/scheduler_retry_bridge.md) for exact receipt,
+current-versus-submitted metadata and native integration limitations. Public
+`esp_ble_iso_common_api.h` behavior is unchanged by this batch.
+
+### Successive scheduler preparation / skip receipts
+
+The engine now uses `c3_sched_bridge_prepare_next`, preserving prior programmer
+leases when a new DUE head supersedes the active arbiter reference. Its ordinary
+pop and state6 skip receipts are separate. The latter can release a proven
+non-head lease, but cannot infer completion from hardware state or the kick flag
+alone. Native pointer publication and live skip invocation remain unimplemented.
+See [start/skip contract](reverse_engineering/start_isr_skip.md).
+
+### Deferred notification coexistence
+
+The scheduler engine can drain an initial bounded deferred pass while another
+active event retains its independent leases. Pending notifications do not block
+next-event preparation or timer planning. Open callback/dispatch and uncertain
+states still serialize incompatible work. Native SW-interrupt request/ack/latching
+is not installed. See [deferred dispatch](reverse_engineering/deferred_dispatch.md).
+
+### Pending scheduler work and timer intents
+
+`c3_sched_dispatch` retains HS/HUS/SW work across busy/reentrant driver calls.
+`run` performs a bounded ordered pass; `apply_timers` separately confirms persistent
+HS/HUS timer intents using supplied engine services. No service/native route is
+bound automatically. Every access is externally serialized; plain work fields
+are not safe for an unmasked ISR/second task. Post-start kick processing remains
+explicitly owed. See [contract](reverse_engineering/scheduler_dispatch.md).
+
+### Default-OFF native entry mailbox
+
+`C3_CIS_RE_SCHED_NATIVE_ENTRY` compiles three tiny C3 IRAM entry thunks plus a
+DRAM mailbox when enabled. Its task-side target API exposes only those own entry
+addresses. It installs no table route, wakes no owner and calls no engine from
+ISR. The mailbox's MIE protocol does not serialize arbitrary engine/task access.
+Native admission, scheduling deadlines and handover remain separate. See
+[entry contract](reverse_engineering/scheduler_native_entry.md).
+
+### Optional scheduler core IRAM placement
+
+`C3_CIS_RE_SCHED_RT_PLACEMENT` places reconstructed core functions in IRAM; it
+defaults OFF and does not activate native entry/service routes. The retained-root
+link audit reports direct code placement separately from unresolved supplied
+callbacks. The live retry builder requires caller-preallocated staging; its old
+fail-atomic task wrapper must not be used on the ISR path. The fixed engine now
+uses9776bytes including3504bytes of retry workspace. See
+[placement/stack contract](reverse_engineering/scheduler_rt_placement.md).
+
+### Experimental ISR clock candidate
+
+`C3_CIS_RE_SCHED_RT_CLOCK` defaults OFF and requires C3/core RT placement. Task-side
+prepare/bind checks same-image expected clock/OSI routes; the resulting reader
+requires ISR context, MIE exclusion and separate live timer-owner epochs. It
+never upgrades the old task-only setters/readbacks/callback helper. Actual source,
+controller lifetime/awake proof and composite contexts remain integration work.
+See [private contract](reverse_engineering/scheduler_rt_clock.md). No public ISO
+header/API change was made.
+
+## Experimental ISR timer services (2026-11-14)
+
+`C3_CIS_RE_SCHED_RT_TIMERS` defaults OFF and requires RT_CLOCK/RT_PLACEMENT.
+Task-only binding produces HS/HUS service tables sharing fixed148-byte state.
+It does not install routes, run the dispatcher or transfer controller ownership.
+Do not combine the new context with old task-only adapters by casting pointers.
+Callback/backing, native owner wiring, awake/lifetime, stack and hardware echo
+qualification remain prerequisites. See [timer contract](reverse_engineering/scheduler_rt_timers.md).
+
+## Callback ownership check (2026-11-14)
+
+`c3_sched_callback_owner_matches` may run inside a serialized engine driver's
+invocation to check the exact modeled callback identity and copied operands.
+It does not replace the native gate's external context verifier and must not be
+used alone to authorize native execution. Planner callbacks are unsupported by
+this engine-specific check. No existing player/default driver calls it.
+
+## ACL source/programmer evidence (2026-11-14)
+
+Private `c3_sched_acl_source_matches` and `c3_sched_acl_publication_matches`
+consume copied ACL timing/environment/software/hardware evidence only. They do
+not capture native state or grant a backing lease. Their epoch argument must be
+independently valid for the observation scope; a stored ticket is insufficient.
+Combine with engine callback identity checks, protected native lifetime/entry
+verification and independent publication/retirement receipts before execution.
+No default player/runtime path uses these helpers. See
+[ACL source contract](reverse_engineering/scheduler_acl_source.md).
+
+## Callback composition and lifecycle observer (2026-11-14)
+
+Private `c3_sched_callback_acl_matches` combines modeled callback ownership with
+ACL producer evidence and rejects other registry families. Publication observation
+selects the hardware slot from the software-queue delta. Neither creates a lease
+or authorizes native invocation. The existing opt-in ACL epoch observer now also
+wraps installed constructor/cleanup linker references; default remains OFF.
+A lifecycle epoch is still an observation, not serialization or lifetime proof.
+See [route coverage and remaining limits](reverse_engineering/scheduler_callback_composition.md).
+
+## Experimental native ACL capture (2026-11-14)
+
+`C3_CIS_RE_SCHED_ACL_CAPTURE` defaults OFF. It requires C3, RT clock/placement,
+ACL epoch observation and the existing task identity capture. Its task-only
+prepare binds independently expected same-image targets and the separate
+allocation ticket; its reader requires ISR context/MIE clear and current engine
+callback ownership. It installs no native route and supplies no callback driver.
+Context1832B/output904B are caller-preallocated; no real-time heap usage.
+
+The allocation ticket changes only during constructor/cleanup wrappers; the
+broad observer still changes on frame/arbiter operations. Neither is a lock or
+proof of complete reset/deinit coverage. See
+[native capture contract](reverse_engineering/scheduler_acl_capture.md).
+
+## Entry delivery and post-start completion (2026-11-14)
+
+Private mailbox delivery can feed the component dispatcher under external full
+serialization. `C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY` separately enables an uncalled
+ISR/MIE-clear candidate requiring native entry plus RT clock/placement. It does
+not execute callbacks, service timers, acknowledge IRQs or install any route.
+
+Dispatcher callers must now finish the independently verified native post-start
+kick/skip work and acknowledge its exact ticket/serial before more callbacks or
+timer setters can run. Posts remain allowed while held. Synthetic test completion
+is not a native implementation. See [contract](reverse_engineering/scheduler_entry_delivery.md).
+
+## Native post-start getter candidate (2026-11-15)
+
+`C3_CIS_RE_SCHED_RT_KICK` defaults OFF and requires C3 RT clock/placement. Its
+explicit ISR/MIE-clear poll validates the current pending ticket/serial and
+samples the native byte getter twice. Stable zero completes the component
+barrier; stable nonzero returns SKIP_PENDING without clearing the flag or calling
+skip. No automatic caller or route installation exists. Nonzero handling needs
+frame-completion successor scope and exact per-retirement evidence first.
+See [contract](reverse_engineering/scheduler_kick_service.md).
+
+## Completion-scope update — 2026-11-15
+
+Programmer-completion same-cookie successor scope is implemented and host-tested.
+The old programmer/backing lease remains held until a separate retirement receipt;
+one successor is allowed only after arbiter removal. Native callback invocation,
+per-retirement skip capture and global scheduler installation remain pending.
+Normal, diagnostic and opt-in retained builds pass; frame begin/end direct IRAM
+closure passes (33 ELF functions, pinned ROM memset). No firmware was flashed.
+See [current status](status.md) for qualification limits.
+
+## Completion driver update — 2026-11-15
+
+Capture/scope/invoke/capture/close is implemented with preallocated command state.
+Default-OFF `C3_CIS_RE_SCHED_RT_FRAME` adds the distinct a0/a1/a2 ISR adapter;
+RT clock/placement and a separately qualified native verifier are mandatory.
+Completion claims persist through callback return and clear only at exact native
+retirement. No native capture/skip interception, hook or global handover is
+installed. Host/sanitizer gates and three builds pass; direct IRAM placement
+passes with five unresolved indirect sites, so complete ISR qualification is
+still pending. See [driver contract](reverse_engineering/scheduler_frame_driver.md). Nothing flashed.
+
+## Programmer capture / retirement update — 2026-11-15
+
+`C3_CIS_RE_SCHED_PROGRAM_CAPTURE` adds default-OFF read-only, double-sampled
+software/hardware queue capture. Requires C3 RT clock/placement and independently
+qualified source/awake/exclusion verifier; installs no route. Frame commands now
+remain pending until `c3_sched_frame_retire` verifies an exact per-entry pop/skip
+receipt for the original completion ticket and held backing. No aggregate scan
+receipt, callback return or elapsed time permits reuse. Native interception and
+runtime verifier wiring remain pending. Focused sanitizers, full host gate and
+normal/diagnostic/enabled builds pass; direct placement passes with unresolved
+verifier/ISR qualification. No native queue writes or flashing. See
+[capture/retirement contract](reverse_engineering/scheduler_program_capture.md).

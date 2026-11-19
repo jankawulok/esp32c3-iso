@@ -132,5 +132,33 @@ int main(void)
     assert(!memcmp(&s,&saved,sizeof s));
     requests(r,10000);
     assert(c3_iso_scheduler_load_workspace(&s,2,r,7,NULL,0,7000,2875,&scratch));
+    /* Recovered arbiter wake timer is distinct from insertion lead. */
+    c3_iso_timer_target_t timer;
+    assert(c3_iso_scheduler_native_timer_target(100,200,false,0,0,3,&timer));
+    assert(timer.coarse==UINT32_MAX && timer.fine==0);
+    assert(c3_iso_scheduler_native_timer_target(100,200,true,103,100,3,&timer));
+    assert(timer.coarse==100 && timer.fine==600);
+    assert(c3_iso_scheduler_native_timer_target(100,200,true,104,0,3,&timer));
+    assert(timer.coarse==101 && timer.fine==0);
+    assert(c3_iso_scheduler_native_timer_target(100,200,true,102,624,3,&timer));
+    assert(timer.coarse==100 && timer.fine==600);
+    assert(c3_iso_scheduler_native_timer_target(0x0fffffff,600,true,0,400,0,&timer));
+    assert(timer.coarse==0 && timer.fine==400);
+    assert(c3_iso_scheduler_native_timer_target(100,0,true,100+0x07fffffeu,0,0,&timer));
+    assert(timer.coarse==100+0x07fffffeu && timer.fine==0);
+    assert(c3_iso_scheduler_native_timer_target(100,0,true,100+0x07ffffffu,0,0,&timer));
+    assert(timer.coarse==100 && timer.fine==400);
+    c3_iso_timer_target_t saved_timer=timer;
+    assert(!c3_iso_scheduler_native_timer_target(100,625,true,104,0,3,&timer));
+    assert(!memcmp(&timer,&saved_timer,sizeof timer));
+    assert(!c3_iso_scheduler_native_timer_target(100,0,true,104,625,3,&timer));
+    assert(!memcmp(&timer,&saved_timer,sizeof timer));
+    /* Sweep all fine-time rollover positions and extreme preparation delays. */
+    for(unsigned fine=0;fine<625u;++fine)for(unsigned delay=0;delay<=255u;delay+=255u) {
+        assert(c3_iso_scheduler_native_timer_target(0x0fffffff,fine,true,
+            (0x0ffffffeu+delay)&0x0fffffffu,0,(uint8_t)delay,&timer));
+        uint64_t minimum=(C3_ISO_SCHED_WRAP-625u+fine+400u)%C3_ISO_SCHED_WRAP;
+        assert((uint64_t)timer.coarse*625u+timer.fine==minimum);
+    }
     puts("iso_scheduler: PASS");return 0;
 }

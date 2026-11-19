@@ -7,6 +7,7 @@
 #define DRAM_ATTR
 #endif
 static DRAM_ATTR c3_acl_epoch_t shared=C3_ACL_EPOCH_INITIALIZER;
+static DRAM_ATTR c3_acl_epoch_t lifetime=C3_ACL_EPOCH_INITIALIZER;
 static void EPOCH_IRAM transition(c3_acl_epoch_t *s,bool enter)
 {
     if(!s)return;
@@ -31,3 +32,7 @@ bool EPOCH_IRAM c3_acl_epoch_read(const c3_acl_epoch_t *s,uint32_t *ticket)
 void EPOCH_IRAM c3_acl_epoch_transition_begin(void){c3_acl_epoch_begin(&shared);}
 void EPOCH_IRAM c3_acl_epoch_transition_end(void){c3_acl_epoch_end(&shared);}
 bool EPOCH_IRAM c3_acl_epoch_current(uint32_t *ticket){return c3_acl_epoch_read(&shared,ticket);}
+
+void EPOCH_IRAM c3_acl_lifetime_transition_begin(void){c3_acl_epoch_begin(&lifetime);}
+void EPOCH_IRAM c3_acl_lifetime_transition_end(void){c3_acl_epoch_end(&lifetime);}
+bool EPOCH_IRAM c3_acl_lifetime_current(uint32_t *ticket){return c3_acl_epoch_read(&lifetime,ticket);}

@@ -64,6 +64,12 @@ int main(void)
     candidate.bis2_base.subgroup_index--;
     candidate.bis2_base.frame_bytes=120;
     assert(!c3_bis_profile_dual_select(&info,&candidate,120,pair));
+    candidate.bis1_base.frame_bytes=120;
+    assert(c3_bis_profile_dual_select(&info,&candidate,120,pair));
+    assert(pair[0].sdu_bytes==120 && pair[1].sdu_bytes==120);
+    assert(c3_bis_profile_airtime_fits(&pair[0],750,24));
+    assert(!c3_bis_profile_dual_select(&info,&candidate,119,pair));
+    candidate.bis1_base.frame_bytes=100;
     candidate.bis2_base.frame_bytes=100;candidate.bis2_base.presentation_delay_us++;
     assert(!c3_bis_profile_dual_select(&info,&candidate,100,pair));
     candidate.bis2_base.presentation_delay_us--;

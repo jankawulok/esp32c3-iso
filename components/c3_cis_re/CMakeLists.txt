@@ -111,7 +111,7 @@ option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll c
 idf_component_register(
     SRCS "c3_sync_probe.c" "c3_dtm_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES bt spi_flash
+    PRIV_REQUIRES bt spi_flash esp_hal_i2s
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
 
@@ -847,7 +847,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_PCM_PREBUFFER_FRAMES=${C3_CIS_RE_PCM_PREBUFFER_FRAMES}
     C3_CIS_RE_I2S_DMA_BUFFERS=${C3_CIS_RE_I2S_DMA_BUFFERS})
 if(C3_CIS_RE_I2S_PLAYBACK)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_pcm_output.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_pcm_output.c" "c3_bis_pcm_tracking.c" "c3_bis_playout_model.c" "c3_bis_i2s_rate_plan.c")
     idf_component_get_property(c3_i2s_lib esp_driver_i2s COMPONENT_LIB)
     idf_component_get_property(c3_gpio_lib esp_driver_gpio COMPONENT_LIB)
     target_link_libraries(${COMPONENT_LIB} PUBLIC ${c3_i2s_lib} ${c3_gpio_lib})
@@ -981,7 +981,7 @@ if(C3_CIS_RE_SPLIT_RESERVATION_PROBE)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation_probe.c")
 endif()
 target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation.c")
-target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler.c" "c3_iso_arbiter_shadow.c" "c3_sched_events.c" "c3_sched_bridge.c" "c3_sched_programmer.c" "c3_sched_native_event.c" "c3_sched_timer_owner.c" "c3_sched_routes.c" "c3_sched_writeback.c" "c3_sched_timer_readback.c" "c3_sched_timer_service.c" "c3_sched_timer_native.c" "c3_sched_alarm.c" "c3_sched_plan.c" "c3_sched_slice.c" "c3_sched_slice_entry.c" "c3_sched_slice_service.c" "c3_sched_slice_entry_native.c" "c3_sched_route_image.c" "c3_sched_callback_native.c" "c3_sched_callback_owner.c" "c3_sched_acl_source.c" "c3_sched_acl_capture.c" "c3_sched_engine.c" "c3_sched_remove_service.c" "c3_sched_remove_native.c" "c3_sched_program_observe.c" "c3_sched_arb_native.c" "c3_sched_insert_service.c" "c3_sched_insert_native.c" "c3_sched_alarm_service.c" "c3_sched_alarm_native.c" "c3_sched_plan_native.c" "c3_sched_retry.c" "c3_sched_dispatch.c" "c3_sched_entry.c" "c3_sched_entry_delivery.c" "c3_sched_kick.c" "c3_sched_frame.c" "c3_sched_frame_native.c" "c3_sched_program_capture.c" "c3_sched_program_finish.c" "c3_sched_finish_native.c" "c3_sched_publication.c" "c3_sched_publication_native.c" "c3_sched_callback_irq.c" "c3_sched_engine_native.c" "c3_sched_runtime.c" "c3_sched_runtime_native.c" "c3_sched_program_guard.c" "c3_sched_aux_publication.c" "c3_sched_aux_native.c" "c3_sched_entry_native.c" "c3_sched_rt_clock.c" "c3_sched_rt_timers.c")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_RESERVATION_PROBE=$<BOOL:${C3_CIS_RE_SPLIT_RESERVATION_PROBE}>)
 
 option(C3_CIS_RE_SPLIT_RESERVATIONS "Experimental per-opportunity native reservations after first BIG" OFF)
@@ -1163,8 +1163,10 @@ if(C3_CIS_RE_ACL_EPOCH_OBSERVE)
     if(NOT CONFIG_C3_CIS_RE_ACL_TRACE AND C3_CIS_RE_ACL_BIS_SINGLE_PROBE)
         message(FATAL_ERROR "Epoch-only ACL callbacks do not combine with single-ACL callback probe")
     endif()
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch_hooks.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch_hooks.c" "c3_acl_lifecycle_epoch_hooks.c")
     target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=r_lld_con_start_eco" "-Wl,--wrap=r_lld_con_cleanup"
+        "-Wl,--undefined=__wrap_r_lld_con_start_eco" "-Wl,--undefined=__wrap_r_lld_con_cleanup"
         "-Wl,--wrap=r_lld_con_evt_start_cbk_eco" "-Wl,--wrap=r_lld_con_frm_cbk"
         "-Wl,--wrap=r_sch_arb_insert" "-Wl,--wrap=r_sch_arb_remove"
         "-Wl,--undefined=__wrap_r_lld_con_evt_start_cbk_eco"
@@ -1202,6 +1204,13 @@ if(C3_CIS_RE_ACL_CONTROLLER_NOOP)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_CONTROLLER_NOOP=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_NOOP}>)
+
+option(C3_CIS_RE_ARBITER_RECEIPT_REPLAY "Task-only shadow replay of completed own no-radio receipts" OFF)
+if(C3_CIS_RE_ARBITER_RECEIPT_REPLAY AND NOT C3_CIS_RE_ACL_CONTROLLER_NOOP)
+    message(FATAL_ERROR "Arbiter receipt replay requires existing controller no-op probe")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ARBITER_RECEIPT_REPLAY=$<BOOL:${C3_CIS_RE_ARBITER_RECEIPT_REPLAY}>)
 
 option(C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH "One selected no-radio batch before ACL" OFF)
 if(C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH AND NOT C3_CIS_RE_ACL_CONTROLLER_NOOP)
@@ -1278,6 +1287,10 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC
     C3_CIS_RE_ACL_CONTROLLER_STREAM=$<BOOL:${C3_CIS_RE_ACL_CONTROLLER_STREAM}>)
 
+if(C3_CIS_RE_ARBITER_RECEIPT_REPLAY AND C3_CIS_RE_ACL_CONTROLLER_STREAM)
+    message(FATAL_ERROR "Receipt replay currently supports non-stream no-op task drain only")
+endif()
+
 option(C3_CIS_RE_ACL_STREAM_EARLY_END "End owned streaming RX after first valid packet" OFF)
 if(C3_CIS_RE_ACL_STREAM_EARLY_END AND NOT C3_CIS_RE_ACL_CONTROLLER_STREAM)
     message(FATAL_ERROR "Stream packet-end requires controller stream")
@@ -1316,3 +1329,298 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 option(C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST "Inject payload loss in first RX of bounded fallback probe" OFF)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_DISCARD_FIRST}>)
+
+option(C3_CIS_RE_ACL_STREAM_PAIR_REPEAT "Repeat safely retired prequeued pairs for the bounded20s stream" OFF)
+if(C3_CIS_RE_ACL_STREAM_PAIR_REPEAT AND NOT C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST)
+    message(FATAL_ERROR "Repeated pairs require real first RX and its qualified retirement handoff")
+endif()
+set(C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS "5000" CACHE STRING "Repeated-pair selection lead; native publication guard remains3075HUS")
+if(NOT C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS MATCHES "^(3500|4000|5000|6000)$")
+    message(FATAL_ERROR "Pair selection lead must be3500,4000,5000 or6000HUS")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PAIR_REPEAT=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_REPEAT}>
+    C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS=${C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS})
+
+# Separate from the historical single-event guard switches above. Task admission
+# only; native ACL duration, programmer lead and stop ownership are unchanged.
+set(C3_CIS_RE_ACL_STREAM_SETUP_HUS "1000" CACHE STRING "Experimental controller-stream clearance before ACL")
+if(NOT C3_CIS_RE_ACL_STREAM_SETUP_HUS MATCHES "^(1000|2000|2500)$")
+    message(FATAL_ERROR "Controller stream setup clearance must be1000,2000or2500HUS")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_SETUP_HUS=${C3_CIS_RE_ACL_STREAM_SETUP_HUS})
+
+set(C3_CIS_RE_ACL_STREAM_TAIL_HUS "1000" CACHE STRING "Experimental controller-stream clearance after ACL")
+if(NOT C3_CIS_RE_ACL_STREAM_TAIL_HUS MATCHES "^(1000|2000|2500)$")
+    message(FATAL_ERROR "Controller stream tail clearance must be1000,2000or2500HUS")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_TAIL_HUS=${C3_CIS_RE_ACL_STREAM_TAIL_HUS})
+
+option(C3_CIS_RE_ACL_STREAM_PAIR_DEFER "Hold early tail preparation until exact first queue retirement" OFF)
+if(C3_CIS_RE_ACL_STREAM_PAIR_DEFER AND NOT C3_CIS_RE_ACL_STREAM_PAIR_REPEAT)
+    message(FATAL_ERROR "Deferred tail requires the repeated real-first pair diagnostic")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_PAIR_DEFER=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_DEFER}>)
+
+set(C3_CIS_RE_ACL_STREAM_SECONDS "20" CACHE STRING "Bounded controller stream listening duration")
+if(NOT C3_CIS_RE_ACL_STREAM_SECONDS MATCHES "^[0-9]+$" OR C3_CIS_RE_ACL_STREAM_SECONDS LESS 1 OR C3_CIS_RE_ACL_STREAM_SECONDS GREATER 120)
+    message(FATAL_ERROR "Controller stream duration must be1..120seconds")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_SECONDS=${C3_CIS_RE_ACL_STREAM_SECONDS})
+
+option(C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE "Read-only last64 ACL/BIS boundary receipts" OFF)
+if(C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE)
+    if(NOT C3_CIS_RE_ACL_CONTROLLER_STREAM OR NOT C3_CIS_RE_ACL_EPOCH_OBSERVE OR CONFIG_C3_CIS_RE_ACL_TRACE)
+        message(FATAL_ERROR "Boundary receipts require stream/epoch-only ACL wrappers")
+    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_boundary_trace.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE=$<BOOL:${C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE}>)
+
+option(C3_CIS_RE_I2S_WRITE_TRACE "Build-local pinned I2S copy observer" OFF)
+option(C3_CIS_RE_I2S_PRESENTATION_START "Preload first48k PCM frame and enable I2S at its presentation target" OFF)
+if(C3_CIS_RE_I2S_PRESENTATION_START AND (NOT C3_CIS_RE_I2S_PLAYBACK OR
+   NOT C3_CIS_RE_I2S_DMA_BUFFERS STREQUAL "2" OR NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES STREQUAL "1"))
+    message(FATAL_ERROR "Presentation start requires I2S playback, two DMA buffers and one-frame prebuffer")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_PRESENTATION_START=$<BOOL:${C3_CIS_RE_I2S_PRESENTATION_START}>)
+set(C3_CIS_RE_I2S_START_RATE_PPM "0" CACHE STRING "Fixed initial I2S rate correction, READY state only, in ppm")
+if(NOT C3_CIS_RE_I2S_START_RATE_PPM MATCHES "^-?[0-9]+$" OR
+   C3_CIS_RE_I2S_START_RATE_PPM LESS -100 OR C3_CIS_RE_I2S_START_RATE_PPM GREATER 100 OR
+   (NOT C3_CIS_RE_I2S_START_RATE_PPM STREQUAL "0" AND NOT C3_CIS_RE_I2S_PRESENTATION_START))
+    message(FATAL_ERROR "Initial rate correction requires presentation start and -100..100ppm")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_START_RATE_PPM=${C3_CIS_RE_I2S_START_RATE_PPM})
+option(C3_CIS_RE_I2S_AUTO_RATE "Experimental bounded automatic I2S clock feedback" OFF)
+if(C3_CIS_RE_I2S_AUTO_RATE AND (NOT C3_CIS_RE_I2S_PRESENTATION_START OR
+   NOT C3_CIS_RE_I2S_WRITE_TRACE OR NOT C3_CIS_RE_I2S_START_RATE_PPM STREQUAL "0"))
+    message(FATAL_ERROR "Auto rate requires traced presentation start and zero fixed calibration")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_AUTO_RATE=$<BOOL:${C3_CIS_RE_I2S_AUTO_RATE}>)
+if(C3_CIS_RE_I2S_AUTO_RATE)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_rate_feedback.c" "c3_bis_i2s_fractional.c" "c3_bis_rate_center.c")
+endif()
+if(C3_CIS_RE_I2S_WRITE_TRACE)
+    if(NOT C3_CIS_RE_I2S_PLAYBACK)
+        message(FATAL_ERROR "I2S write tracing requires PCM playback")
+    endif()
+    idf_component_get_property(c3_trace_lib esp_driver_i2s COMPONENT_LIB)
+    idf_component_get_property(c3_trace_dir esp_driver_i2s COMPONENT_DIR)
+    set(c3_trace_copy "${CMAKE_CURRENT_BINARY_DIR}/observed_i2s_common.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${c3_trace_dir}/i2s_common.c" "${CMAKE_CURRENT_LIST_DIR}/tools/instrument_i2s.py")
+    execute_process(COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/tools/instrument_i2s.py"
+        "${c3_trace_dir}/i2s_common.c" "${c3_trace_copy}"
+        RESULT_VARIABLE c3_trace_result ERROR_VARIABLE c3_trace_error)
+    if(NOT c3_trace_result EQUAL 0)
+        message(FATAL_ERROR "I2S observer generation failed: ${c3_trace_error}")
+    endif()
+    get_target_property(c3_trace_sources ${c3_trace_lib} SOURCES)
+    set(c3_trace_new_sources "")
+    set(c3_trace_replaced 0)
+    foreach(c3_source IN LISTS c3_trace_sources)
+        if(c3_source MATCHES "(^|/)i2s_common[.]c$")
+            list(APPEND c3_trace_new_sources "${c3_trace_copy}")
+            math(EXPR c3_trace_replaced "${c3_trace_replaced}+1")
+        else()
+            list(APPEND c3_trace_new_sources "${c3_source}")
+        endif()
+    endforeach()
+    if(NOT c3_trace_replaced EQUAL 1)
+        message(FATAL_ERROR "Expected exactly one reviewed I2S source")
+    endif()
+    set_property(TARGET ${c3_trace_lib} PROPERTY SOURCES "${c3_trace_new_sources}")
+    target_include_directories(${c3_trace_lib} PRIVATE "${c3_trace_dir}")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_i2s_observer.c")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_WRITE_TRACE=$<BOOL:${C3_CIS_RE_I2S_WRITE_TRACE}>)
+
+option(C3_CIS_RE_I2S_FRACTIONAL "Experimental C3 fractional-only I2S actuator" OFF)
+if(C3_CIS_RE_I2S_FRACTIONAL AND NOT C3_CIS_RE_I2S_AUTO_RATE)
+ message(FATAL_ERROR "Fractional actuator requires automatic rate observation")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_FRACTIONAL=$<BOOL:${C3_CIS_RE_I2S_FRACTIONAL}>)
+
+option(C3_CIS_RE_I2S_RATE_CENTER "Experimental15s fixed-point I2S drift learning" OFF)
+if(C3_CIS_RE_I2S_RATE_CENTER AND NOT C3_CIS_RE_I2S_FRACTIONAL)
+ message(FATAL_ERROR "Slow rate centering requires guarded fractional actuation")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_RATE_CENTER=$<BOOL:${C3_CIS_RE_I2S_RATE_CENTER}>)
+
+option(C3_CIS_RE_SCHED_ROUTE_SNAPSHOT "Task-only read-only installed scheduler route capture" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ROUTE_SNAPSHOT=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_SNAPSHOT}>)
+
+option(C3_CIS_RE_SCHED_NATIVE_TIMER "Unqualified task-side native timer service binding; no automatic activation" OFF)
+if(C3_CIS_RE_SCHED_NATIVE_TIMER AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ROUTE_SNAPSHOT))
+ message(FATAL_ERROR "Native timer binding requires C3 and read-only scheduler route snapshot")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_NATIVE_TIMER=$<BOOL:${C3_CIS_RE_SCHED_NATIVE_TIMER}>)
+
+option(C3_CIS_RE_SCHED_TIMER_MMIO_READBACK "Unqualified read-only timer operand probe; no automatic execution" OFF)
+if(C3_CIS_RE_SCHED_TIMER_MMIO_READBACK AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ROUTE_SNAPSHOT))
+ message(FATAL_ERROR "Timer operand probe requires C3 and read-only scheduler route snapshot")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_TIMER_MMIO_READBACK=$<BOOL:${C3_CIS_RE_SCHED_TIMER_MMIO_READBACK}>)
+
+option(C3_CIS_RE_SCHED_NATIVE_CALLBACK "Unqualified task-side native callback seam; no automatic execution" OFF)
+if(C3_CIS_RE_SCHED_NATIVE_CALLBACK AND NOT CONFIG_IDF_TARGET_ESP32C3)
+ message(FATAL_ERROR "Native callback seam requires pinned C3 target")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_NATIVE_CALLBACK=$<BOOL:${C3_CIS_RE_SCHED_NATIVE_CALLBACK}>)
+
+option(C3_CIS_RE_SCHED_NATIVE_ALARM_TIMER "Unqualified task-side native HS alarm binding; no activation" OFF)
+if(C3_CIS_RE_SCHED_NATIVE_ALARM_TIMER AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ROUTE_SNAPSHOT))
+ message(FATAL_ERROR "Native HS binding requires pinned C3 and installed-route observation")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_NATIVE_ALARM_TIMER=$<BOOL:${C3_CIS_RE_SCHED_NATIVE_ALARM_TIMER}>)
+
+option(C3_CIS_RE_SCHED_NATIVE_ENTRY "Unqualified C3 IRAM mailbox entries; no route installation" OFF)
+if(C3_CIS_RE_SCHED_NATIVE_ENTRY AND NOT CONFIG_IDF_TARGET_ESP32C3)
+    message(FATAL_ERROR "Native scheduler mailbox entries require pinned ESP32-C3")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_NATIVE_ENTRY=$<BOOL:${C3_CIS_RE_SCHED_NATIVE_ENTRY}>)
+
+option(C3_CIS_RE_SCHED_RT_PLACEMENT "Place reconstructed scheduler core functions in IRAM; no runtime activation" OFF)
+if(C3_CIS_RE_SCHED_RT_PLACEMENT AND NOT CONFIG_IDF_TARGET_ESP32C3)
+    message(FATAL_ERROR "Scheduler RT placement is qualified for compile/link on pinned C3 only")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_PLACEMENT=$<BOOL:${C3_CIS_RE_SCHED_RT_PLACEMENT}>)
+
+option(C3_CIS_RE_SCHED_RT_CLOCK "Unqualified ISR-only pinned clock binding; no automatic activation" OFF)
+if(C3_CIS_RE_SCHED_RT_CLOCK AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "RT clock requires pinned C3 and scheduler IRAM placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_CLOCK=$<BOOL:${C3_CIS_RE_SCHED_RT_CLOCK}>)
+
+option(C3_CIS_RE_SCHED_RT_TIMERS "Unqualified ISR timer service candidates; no automatic activation" OFF)
+if(C3_CIS_RE_SCHED_RT_TIMERS AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "RT timers require pinned C3, RT clock and core IRAM placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_TIMERS=$<BOOL:${C3_CIS_RE_SCHED_RT_TIMERS}>)
+
+option(C3_CIS_RE_SCHED_ACL_CAPTURE "Unqualified ISR-only read-only ACL capture candidate; no activation" OFF)
+if(C3_CIS_RE_SCHED_ACL_CAPTURE AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT OR NOT C3_CIS_RE_ACL_EPOCH_OBSERVE OR NOT C3_CIS_RE_ACL_IDENTITY_PROBE))
+    message(FATAL_ERROR "ACL ISR capture requires C3, RT placement/clock, lifecycle epoch and existing task identity capture")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ACL_CAPTURE=$<BOOL:${C3_CIS_RE_SCHED_ACL_CAPTURE}>)
+
+option(C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY "Unqualified ISR mailbox-to-dispatcher delivery; no activation" OFF)
+if(C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_NATIVE_ENTRY OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "IRQ entry delivery requires C3, native mailbox entry and RT clock/placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY=$<BOOL:${C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY}>)
+
+option(C3_CIS_RE_SCHED_RT_KICK "Unqualified ISR kick getter/zero-flag completion; no skip or activation" OFF)
+if(C3_CIS_RE_SCHED_RT_KICK AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "ISR kick polling requires C3 and RT clock/placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_KICK=$<BOOL:${C3_CIS_RE_SCHED_RT_KICK}>)
+
+option(C3_CIS_RE_SCHED_RT_FRAME "Unqualified ISR completion adapter; no installation" OFF)
+if(C3_CIS_RE_SCHED_RT_FRAME AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "RT frame requires C3 RT clock and placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_FRAME=$<BOOL:${C3_CIS_RE_SCHED_RT_FRAME}>)
+
+option(C3_CIS_RE_SCHED_PROGRAM_CAPTURE "Unqualified read-only programmer queue capture; no installation" OFF)
+if(C3_CIS_RE_SCHED_PROGRAM_CAPTURE AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "Programmer capture requires C3 RT clock and placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_PROGRAM_CAPTURE=$<BOOL:${C3_CIS_RE_SCHED_PROGRAM_CAPTURE}>)
+
+option(C3_CIS_RE_SCHED_PROGRAM_FINISH "Unqualified owned end/skip backend and exact queue retirement stores" OFF)
+if(C3_CIS_RE_SCHED_PROGRAM_FINISH AND (NOT C3_CIS_RE_SCHED_PROGRAM_CAPTURE OR NOT C3_CIS_RE_SCHED_RT_FRAME))
+    message(FATAL_ERROR "Programmer finish requires capture and native frame adapters")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_PROGRAM_FINISH=$<BOOL:${C3_CIS_RE_SCHED_PROGRAM_FINISH}>)
+
+option(C3_CIS_RE_SCHED_PUBLICATION "Unqualified native root/list publication; no activation" OFF)
+if(C3_CIS_RE_SCHED_PUBLICATION AND (NOT C3_CIS_RE_SCHED_RT_PLACEMENT OR NOT C3_CIS_RE_SCHED_RT_CLOCK))
+    message(FATAL_ERROR "Native publication requires C3 RT clock and placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_PUBLICATION=$<BOOL:${C3_CIS_RE_SCHED_PUBLICATION}>)
+
+option(C3_CIS_RE_SCHED_RT_CALLBACK "Unqualified ISR native a0 callback seam" OFF)
+if(C3_CIS_RE_SCHED_RT_CALLBACK AND (NOT C3_CIS_RE_SCHED_RT_PLACEMENT OR NOT C3_CIS_RE_SCHED_RT_CLOCK))
+    message(FATAL_ERROR "RT callbacks require C3 RT placement and clock")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RT_CALLBACK=$<BOOL:${C3_CIS_RE_SCHED_RT_CALLBACK}>)
+option(C3_CIS_RE_SCHED_ENGINE_NATIVE "Unqualified native callback/publication engine composition" OFF)
+if(C3_CIS_RE_SCHED_ENGINE_NATIVE AND (NOT C3_CIS_RE_SCHED_RT_CALLBACK OR NOT C3_CIS_RE_SCHED_PUBLICATION OR NOT C3_CIS_RE_SCHED_PROGRAM_CAPTURE))
+    message(FATAL_ERROR "Native engine requires RT callbacks, publication and programmer capture")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENGINE_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_ENGINE_NATIVE}>)
+
+option(C3_CIS_RE_SCHED_RUNTIME_NATIVE "Unqualified native runtime and explicit entry binding; no route installer" OFF)
+if(C3_CIS_RE_SCHED_RUNTIME_NATIVE AND (NOT C3_CIS_RE_SCHED_ENGINE_NATIVE OR NOT C3_CIS_RE_SCHED_PROGRAM_FINISH OR NOT C3_CIS_RE_SCHED_RT_KICK OR NOT C3_CIS_RE_SCHED_ENTRY_IRQ_DELIVERY))
+    message(FATAL_ERROR "Native runtime requires native engine, finish, kick and ISR delivery")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_RUNTIME_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_RUNTIME_NATIVE}>)
+
+option(C3_CIS_RE_SCHED_PROGRAM_GUARD "Unqualified common packet-programmer pre-write backing guard" OFF)
+if(C3_CIS_RE_SCHED_PROGRAM_GUARD AND (NOT C3_CIS_RE_SCHED_ENGINE_NATIVE OR NOT C3_CIS_RE_SCHED_PROGRAM_CAPTURE))
+    message(FATAL_ERROR "Programmer guard requires native engine and programmer capture")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_PROGRAM_GUARD=$<BOOL:${C3_CIS_RE_SCHED_PROGRAM_GUARD}>)
+
+option(C3_CIS_RE_SCHED_AUX_NATIVE "Unqualified native alarm/planner/slice publication" OFF)
+if(C3_CIS_RE_SCHED_AUX_NATIVE AND (NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "Native auxiliary publication requires RT clock and placement")
+endif()
+if(C3_CIS_RE_SCHED_ENGINE_NATIVE AND NOT C3_CIS_RE_SCHED_AUX_NATIVE)
+    message(FATAL_ERROR "Native engine requires auxiliary alarm/planner/slice publication")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_AUX_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_AUX_NATIVE}>)
+
+option(C3_CIS_RE_SCHED_SLICE_ENTRY_NATIVE "Unqualified ISR slice-entry/publication/restart composition; no installer" OFF)
+if(C3_CIS_RE_SCHED_SLICE_ENTRY_NATIVE AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_AUX_NATIVE OR NOT C3_CIS_RE_SCHED_PUBLICATION))
+    message(FATAL_ERROR "Native slice entries require C3 auxiliary and arbiter publication")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_SLICE_ENTRY_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_SLICE_ENTRY_NATIVE}>)
+
+option(C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY "Unqualified saved-MIE task entry/publication gate; no clock-reader fallback" OFF)
+if(C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_RT_CLOCK OR NOT C3_CIS_RE_SCHED_RT_PLACEMENT))
+    message(FATAL_ERROR "Excluded task entry requires C3 RT clock/placement")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY=$<BOOL:${C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY}>)
+
+option(C3_CIS_RE_SCHED_REMOVE_NATIVE "Unqualified arbiter remove entry/publication/timer composition; no installer" OFF)
+if(C3_CIS_RE_SCHED_REMOVE_NATIVE AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_PUBLICATION OR NOT C3_CIS_RE_SCHED_AUX_NATIVE OR NOT C3_CIS_RE_SCHED_RT_TIMERS))
+    message(FATAL_ERROR "Native arbiter remove requires C3 publications and RT timers")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_REMOVE_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_REMOVE_NATIVE}>)
+
+option(C3_CIS_RE_SCHED_INSERT_NATIVE "Unqualified ROM-profile arbiter insertion entry; no installer" OFF)
+if(C3_CIS_RE_SCHED_INSERT_NATIVE AND NOT C3_CIS_RE_SCHED_REMOVE_NATIVE)
+    message(FATAL_ERROR "Native insertion requires bound shared arbiter removal/publication/timer services")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_INSERT_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_INSERT_NATIVE}>)
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_alarm_entry.c" "c3_sched_alarm_entry_native.c" "c3_sched_plan_entry.c" "c3_sched_plan_entry_native.c" "c3_sched_init_entry.c" "c3_sched_init_entry_native.c" "c3_sched_entry_catalog.c" "c3_sched_route_bundle.c")
+option(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE "Unqualified alarm entry/publication/HS composition" OFF)
+if(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE AND (NOT C3_CIS_RE_SCHED_REMOVE_NATIVE OR NOT C3_CIS_RE_SCHED_RT_TIMERS))
+    message(FATAL_ERROR "Native alarm entries require shared arbiter owner and RT timers")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE}>)
+option(C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE "Unqualified planner entry/query/publication composition" OFF)
+if(C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE AND NOT C3_CIS_RE_SCHED_REMOVE_NATIVE)
+    message(FATAL_ERROR "Native planner entries require shared arbiter owner")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE}>)
+option(C3_CIS_RE_SCHED_INIT_ENTRY_NATIVE "Unqualified quiescent native scheduler init entries" OFF)
+if(C3_CIS_RE_SCHED_INIT_ENTRY_NATIVE AND NOT C3_CIS_RE_SCHED_REMOVE_NATIVE)
+    message(FATAL_ERROR "Native init entries require shared arbiter owner")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_INIT_ENTRY_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_INIT_ENTRY_NATIVE}>)
+option(C3_CIS_RE_SCHED_ENTRY_CATALOG "Discover all disabled native entry addresses; no installer" OFF)
+if(C3_CIS_RE_SCHED_ENTRY_CATALOG AND (NOT C3_CIS_RE_SCHED_RUNTIME_NATIVE OR NOT C3_CIS_RE_SCHED_INSERT_NATIVE OR NOT C3_CIS_RE_SCHED_SLICE_ENTRY_NATIVE OR NOT C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE OR NOT C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE OR NOT C3_CIS_RE_SCHED_INIT_ENTRY_NATIVE OR NOT C3_CIS_RE_SCHED_PROGRAM_GUARD))
+    message(FATAL_ERROR "Full entry catalog requires runtime, arbiter, slice, alarm, planner, init and programmer guard")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENTRY_CATALOG=$<BOOL:${C3_CIS_RE_SCHED_ENTRY_CATALOG}>)
+
+target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c")
+option(C3_CIS_RE_SCHED_ROUTE_HANDOFF "Unqualified explicit frozen-task IP table pointer publication; no player caller" OFF)
+if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ENTRY_CATALOG))
+    message(FATAL_ERROR "Route handoff requires C3 and all native entry groups")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)

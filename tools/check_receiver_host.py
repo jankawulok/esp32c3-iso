@@ -14,9 +14,14 @@ import tempfile
 
 component = Path(__file__).resolve().parents[1] / "components/c3_cis_re"
 root = Path(os.environ["IDF_PATH"])
+subprocess.run([sys.executable, str(component.parents[1] / "tools/check_pcm_recovery.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_controller_audio_pair.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_sample_decode.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_iso_api.py")], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_arbiter_rx_replay.py")], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_scheduler_routes.py")], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_scheduler_rt_closure.py")], check=True)
+subprocess.run([sys.executable, str(component.parents[1] / "tools/tests/test_scheduler_clock_bindings.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_handoff_policy.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_controller_poll.py")], check=True)
 subprocess.run([sys.executable, str(component.parents[1] / "tools/check_iso_api.py"),
@@ -43,12 +48,61 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
 cases = {
+    "i2s_rate_plan": ["tests/test_i2s_rate_plan.c", "c3_bis_i2s_rate_plan.c", "c3_bis_playout_model.c"],
+    "playout_model": ["tests/test_playout_model.c", "c3_bis_playout_model.c"],
+    "rate_center": ["tests/test_rate_center.c", "c3_bis_rate_center.c"],
+    "i2s_fractional": ["tests/test_i2s_fractional.c", "c3_bis_i2s_fractional.c", "c3_bis_i2s_rate_plan.c"],
+    "rate_feedback": ["tests/test_rate_feedback.c", "c3_bis_rate_feedback.c", "c3_bis_playout_model.c"],
+    "pcm_tracking": ["tests/test_pcm_tracking.c", "c3_bis_pcm_tracking.c"],
     "acl_preflight": ["tests/test_acl_preflight.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c", "c3_iso_scheduler.c"],
+    "acl_lifecycle_epoch": ["tests/test_acl_lifecycle_epoch.c", "c3_acl_lifecycle_epoch_hooks.c", "c3_acl_epoch.c"],
     "acl_epoch": ["tests/test_acl_epoch.c", "c3_acl_epoch.c"],
     "acl_protection": ["tests/test_acl_protection.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c", "c3_iso_scheduler.c"],
     "scheduler_protection": ["tests/test_scheduler_protect.c", "c3_iso_scheduler.c"],
     "native_refusal": ["tests/test_native_refusal.c", "c3_native_reject.c", "c3_iso_scheduler.c"],
     "iso_scheduler": ["tests/test_iso_scheduler.c", "c3_iso_scheduler.c"],
+    "native_conflict": ["tests/test_native_conflict.c", "c3_iso_scheduler.c"],
+    "sched_routes": ["tests/test_sched_routes.c", "c3_sched_routes.c"],
+    "sched_alarm_service": ["tests/test_sched_alarm_service.c", "c3_sched_alarm_service.c", "c3_sched_alarm.c", "c3_sched_timer_owner.c"],
+    "sched_alarm_native": ["tests/test_sched_alarm_native.c", "c3_sched_alarm_native.c"],
+    "sched_program_observe": ["tests/test_sched_program_observe.c", "c3_sched_program_observe.c"],
+    "sched_arb_native": ["tests/test_sched_arb_native.c", "c3_sched_arb_native.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_retry": ["tests/test_sched_retry.c", "c3_sched_retry.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_rt_timers": ["tests/test_sched_rt_timers.c", "c3_sched_rt_timers.c"],
+    "sched_rt_clock": ["tests/test_sched_rt_clock.c", "c3_sched_rt_clock.c"],
+    "sched_kick": ["tests/test_sched_kick.c", "c3_sched_kick.c"],
+    "sched_entry": ["tests/test_sched_entry.c", "c3_sched_entry.c", "c3_sched_entry_native.c"],
+    "sched_dispatch": ["tests/test_sched_dispatch.c", "c3_sched_runtime.c", "c3_sched_entry.c", "c3_sched_entry_delivery.c", "c3_sched_dispatch.c", "c3_sched_engine.c", "c3_sched_retry.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c", "c3_sched_programmer.c", "c3_sched_program_observe.c", "c3_sched_alarm.c", "c3_sched_plan.c", "c3_sched_slice.c", "c3_sched_timer_owner.c", "c3_sched_timer_service.c", "c3_sched_timer_readback.c", "c3_sched_alarm_service.c"],
+    "sched_program_capture": ["tests/test_sched_program_capture.c", "c3_sched_program_capture.c", "c3_sched_program_observe.c"],
+    "sched_alarm_entry": ['tests/test_sched_alarm_entry.c', 'c3_sched_insert_native.c', 'c3_sched_insert_service.c', 'c3_sched_arb_native.c', 'c3_sched_remove_service.c', 'c3_sched_remove_native.c', 'c3_sched_program_finish.c', 'c3_sched_finish_native.c', 'c3_sched_publication.c', 'c3_sched_publication_native.c', 'c3_sched_callback_irq.c', 'c3_sched_engine_native.c', 'c3_sched_runtime.c', 'c3_sched_runtime_native.c', 'c3_sched_program_guard.c', 'c3_sched_aux_publication.c', 'c3_sched_aux_native.c', 'c3_sched_dispatch.c', 'c3_sched_program_capture.c', 'c3_sched_frame.c', 'c3_sched_frame_native.c', 'c3_sched_acl_source.c', 'c3_acl_timing.c', 'c3_sched_callback_owner.c', 'c3_sched_callback_native.c', 'c3_sched_engine.c', 'c3_sched_retry.c', 'c3_sched_bridge.c', 'c3_sched_native_event.c', 'c3_sched_events.c', 'c3_iso_scheduler.c', 'c3_iso_arbiter_shadow.c', 'c3_sched_programmer.c', 'c3_sched_program_observe.c', 'c3_sched_alarm.c', 'c3_sched_plan.c', 'c3_sched_slice.c', 'c3_sched_timer_owner.c', 'c3_sched_timer_service.c', 'c3_sched_timer_readback.c', 'c3_sched_alarm_service.c', 'c3_sched_alarm_entry.c', 'c3_sched_alarm_entry_native.c'],
+    "sched_plan_entry": ['tests/test_sched_plan_entry.c', 'c3_sched_plan_entry.c', 'c3_sched_plan_entry_native.c', 'c3_sched_plan.c', 'c3_sched_plan_native.c'],
+    "sched_init_entry": ['tests/test_sched_init_entry.c', 'c3_sched_insert_native.c', 'c3_sched_insert_service.c', 'c3_sched_arb_native.c', 'c3_sched_remove_service.c', 'c3_sched_remove_native.c', 'c3_sched_program_finish.c', 'c3_sched_finish_native.c', 'c3_sched_publication.c', 'c3_sched_publication_native.c', 'c3_sched_callback_irq.c', 'c3_sched_engine_native.c', 'c3_sched_runtime.c', 'c3_sched_runtime_native.c', 'c3_sched_program_guard.c', 'c3_sched_aux_publication.c', 'c3_sched_aux_native.c', 'c3_sched_dispatch.c', 'c3_sched_program_capture.c', 'c3_sched_frame.c', 'c3_sched_frame_native.c', 'c3_sched_acl_source.c', 'c3_acl_timing.c', 'c3_sched_callback_owner.c', 'c3_sched_callback_native.c', 'c3_sched_engine.c', 'c3_sched_retry.c', 'c3_sched_bridge.c', 'c3_sched_native_event.c', 'c3_sched_events.c', 'c3_iso_scheduler.c', 'c3_iso_arbiter_shadow.c', 'c3_sched_programmer.c', 'c3_sched_program_observe.c', 'c3_sched_alarm.c', 'c3_sched_plan.c', 'c3_sched_slice.c', 'c3_sched_timer_owner.c', 'c3_sched_timer_service.c', 'c3_sched_timer_readback.c', 'c3_sched_alarm_service.c', 'c3_sched_init_entry.c', 'c3_sched_init_entry_native.c'],
+    "sched_entry_catalog": ["tests/test_sched_entry_catalog.c", "c3_sched_entry_catalog.c", "c3_sched_route_image.c"],
+    "sched_route_bundle": ["tests/test_sched_route_bundle.c", "c3_sched_route_bundle.c", "c3_sched_entry_catalog.c", "c3_sched_route_image.c"],
+    "sched_route_handoff": ["tests/test_sched_route_handoff.c", "c3_sched_route_handoff.c", "c3_sched_route_handoff_native.c", "c3_sched_route_bundle.c", "c3_sched_entry_catalog.c", "c3_sched_route_image.c"],
+    "sched_engine": ["tests/test_sched_engine.c", "c3_sched_insert_native.c", "c3_sched_insert_service.c", "c3_sched_arb_native.c", "c3_sched_remove_service.c", "c3_sched_remove_native.c", "c3_sched_program_finish.c", "c3_sched_finish_native.c", "c3_sched_publication.c", "c3_sched_publication_native.c", "c3_sched_callback_irq.c", "c3_sched_engine_native.c", "c3_sched_runtime.c", "c3_sched_runtime_native.c", "c3_sched_program_guard.c", "c3_sched_aux_publication.c", "c3_sched_aux_native.c", "c3_sched_dispatch.c", "c3_sched_program_capture.c", "c3_sched_frame.c", "c3_sched_frame_native.c", "c3_sched_acl_source.c", "c3_acl_timing.c", "c3_sched_callback_owner.c", "c3_sched_callback_native.c", "c3_sched_engine.c", "c3_sched_retry.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c", "c3_sched_programmer.c", "c3_sched_program_observe.c", "c3_sched_alarm.c", "c3_sched_plan.c", "c3_sched_slice.c", "c3_sched_timer_owner.c", "c3_sched_timer_service.c", "c3_sched_timer_readback.c", "c3_sched_alarm_service.c"],
+    "sched_slice_service": ["tests/test_sched_slice_service.c", "c3_sched_slice_entry_native.c", "c3_sched_slice_service.c", "c3_sched_slice_entry.c", "c3_sched_slice.c"],
+    "sched_slice_entry": ["tests/test_sched_slice_entry.c", "c3_sched_slice_entry.c", "c3_sched_slice.c"],
+    "sched_slice": ["tests/test_sched_slice.c", "c3_sched_slice.c"],
+    "sched_route_image": ["tests/test_sched_route_image.c", "c3_sched_route_image.c"],
+    "sched_acl_capture": ["tests/test_sched_acl_capture.c", "c3_sched_acl_capture.c", "c3_acl_timing.c"],
+    "sched_acl_source": ["tests/test_sched_acl_source.c", "c3_sched_program_observe.c", "c3_sched_acl_source.c", "c3_sched_callback_native.c", "c3_acl_timing.c", "c3_program_re.c"],
+    "sched_callback_native": ["tests/test_sched_callback_native.c", "c3_sched_callback_native.c", "c3_sched_callback_irq.c"],
+    "sched_plan_native": ["tests/test_sched_plan_native.c", "c3_sched_plan_native.c", "c3_sched_plan.c"],
+    "sched_plan": ["tests/test_sched_plan.c", "c3_sched_plan.c"],
+    "sched_alarm": ["tests/test_sched_alarm.c", "c3_sched_alarm.c"],
+    "sched_timer_native": ["tests/test_sched_timer_native.c", "c3_sched_timer_native.c"],
+    "sched_timer_service": ["tests/test_sched_timer_service.c", "c3_sched_timer_service.c", "c3_sched_timer_readback.c", "c3_sched_timer_owner.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_timer_readback": ["tests/test_sched_timer_readback.c", "c3_sched_timer_readback.c", "c3_sched_timer_owner.c"],
+    "sched_timer_owner": ["tests/test_sched_timer_owner.c", "c3_sched_timer_owner.c"],
+    "sched_native_event": ["tests/test_sched_native_event.c", "c3_sched_native_event.c"],
+    "sched_programmer": ["tests/test_sched_programmer.c", "c3_sched_programmer.c", "c3_sched_program_observe.c", "c3_sched_events.c"],
+    "sched_writeback": ["tests/test_sched_writeback.c", "c3_sched_writeback.c", "c3_sched_timer_owner.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_native_admission": ["tests/test_sched_native_admission.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_bridge": ["tests/test_sched_bridge.c", "c3_sched_bridge.c", "c3_sched_native_event.c", "c3_sched_events.c", "c3_iso_scheduler.c", "c3_iso_arbiter_shadow.c"],
+    "sched_events": ["tests/test_sched_events.c", "c3_sched_events.c"],
+    "arbiter_shadow": ["tests/test_arbiter_shadow.c", "c3_iso_arbiter_shadow.c", "c3_iso_scheduler.c"],
+    "arbiter_dispatch": ["tests/test_arbiter_dispatch.c", "c3_iso_arbiter_shadow.c", "c3_iso_scheduler.c"],
     "queue_retirement": ["tests/test_queue_retirement.c"],
     "et_identity": ["tests/test_et_identity.c"],
     "rx_backing_plan": ["tests/test_rx_backing_plan.c", "c3_rx_backing_plan.c"],

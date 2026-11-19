@@ -9,6 +9,9 @@ p.add_argument('--gatt-log', type=Path, help='optional bluetoothctl log with fou
 p.add_argument('--min-gatt-reads', type=int, default=1)
 p.add_argument('--min-events', type=int, default=3800)
 p.add_argument('--max-plc-fraction', type=float, default=.05)
+p.add_argument('--deferred', action='store_true', help='require exercised held-tail retirement accounting')
+p.add_argument('--pairs', action='store_true', help='require repeated prequeued-pair lifetime accounting')
+p.add_argument('--min-pair-recoveries', type=int, default=0)
 a = p.parse_args()
 s = a.capture.read_text(errors='replace')
 def require(ok, reason):
@@ -38,6 +41,36 @@ require(cleanup is not None and 0 <= connected < cleanup.start() < end.start() <
 print(f'PASS: selected={n} received={left}/{right} output={frames} paired={paired} '
       f'PLC={pl}/{pr} ({100 * max(pl, pr) / frames:.2f}%), clean ACL/RX/audio shutdown')
 print('PLC includes unscheduled opportunities and shutdown tail; not an RF packet-loss measurement.')
+if a.pairs:
+    pair = re.findall(r'c3_acl_ctrl_stream: pairs=(\d+) singles=(\d+) skipped=(\d+) recovered=(\d+) failed=(\d+) lead_hus=(\d+)', s)
+    nodes = re.findall(r'c3_acl_ctrl_stream: native_nodes started=(\d+) retired=(\d+) absent_checks=(\d+)', s)
+    require(bool(pair) and bool(nodes), 'no pair/native lifetime accounting')
+    groups, singles, skipped, recovered, failed, lead = map(int, pair[-1])
+    started, retired, checked = map(int, nodes[-1])
+    require(groups > 0 and groups + singles == n and skipped + recovered + failed == groups,
+            'inconsistent pair group accounting')
+    require(started == retired == 2 * groups + singles and n - 1 <= checked <= n,
+            'native pair ownership/reuse mismatch')
+    require(skipped + recovered <= left + right and failed <= ml + mr and lead in (3500, 4000, 5000, 6000),
+            'invalid pair delivery/lead accounting')
+    require(a.min_pair_recoveries >= 0 and recovered >= a.min_pair_recoveries, 'insufficient exercised fallback recovery')
+    print(f'PASS: pairs={groups} singles={singles} skip_RX={skipped} recovered={recovered} '
+          f'failed={failed}, native started/retired={started}/{retired}, absence checks={checked}')
+elif a.min_pair_recoveries:
+    raise SystemExit('FAIL: --min-pair-recoveries requires --pairs')
+
+
+if a.deferred:
+    require(a.pairs, '--deferred requires --pairs')
+    held = re.findall(r'c3_acl_ctrl_stream: tail_deferred=(\d+) skipped=(\d+) resumed=(\d+) late=(\d+)', s)
+    require(bool(held), 'no deferred handoff metrics')
+    deferred, no_rx, resumed, late = map(int, held[-1])
+    require(deferred > 0 and deferred == no_rx + resumed + late, 'held tails not fully accounted')
+    require(no_rx <= skipped and resumed <= groups and late <= failed, 'invalid held-tail delivery accounting')
+    stops = re.findall(r'c3_acl_ctrl_stream: stop_refused=(\d+)', s)
+    require(bool(stops) and int(stops[-1]) == 0, 'refused global stop')
+    print(f'PASS: held={deferred} no_RX={no_rx} resumed={resumed} late_skipped={late}')
+
 
 if a.gatt_log:
     gatt = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', a.gatt_log.read_text(errors='replace'))

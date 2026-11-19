@@ -93,3 +93,92 @@ only on these bounded fallback successes.
 - [Checked staged channel transition](../../components/c3_cis_re/c3_coex_probe.c)
 - [Pair policy validation](../../components/c3_cis_re/c3_acl_protection.c)
 - [Capture checker](../../tools/check_controller_pair_capture.py)
+
+
+## 2026-10-22 repeated groups and ACL clearance investigation
+
+Repeated groups are experimental/default OFF (`ACL_STREAM_PAIR_REPEAT`). Both
+nodes must retire and be absent from native ownership before reuse. Successful
+first-copy RX suppresses tail RF; remaining-copy single jobs are allowed. A late
+request may be retried only if no native insertion was called, neither node has
+native references, and the owned programmer publication is absent. Partial
+submission/faults still retain ownership.
+
+CONFIRMED bounded baseline at5000HUS selection lead:3599selected jobs,
+337pairs/3262singles; all3936native nodes retired; right PLC350/2001 (~17.5%).
+This passed ownership/drain checks, failed the normal audio quality gate.
+At3500HUS with never-published expiry handling:3281jobs,640pairs/2641singles,
+639first-copy suppressions and1fallback recovery;3921starts=retirements,
+75never-published expiries; good1933/1342, selected misses0/6. This is still
+unsatisfactory stereo admission, not a packet-loss or dropout fix.
+
+The current deadline still requires BOTH own programmer head and own active
+arbiter object. A future ACL may become arbiter-active before its RF anchor.
+The historical smaller-guard failure is consistent with refused BIS stop but
+not proof of that exact chain. New sticky ISR records capture the first refused
+stop's head ownership, arbiter pointer, expected object and packed queue positions;
+task logging only. No global-stop ownership checks are relaxed.
+
+A separate experimental `C3_CIS_RE_ACL_STREAM_SETUP_HUS` accepts2500(default)
+or2000 (1ms, repeated-pair diagnostic only). It changes leading ACL admission
+clearance, not native ACL duration, trailing2500HUS guard or3075HUS publication
+lead. Historical single-probe reduced-guard switches remain rejected. Host
+ASan/UBSan test verifies a pair in the additional250us strip is newly admitted
+and a crossing pair is still rejected. Hardware qualification recorded below.
+
+H4 archive rechecked with objdump: SHA256
+`1bd088076006b2bf85815dcb89f66c27ca326252895e3230a3232d75b4ec30f6`,57.o
+`r_sym_ble_VliZtGKQHLuJN6iEJcxJ`+1c4..1f0 reads600c107c/600c1080 low20bits
+and compares reconstructed40800000-based pointers to source record. Matching
+path+232..26a copies92bytes into parity scratch and submits it; an already-used
+scratch path returns-2. CONFIRMED distinct reference/lifetime handling; exact
+hardware-current semantics and H4 abort ownership remain UNKNOWN. No H4 register
+addresses or92byte layouts are applied to C3. Outputs in/tmp/c3-h4-guard-recheck,
+not committed. No new vendor ABI declarations.
+
+
+### Mixed-policy attempts (NOT an effective1ms clearance test)
+
+Image6083e7d2033f5455db0a6d1cd2747ef810b1bc8b5666edcda2ec86d76abafb3c,
+same pinned C3rev0.4/controller/IDF. At~23.06s uptime two accepted nodes became
+state5;3011starts/3009retirements,2030completed deliveries,good1518/511,
+selected misses1/0. Refused-deadline-stop counter0; no observed baseband assertion
+or reset. Output stopped cleanly1583PCM frames,PLC65/1072,drops/errors0; native
+ownership retained, so this is a FAILED lifecycle gate. Leading1ms is not
+qualified. User heard fewer dropouts before the stop; this subjective observation
+is retained but does not supersede stereo/ownership counters. No further margin
+reduction. Old receipts did not distinguish cancel callbacks from start/retirement
+failures. Next image records callback kind3 for cancellation and prints raw start/
+queue/removal receipts after fault, using fixed existing records and task logs.
+Host receiver gate and focused admission ASan/UBSan test passed; neither tests RF.
+Build required a new canonical/private/tmp build directory after/tmp aliasing
+caused duplicate picolibc specs in the old generated build; no SDK source changed.
+
+
+### Correction: final-admission mismatch and500us test
+
+Source audit found the first2000HUS setup experiment changed preflight but NOT
+`c3_acl_controller_noop_try`'s final admission check (still2500HUS). Thus BOTH
+reported1ms attempts used mixed policies, with native submissions still limited
+by1.25ms clearance. Their sound changes/fault cannot be attributed to an effective
+1ms native clearance. The second mixed-policy image
+51b040dcbf826f7ae2a546ec3e18d70547016ae76fef83cf0973ea9f5fe28adb
+completed20seconds:3998native starts=retirements,2262deliveries,good1927/334,
+selected misses1/0,pairs1736/singles526,4fallback recoveries,stop_refused0.
+PCM2000frames/PLC74/1666/output_drop1: failed audio quality despite clean native
+retirement. User heard worse audio with roughly3dropouts/second. No reliable
+improvement claimed.
+
+Corrected final stream admission to use the SAME setup/tail constants as both
+preflight attempts. User explicitly requested500us on each side. Separate stream
+setup/tail settings now accept1000/2000/2500HUS with defaults2500; reduced values
+require repeated-pair diagnostic. No native ACL duration, publication lead,
+programmer stop or ownership rule changed. Host sanitizer boundary test proves a
+pair in the newly opened strip is admitted while a crossing pair is rejected.
+
+IMPORTANT scope: `before_anchor` uses the beginning of the protected block as
+its cutoff; its end/trailing margin does not independently gate admission in
+this path. Empty native queue/active/secondary checks remain. Setting both guards
+to1000HUS therefore qualifies leading-clearance behavior only; it does NOT prove
+500us actual hardware clearance after ACL. No previous ACL completion timestamp
+is extrapolated or invented. Hardware results follow below.

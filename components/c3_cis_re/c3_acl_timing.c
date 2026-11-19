@@ -1,5 +1,6 @@
+#include "c3_sched_rt.h"
 #include "c3_acl_timing.h"
-bool c3_acl_timing_classify(const c3_acl_timing_snapshot_t *s,uint16_t handle,uint8_t *out)
+C3_SCHED_RT bool c3_acl_timing_classify(const c3_acl_timing_snapshot_t *s,uint16_t handle,uint8_t *out)
 {
     if(!s || !out || !s->identity.count || s->identity.count>10u || handle>=s->identity.count)return false;
     const c3_coex_identity_t *i=&s->identity;

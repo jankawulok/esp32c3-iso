@@ -1,3 +1,15 @@
+#if C3_SAMPLE_SCHED_STARTUP_TIMERS
+#include "c3_sched_timer_native.h"
+#include "c3_sched_routes.h"
+#include "c3_sched_alarm_native.h"
+#include "soc/interrupt_core0_reg.h"
+#include "soc/interrupts.h"
+#include "freertos/portmacro.h"
+#endif
+#if C3_SAMPLE_SCHED_STARTUP_CAPTURE
+#include "c3_sched_routes.h"
+#include "c3_sched_entry_catalog.h"
+#endif
 #include "c3_native_iso_relay.h"
 #if C3_CIS_RE_ISO_SCHED_PROBE
 #include "c3_iso_scheduler_probe.h"
@@ -863,9 +875,25 @@ static void controller_source_task(void *arg)
 }
 #endif
 
+#if C3_SAMPLE_SCHED_STARTUP_TIMERS
+/* Observe public C3 VHCI submissions without changing delivery. */
+static uint32_t startup_vhci_sends;
+void __real_esp_vhci_host_send_packet(uint8_t *data, uint16_t len);
+void __wrap_esp_vhci_host_send_packet(uint8_t *data, uint16_t len)
+{
+    __atomic_fetch_add(&startup_vhci_sends, 1u, __ATOMIC_RELAXED);
+    __real_esp_vhci_host_send_packet(data, len);
+}
+#endif
+
 static void
 on_sync(void)
 {
+#if C3_SAMPLE_SCHED_STARTUP_TIMERS
+    ESP_LOGI(TAG, "Scheduler VHCI submissions at host sync=%lu",
+             (unsigned long)__atomic_load_n(&startup_vhci_sends, __ATOMIC_RELAXED));
+#endif
+
     int rc = ble_hs_id_infer_auto(0, &own_addr_type);
     if (rc != 0) {
         ESP_LOGE(TAG, "address type inference failed: %d", rc);
@@ -1022,12 +1050,15 @@ static void rx_decode_pair(const c3_bis_receiver_frame_t frame[2])
     rx_lc3_pcm_bytes+=(uint32_t)bytes;rx_lc3_missing+=!frame[0].valid;
     for(unsigned i=0;i<bytes/2u;i++){int value=rx_lc3_stereo.pcm[i];uint32_t magnitude=value<0?(uint32_t)-value:(uint32_t)value;if(magnitude>rx_lc3_peak)rx_lc3_peak=magnitude;}
 #if C3_CIS_RE_I2S_PLAYBACK
-    (void)c3_bis_pcm_output_push(rx_lc3_stereo.pcm,bytes);
+    (void)c3_bis_pcm_output_push_timed(rx_lc3_stereo.pcm,bytes,frame[0].event_counter,
+        (frame[0].presentation_hus+2u*(uint64_t)C3_SAMPLE_I2S_EXTRA_DELAY_US)%C3_BT_CLOCK_WRAP_HUS,!frame[0].valid || !frame[1].valid);
 #endif
 }
 static void rx_dual_consume(void)
 {
-    for(unsigned budget=0;budget<4u;budget++) {
+    /* One decode pair per packet-drain cycle. Catch-up must not monopolize
+     * the radio owner for up to four expensive stereo decodes. */
+    for(unsigned budget=0;budget<1u;budget++) {
         uint32_t coarse,fine;c3_bt_probe_time_read(&coarse,&fine);
         c3_bis_receiver_frame_t frame[2];
 #if C3_BIS_COMPONENT_ENCODED
@@ -1176,7 +1207,8 @@ static void rx_decode_frame(const c3_bis_receiver_frame_t *frame)
     if (elapsed>rx_lc3_max_us) rx_lc3_max_us=elapsed;
     if (rc!=C3_LC3_DECODE_OK) return;
 #if C3_CIS_RE_I2S_PLAYBACK
-    (void)c3_bis_pcm_output_push(pcm,bytes);
+    (void)c3_bis_pcm_output_push_timed(pcm,bytes,frame->event_counter,
+        (frame->presentation_hus+2u*(uint64_t)C3_SAMPLE_I2S_EXTRA_DELAY_US)%C3_BT_CLOCK_WRAP_HUS,!frame->valid);
 #endif
     uint32_t coarse,fine;
     c3_bt_probe_time_read(&coarse,&fine);
@@ -1546,7 +1578,7 @@ typedef struct {
     c3_rx_phase_stats_t phase;
     uint32_t events,decoded,missing,errors,peak;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
-    uint32_t dual_valid[2],dual_lost[2],dual_recovered[2],dual_duplicates[2],dual_errors;
+    uint32_t dual_valid[2],dual_lost[2],dual_recovered[2],dual_duplicates[2],dual_errors,dual_late[2],dual_stale[2],dual_rejected[2];
 #endif
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY && !C3_CIS_RE_DUAL_BIS_BACKEND
     uint32_t left,right,pairs,bad;
@@ -1579,6 +1611,8 @@ static void rx_progress_logger(void *arg)
 #if C3_CIS_RE_DUAL_BIS_BACKEND
             ESP_LOGI(TAG,"Stereo BIS valid=%" PRIu32 "/%" PRIu32 " lost=%" PRIu32 "/%" PRIu32 " recovered=%" PRIu32 "/%" PRIu32 " duplicate=%" PRIu32 "/%" PRIu32 " decode_errors=%" PRIu32,
                 r.dual_valid[0],r.dual_valid[1],r.dual_lost[0],r.dual_lost[1],r.dual_recovered[0],r.dual_recovered[1],r.dual_duplicates[0],r.dual_duplicates[1],r.dual_errors);
+            ESP_LOGI(TAG,"Stereo BIS admission late=%" PRIu32 "/%" PRIu32 " stale=%" PRIu32 "/%" PRIu32 " rejected=%" PRIu32 "/%" PRIu32,
+                r.dual_late[0],r.dual_late[1],r.dual_stale[0],r.dual_stale[1],r.dual_rejected[0],r.dual_rejected[1]);
 #endif
 #if C3_CIS_RE_I2S_PLAYBACK
             c3_bis_pcm_output_log_progress(); /* Atomic advisory counters only. */
@@ -1613,6 +1647,7 @@ static void rx_progress_publish(void)
     r->missing=rx_lc3_missing;r->errors=rx_lc3_decoder.decode_errors;r->peak=rx_lc3_peak;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
     for(unsigned i=0;i<2u;i++){r->dual_valid[i]=rx_dual_router.valid[i];r->dual_lost[i]=rx_dual_router.lost[i];r->dual_recovered[i]=rx_dual_router.recovered[i];r->dual_duplicates[i]=rx_dual_router.duplicates[i];}
+    for(unsigned i=0;i<2u;i++){r->dual_late[i]=rx_dual_router.late[i];r->dual_stale[i]=rx_dual_router.stale[i];r->dual_rejected[i]=rx_dual_router.rejected[i];}
     r->dual_errors=rx_dual_decode_errors;
 #endif
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY && !C3_CIS_RE_DUAL_BIS_BACKEND
@@ -2529,6 +2564,9 @@ static bool run_bis_handoff_test(void)
 #endif
     ESP_LOGI(TAG,"BIS estimated timing BIG_sync_us=%" PRIu32 " presentation_delay_us=%" PRIu32,
         rx_stream_timing.big_sync_delay_us,rx_stream_timing.presentation_delay_us);
+    ESP_LOGI(TAG,"Player output trim_us=%u local_presentation_delay_us=%u; advertised BASE unchanged",
+        (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US,
+        (unsigned)(rx_stream_timing.presentation_delay_us+C3_SAMPLE_I2S_EXTRA_DELAY_US));
 #if C3_CIS_RE_NATIVE_PAYLOAD_ONLY
     ESP_LOGI(TAG,"Native payload-only mode: LC3 decoder disabled rate=%u channels=%u SDU_bytes=%u",
         selected_rate,rx_audio_channels,rx_expected_length);
@@ -3043,6 +3081,100 @@ static bool receiver_service_entry(void *context)
 
 #endif
 
+#if C3_SAMPLE_SCHED_STARTUP_TIMERS && !CONFIG_BT_CTRL_MODEM_SLEEP
+static bool sample_scheduler_startup(void)
+{
+    static portMUX_TYPE startup_timer_mux = portMUX_INITIALIZER_UNLOCKED;
+    c3_sched_timer_readback_t hus = {0};
+    c3_sched_alarm_readback_t hs = {0};
+    portENTER_CRITICAL(&startup_timer_mux);
+    uint32_t matrix_status_before = *(volatile const uint32_t *)INTERRUPT_CORE0_INTR_STATUS_0_REG;
+    uint32_t irq_before = c3_sched_startup_ble_irq_status();
+    bool hus_ok = c3_sched_timer_native_readback(NULL, &hus);
+    bool hs_ok = c3_sched_alarm_native_readback(NULL, &hs);
+    uint8_t program_indices[3] = {0};
+    bool program_ok = c3_sched_program_indices_capture(program_indices);
+    _Alignas(4) uint16_t controls[16] = {0};
+    bool controls_ok = c3_sched_startup_program_controls(controls);
+    uint32_t roots[9] = {0};
+    bool roots_ok = c3_sched_startup_roots(roots);
+    c3_sched_startup_image_t startup_image;
+    bool image_ok = c3_sched_startup_image_capture(&startup_image);
+    bool image_verified = image_ok && c3_sched_startup_image_verify(
+        NULL, startup_image.arbiter, &startup_image.auxiliary);
+    c3_sched_clock_routes_t clock_routes = {0};
+    bool clock_routes_ok = c3_sched_startup_clock_routes(&clock_routes);
+    uint32_t irq_after = c3_sched_startup_ble_irq_status();
+    uint32_t matrix_status_after = *(volatile const uint32_t *)INTERRUPT_CORE0_INTR_STATUS_0_REG;
+    portEXIT_CRITICAL(&startup_timer_mux);
+    ESP_LOGI(TAG, "Scheduler startup interrupt matrix status0 before=%08lx after=%08lx",
+             (unsigned long)matrix_status_before, (unsigned long)matrix_status_after);
+    const uint32_t bt_sources = (1u << ETS_BT_MAC_INTR_SOURCE) |
+        (1u << ETS_BT_BB_INTR_SOURCE) | (1u << ETS_BT_BB_NMI_SOURCE) |
+        (1u << ETS_RWBT_INTR_SOURCE) | (1u << ETS_RWBT_NMI_SOURCE) |
+        (1u << ETS_RWBLE_INTR_SOURCE) | (1u << ETS_RWBLE_NMI_SOURCE);
+    bool roots_empty = roots_ok;
+    for (unsigned i = 0; i < sizeof roots / sizeof roots[0]; ++i) {
+        roots_empty = roots_empty && roots[i] == 0;
+    }
+    bool controls_match_init = controls_ok;
+    for (unsigned i = 0; i < sizeof controls / sizeof controls[0]; ++i) {
+        controls_match_init = controls_match_init && controls[i] == 0x0018;
+    }
+    bool hs_disabled = hs_ok && c3_sched_alarm_readback_matches(&hs, UINT32_MAX);
+    const c3_iso_timer_target_t disabled = {.coarse = UINT32_MAX, .fine = 0};
+    bool hus_disabled = hus_ok && c3_sched_timer_readback_matches(&hus, disabled);
+    bool irqs_clear = (irq_before | irq_after) == 0 &&
+        ((matrix_status_before | matrix_status_after) & bt_sources) == 0;
+    bool queue_empty = program_ok && program_indices[2] == 0 &&
+        program_indices[0] == program_indices[1];
+    bool snapshot_idle = roots_empty && controls_match_init && hs_disabled &&
+        hus_disabled && irqs_clear && queue_empty;
+    ESP_LOGI(TAG, "Scheduler startup idle snapshot=%d roots=%d controls=%d HS=%d HUS=%d IRQ=%d queue=%d",
+             snapshot_idle, roots_empty, controls_match_init, hs_disabled,
+             hus_disabled, irqs_clear, queue_empty);
+    ESP_LOGI(TAG, "Scheduler startup matrix BT=%08lx/%08lx UART0=%d/%d",
+             (unsigned long)(matrix_status_before & bt_sources),
+             (unsigned long)(matrix_status_after & bt_sources),
+             (int)((matrix_status_before >> ETS_UART0_INTR_SOURCE) & 1u),
+             (int)((matrix_status_after >> ETS_UART0_INTR_SOURCE) & 1u));
+    ESP_LOGI(TAG, "Scheduler startup clock routes valid=%d getter=%08lx disable=%08lx restore=%08lx",
+             clock_routes_ok, (unsigned long)clock_routes.getter,
+             (unsigned long)clock_routes.disable, (unsigned long)clock_routes.restore);
+    ESP_LOGI(TAG, "Scheduler startup publication image valid=%d verified=%d", image_ok, image_verified);
+    if (image_ok) {
+        ESP_LOGI(TAG, "Scheduler startup auxiliary msb=%u conflict=%08lx",
+                 startup_image.auxiliary.msb, (unsigned long)startup_image.auxiliary.conflict);
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, startup_image.auxiliary.slice,
+                                 sizeof startup_image.auxiliary.slice, ESP_LOG_INFO);
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, startup_image.auxiliary.params,
+                                 sizeof startup_image.auxiliary.params, ESP_LOG_INFO);
+    }
+    ESP_LOGI(TAG, "Scheduler startup roots valid=%d", roots_ok);
+    if (roots_ok) {
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, roots, sizeof roots, ESP_LOG_INFO);
+    }
+    ESP_LOGI(TAG, "Scheduler startup programmer hardware valid=%d", controls_ok);
+    if (controls_ok) {
+        for (unsigned i = 0; i < 16; i += 4) {
+            ESP_LOGI(TAG, "Programmer controls %u: %04x %04x %04x %04x",
+                     i, controls[i], controls[i+1], controls[i+2], controls[i+3]);
+        }
+    }
+    ESP_LOGI(TAG, "Scheduler startup BLE IRQ before=%08lx after=%08lx",
+             (unsigned long)irq_before, (unsigned long)irq_after);
+    ESP_LOGI(TAG, "Scheduler startup programmer valid=%d indices=%u/%u count=%u",
+             program_ok, program_indices[0], program_indices[1], program_indices[2]);
+    ESP_LOGI(TAG, "Scheduler startup timers HS valid=%d control=%08lx mirror=%08lx compare=%08lx",
+             hs_ok, (unsigned long)hs.control, (unsigned long)hs.sleep_coarse,
+             (unsigned long)hs.coarse);
+    ESP_LOGI(TAG, "Scheduler startup timers HUS valid=%d control=%08lx mirror=%08lx compare=%08lx fine=%lu",
+             hus_ok, (unsigned long)hus.control, (unsigned long)hus.sleep_coarse,
+             (unsigned long)hus.coarse, (unsigned long)hus.fine_raw);
+    return snapshot_idle && image_verified && clock_routes_ok;
+}
+#endif
+
 void
 app_main(void)
 {
@@ -3084,6 +3216,51 @@ app_main(void)
 #endif
 
     ESP_ERROR_CHECK(nimble_port_init());
+#if C3_SAMPLE_SCHED_NO_RADIO
+    static c3_sched_route_capture_t first_routes, last_routes;
+    bool first_capture = c3_sched_route_table_capture(&first_routes);
+    bool initial_idle = sample_scheduler_startup();
+    vTaskDelay(pdMS_TO_TICKS(500));
+    bool delayed_idle = sample_scheduler_startup();
+    bool routes_stable = first_capture && c3_sched_route_table_capture(&last_routes) &&
+        first_routes.ip_table == last_routes.ip_table &&
+        memcmp(first_routes.image.words, last_routes.image.words,
+               sizeof first_routes.image.words) == 0;
+    uint32_t vhci = __atomic_load_n(&startup_vhci_sends, __ATOMIC_RELAXED);
+    ESP_LOGI(TAG, "Scheduler no-radio baseline initial=%d delayed=%d routes_stable=%d vhci=%lu",
+             initial_idle, delayed_idle, routes_stable, (unsigned long)vhci);
+    return;
+#elif C3_SAMPLE_SCHED_STARTUP_TIMERS && !CONFIG_BT_CTRL_MODEM_SLEEP
+    (void)sample_scheduler_startup();
+#endif
+
+#if C3_SAMPLE_SCHED_STARTUP_CAPTURE
+    static c3_sched_route_capture_t startup_routes;
+    static c3_sched_entry_catalog_t startup_catalog;
+    bool captured = c3_sched_route_table_capture(&startup_routes);
+    bool decoded = captured && c3_sched_entry_catalog_decode(
+        startup_routes.image.words, C3_SCHED_ROUTE_IMAGE_WORDS, &startup_catalog);
+    ESP_LOGI(TAG, "Scheduler startup capture table=%08lx captured=%d catalog=%d insert6b0=%08lx hook860=%08lx",
+             (unsigned long)startup_routes.ip_table, captured, decoded,
+             (unsigned long)(captured ? startup_routes.image.words[0x6b0u / 4u] : 0),
+             (unsigned long)(captured ? startup_routes.image.words[0x860u / 4u] : 0));
+    /* Probe only the pinned ROM address previously observed on ECO3+. */
+    if (decoded && startup_routes.image.words[0x860u / 4u] == 0x40001ce0u) {
+        const volatile uint8_t *hook = (const volatile uint8_t *)0x40001ce0u;
+        uint8_t bytes[4];
+        bool stable = true;
+        for (unsigned i = 0; i < sizeof bytes; ++i) {
+            bytes[i] = hook[i];
+        }
+        for (unsigned i = 0; i < sizeof bytes; ++i) {
+            stable = stable && bytes[i] == hook[i];
+        }
+        ESP_LOGI(TAG, "Scheduler hook860 bytes=%02x %02x %02x %02x stable=%d",
+                 bytes[0], bytes[1], bytes[2], bytes[3], stable);
+    }
+
+#endif
+
 #if C3_CIS_RE_SDU_LIFECYCLE_PROBE
     extern bool c3_bis_sdu_lifecycle_probe(void);
     if(!c3_bis_sdu_lifecycle_probe()) {
@@ -3105,6 +3282,10 @@ app_main(void)
     c3_llcp_trace_task_start();
 #endif
     ble_hs_cfg.sync_cb = on_sync;
+#if C3_SAMPLE_SCHED_STARTUP_TIMERS
+    ESP_LOGI(TAG, "Scheduler VHCI submissions before host start=%lu",
+             (unsigned long)__atomic_load_n(&startup_vhci_sends, __ATOMIC_RELAXED));
+#endif
     nimble_port_freertos_init(host_task);
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
     xTaskCreateStatic(controller_source_task,"c3_src",sizeof(controller_source_stack),NULL,

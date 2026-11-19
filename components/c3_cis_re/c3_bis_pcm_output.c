@@ -8,45 +8,482 @@
 #include "esp_timer.h"
 #include <stdatomic.h>
 #include <stdbool.h>
+#ifndef C3_CIS_RE_I2S_PRESENTATION_START
+#define C3_CIS_RE_I2S_PRESENTATION_START 0
+#endif
+#ifndef C3_CIS_RE_I2S_START_RATE_PPM
+#define C3_CIS_RE_I2S_START_RATE_PPM 0
+#endif
+#ifndef C3_CIS_RE_I2S_AUTO_RATE
+#define C3_CIS_RE_I2S_AUTO_RATE 0
+#endif
+#ifndef C3_CIS_RE_I2S_FRACTIONAL
+#define C3_CIS_RE_I2S_FRACTIONAL 0
+#endif
+#if C3_CIS_RE_I2S_AUTO_RATE
+#include "c3_bis_i2s_fractional.h"
+#ifdef ESP_PLATFORM
+#include "hal/i2s_ll.h"
+#endif
+#include "c3_bis_rate_feedback.h"
+#include "hal/i2s_hal.h"
+#endif
+#if C3_CIS_RE_I2S_PRESENTATION_START
+#include "c3_bis_playout_model.h"
+#include "c3_bt_probe.h"
+#include "esp_rom_sys.h"
+static atomic_bool output_started;
+static bool start_preloaded;
+static uint64_t refill_wait_until;
+static atomic_uint start_skipped,start_untimed;
+/* Passive startup epoch: modulo32 microseconds, published before TX enable.
+ * First descriptor EOF should be one5ms block after this target. */
+static atomic_uint start_target_us32,start_counter;
+#endif
+#if C3_CIS_RE_I2S_WRITE_TRACE
+#include "c3_bis_i2s_observer.h"
+#include "c3_bis_playout_model.h"
+#include "c3_bis_i2s_rate_plan.h"
+#include "c3_bt_probe.h"
+#include "c3_bis_sdu_queue.h"
+#endif
 #define FRAMES 480u
 #define SLOTS 4u
+#define TRACE_SLOTS 32u
+#define REFILL_GRACE_US 8000u
+typedef struct {
+    uintptr_t buffer;uint32_t bytes,local_us,generation;
+#if C3_CIS_RE_I2S_AUTO_RATE
+    uint32_t ordinal;
+#endif
+} dma_observation_t;
+static dma_observation_t dma_trace[TRACE_SLOTS];
+static atomic_uint trace_head,trace_tail,trace_drops,session_generation;
+static c3_bis_pcm_tag_t pcm_tags[SLOTS];
+static c3_bis_pcm_timeline_t timeline;
+static atomic_uint timed_frames,plc_frames,tag_rejects,write_failures;
+static atomic_uint observed_eofs,unknown_eofs,queue_wait_max_us;
+static uintptr_t observed_buffers[8];
+static unsigned observed_buffer_count;
+static uint32_t buffer_last_us[8];
+static atomic_uint cycle_min_us,cycle_max_us;
+static atomic_uint candidate_eofs,observer_fault;
+#if C3_CIS_RE_I2S_AUTO_RATE
+static c3_bis_rate_feedback_t rate_feedback;
+static c3_bis_pcm_tag_t rate_reference;
+static uint64_t rate_origin_sample;
+static uint32_t rate_eof,rate_origin_hz,rate_source_hz;
+static atomic_uint rate_windows,rate_samples,rate_errors,rate_fault,rate_actual_hz,rate_updates,rate_reason,rate_noops;
+static atomic_int rate_last_error;
+static atomic_int rate_command_ppm,rate_slope;
+static atomic_uint rate_center_windows,rate_measured_windows;
+static atomic_int rate_measured_ppm;
+static uint32_t rate_measure_time,rate_measure_ordinal;
+static void rate_observe(const dma_observation_t *);
+#endif
+#if C3_CIS_RE_I2S_WRITE_TRACE
+static c3_playout_clock_map_t output_clock;
+#if C3_CIS_RE_I2S_AUTO_RATE
+static c3_playout_clock_map_t rate_clock;
+#endif
+static c3_playout_shadow_t output_shadow;
+static uint64_t clock_last_observation_us;
+static unsigned output_rate;
+static atomic_uint map_accepted,map_rejected,phase_candidates,phase_rejected,shadow_updates;
+static atomic_int candidate_min_us,candidate_max_us,shadow_ppm,map_rate_ppm;
+static void sample_clock(void)
+{
+    uint64_t before=(uint64_t)esp_timer_get_time();
+#if !C3_CIS_RE_I2S_AUTO_RATE
+    if(before-clock_last_observation_us<1000000u)return;
+#endif
+    uint32_t coarse,fine;c3_bt_probe_time_read(&coarse,&fine);
+    uint64_t after=(uint64_t)esp_timer_get_time();
+    if(coarse>=0x10000000u || fine>=625u || after<before || after-before>50u) {
+        atomic_fetch_add(&map_rejected,1);return;
+    }
+    uint64_t raw=(uint64_t)coarse*625u+fine;
+    if(before-clock_last_observation_us>=1000000u) {
+        clock_last_observation_us=before;
+        if(!c3_playout_clock_observe(&output_clock,raw,before,after)) {
+            atomic_fetch_add(&map_rejected,1);return;
+        }
+        atomic_fetch_add(&map_accepted,1);
+        if(output_clock.ready) {
+            int64_t error=(int64_t)(output_clock.span_us*2)-(int64_t)output_clock.span_hus;
+            atomic_store(&map_rate_ppm,(int32_t)(error*1000000/(int64_t)output_clock.span_hus));
+        }
+    }
+#if C3_CIS_RE_I2S_AUTO_RATE
+    /* Fresh task-side anchor, same independently fitted slope. The conservative
+     * extrapolation bound must not age a full second between feedback samples. */
+    uint64_t predicted;uint32_t bound;
+    uint64_t mid=before+(after-before)/2;
+    if(output_clock.ready && c3_playout_clock_project(&output_clock,raw,&predicted,&bound) &&
+       (mid>=predicted?mid-predicted:predicted-mid)<=100u) {
+        rate_clock=output_clock;rate_clock.raw_hus=raw;rate_clock.local_us=mid;
+    }
+#endif
+}
+static void candidate_completion(const c3_bis_i2s_completion_t *c,void *unused)
+{
+    (void)unused;
+    uint64_t end=c->block_first_sample+c->samples;
+    if(end<c->block_first_sample || end<c->frame.first_sample ||
+       end-c->frame.first_sample>960u || !output_rate) {
+        atomic_fetch_add(&phase_rejected,1);return;
+    }
+    uint64_t offset=(end-c->frame.first_sample)*2000000u/output_rate;
+    if(c->frame.presentation_hus>=C3_BIS_SDU_CLOCK_WRAP) {
+        atomic_fetch_add(&phase_rejected,1);return;
+    }
+    uint64_t target=(c->frame.presentation_hus+offset)%C3_BIS_SDU_CLOCK_WRAP;
+    int32_t error;uint32_t uncertainty;
+    uint64_t now=(uint64_t)esp_timer_get_time();
+    if(!c3_playout_candidate_error(&output_clock,c->generation,target,c->local_us,now,&error,&uncertainty)) {
+        atomic_fetch_add(&phase_rejected,1);return;
+    }
+    if(error<atomic_load(&candidate_min_us))atomic_store(&candidate_min_us,error);
+    if(error>atomic_load(&candidate_max_us))atomic_store(&candidate_max_us,error);
+    atomic_fetch_add(&phase_candidates,1);
+    /* Copy-before-EOF is not a proven copy-before-DMA-read-start guarantee.
+     * Keep real measurements OUT of shadow control until this is qualified. */
+    const bool dma_read_start_qualified=false;
+    int32_t command;
+    if(c3_playout_shadow_observe(&output_shadow,c->generation,now,error,uncertainty,
+        dma_read_start_qualified && !c->frame.plc,&command)) {
+        atomic_store(&shadow_ppm,command);atomic_fetch_add(&shadow_updates,1);
+    }
+}
+#endif
+static void observe_drain(void)
+{
+#if C3_CIS_RE_I2S_WRITE_TRACE
+    sample_clock();
+    atomic_store(&candidate_eofs,c3_bis_i2s_observer_drain());
+    atomic_store(&observer_fault,c3_bis_i2s_observer_faulted());
+#endif
+    unsigned t=atomic_load_explicit(&trace_tail,memory_order_relaxed);
+    unsigned h=atomic_load_explicit(&trace_head,memory_order_acquire);
+    while(t!=h) {
+        dma_observation_t r=dma_trace[t%TRACE_SLOTS];
+        if(r.generation!=atomic_load(&session_generation) || !r.buffer || !r.bytes || r.bytes%4u)
+            atomic_fetch_add(&unknown_eofs,1);
+        else {
+            unsigned i=0;while(i<observed_buffer_count && observed_buffers[i]!=r.buffer)++i;
+            if(i==observed_buffer_count && i<8u) {
+                observed_buffers[observed_buffer_count++]=r.buffer;
+            } else if(i<8u) {
+                uint32_t delta=r.local_us-buffer_last_us[i];
+                if(delta && delta<1000000u) {
+                    if(delta<atomic_load(&cycle_min_us))atomic_store(&cycle_min_us,delta);
+                    if(delta>atomic_load(&cycle_max_us))atomic_store(&cycle_max_us,delta);
+                } else atomic_fetch_add(&unknown_eofs,1);
+            }
+            if(i<8u)buffer_last_us[i]=r.local_us;
+            if(i>=8u)atomic_fetch_add(&unknown_eofs,1);
+            atomic_fetch_add(&observed_eofs,1);
+        }
+#if C3_CIS_RE_I2S_AUTO_RATE
+        rate_observe(&r);
+#endif
+        ++t;
+    }
+    atomic_store_explicit(&trace_tail,t,memory_order_release);
+}
 static int16_t ring[SLOTS][FRAMES*2], silence[FRAMES*2];
 static atomic_uint head,tail,drops,underruns,errors;
 static atomic_uint pushed,consumed,depth_sum,depth_samples,depth_max;
 static atomic_uint dma_blocks,dma_bytes,dma_first_us,dma_last_us;
+static atomic_uint first_silence_us,first_silence_blocks,first_silence_consumed;
+static atomic_uint pcm_peak_lr[2],pcm_clipped_lr[2],pcm_nonzero_lr[2];
 static atomic_bool active,parked=true;
+static atomic_bool discard_for_reanchor;
+/* Producer-owned while writer is parked. Retained after failed restart. */
+static bool reanchor_pending,reanchor_failed;
 static i2s_chan_handle_t output;
 static TaskHandle_t task;
 static StaticTask_t tcb;
 static StackType_t stack[2048];
 static unsigned channels,frames;
+#if C3_CIS_RE_I2S_AUTO_RATE
+#ifdef ESP_PLATFORM
+static c3_i2s_fractional_t fractional;
+static c3_i2s_fractional_observation_t IRAM_ATTR fraction_observe(void)
+{
+    i2s_dev_t *hw=I2S_LL_GET_HW(I2S_NUM_0);
+    return (c3_i2s_fractional_observation_t){.control=hw->tx_clkm_conf.val,
+        .format=hw->tx_conf1.val,.fraction=hw->tx_clkm_div_conf.val,
+        .source_select=hw->tx_clkm_conf.tx_clk_sel,.integer=hw->tx_clkm_conf.tx_clkm_div_num,
+        .rx_running=hw->rx_conf.rx_start,.rx_mclk=hw->rx_clkm_conf.mclk_sel,
+        .tx_clock_active=hw->tx_clkm_conf.tx_clk_active,.tx_running=hw->tx_conf.tx_start};
+}
+#if C3_CIS_RE_I2S_FRACTIONAL
+static portMUX_TYPE fractional_mux=portMUX_INITIALIZER_UNLOCKED;
+static atomic_uint fractional_steps,fractional_writes,fractional_plan_max_us,fractional_critical_max_us;
+static void IRAM_ATTR fraction_step(void)
+{
+    if(!atomic_load(&active) || !atomic_load(&output_started) || rate_feedback.faulted)return;
+    if(atomic_load(&trace_drops) || atomic_load(&drops) || atomic_load(&underruns) || atomic_load(&write_failures)) {
+        rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,7);return;
+    }
+    uint32_t word=0;bool write=false;
+    portENTER_CRITICAL(&fractional_mux);
+    uint32_t critical_before=(uint32_t)esp_timer_get_time();
+    c3_i2s_fractional_observation_t observed=fraction_observe();
+    bool ok=c3_i2s_fractional_step(&fractional,&observed,&word,&write);
+    if(ok && write) {
+        /* Single C3 fractional word only. Integer/source/DMA never changed. */
+        I2S_LL_GET_HW(I2S_NUM_0)->tx_clkm_div_conf.val=word;
+        observed=fraction_observe();
+        ok=observed.fraction==word && observed.control==fractional.control &&
+            observed.format==fractional.format && !observed.rx_running && !observed.rx_mclk && observed.tx_clock_active && observed.tx_running;
+    }
+    uint32_t critical_us=(uint32_t)esp_timer_get_time()-critical_before;
+    portEXIT_CRITICAL(&fractional_mux);
+    if(critical_us>atomic_load(&fractional_critical_max_us))atomic_store(&fractional_critical_max_us,critical_us);
+    if(!ok){fractional.fault=true;rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,8);return;}
+    atomic_store(&fractional_steps,fractional.steps);atomic_store(&fractional_writes,fractional.writes);
+}
+#endif
+#endif
+static bool rate_apply(int32_t ppm)
+{
+    if(!rate_origin_hz || ppm< -100 || ppm>100) {
+        rate_feedback.faulted=true;atomic_fetch_add(&rate_errors,1);return false;
+    }
+    if(ppm==atomic_load(&rate_command_ppm))return true;
+#if C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
+    uint32_t plan_before=(uint32_t)esp_timer_get_time();
+    if(!c3_i2s_fractional_target(&fractional,ppm)) {
+        rate_feedback.faulted=true;atomic_fetch_add(&rate_errors,1);return false;
+    }
+    uint32_t plan_us=(uint32_t)esp_timer_get_time()-plan_before;
+    if(plan_us>atomic_load(&fractional_plan_max_us))atomic_store(&fractional_plan_max_us,plan_us);
+    atomic_store(&rate_command_ppm,ppm);
+    /* Mean target, not a driver-reported instantaneous clock frequency. */
+    atomic_store(&rate_actual_hz,(uint32_t)((int64_t)rate_origin_hz+(int64_t)rate_origin_hz*ppm/1000000));
+    atomic_fetch_add(&rate_updates,1);return true;
+#else
+    int64_t scaled=(int64_t)rate_origin_hz*ppm;
+    int32_t delta=(int32_t)((scaled+(scaled>=0?500000:-500000))/1000000);
+    int32_t bound=(int32_t)((rate_origin_hz+9999u)/10000u);
+    i2s_tuning_config_t cfg={.tune_mode=I2S_TUNING_MODE_SET,
+        .tune_mclk_val=rate_origin_hz+delta,.min_delta_mclk=-bound,.max_delta_mclk=bound};
+    /* Same pinned HAL calculator used by the public driver, arithmetic only.
+     * Avoid rewriting a live divider when rounding produces the current rate. */
+    hal_utils_clk_div_t div={0};
+    i2s_hal_calc_mclk_precise_division(rate_source_hz,cfg.tune_mclk_val,&div);
+    if(div.integer<2u || !div.denominator || div.numerator>=div.denominator) {
+        rate_feedback.faulted=true;atomic_fetch_add(&rate_errors,1);return false;
+    }
+    uint32_t predicted=(uint32_t)((uint64_t)rate_source_hz*div.denominator/
+        ((uint64_t)div.integer*div.denominator+div.numerator));
+    if(predicted==atomic_load(&rate_actual_hz)) {
+        atomic_store(&rate_command_ppm,ppm);atomic_fetch_add(&rate_noops,1);return true;
+    }
+    i2s_tuning_info_t info={0};
+    if(i2s_channel_tune_rate(output,&cfg,&info)!=ESP_OK) {
+        atomic_fetch_add(&rate_errors,1);rate_feedback.faulted=true;return false;
+    }
+    atomic_store(&rate_command_ppm,ppm);atomic_store(&rate_actual_hz,(unsigned)info.curr_mclk_hz);
+    atomic_fetch_add(&rate_updates,1);return true;
+#endif
+}
+static void rate_observe(const dma_observation_t *r)
+{
+    if(!atomic_load(&active) || !atomic_load(&output_started) || rate_feedback.faulted)return;
+    if(!r->buffer || r->generation!=rate_feedback.generation || r->bytes!=960u ||
+       r->ordinal!=rate_eof+1u || atomic_load(&trace_drops) || atomic_load(&drops) ||
+       atomic_load(&underruns) || atomic_load(&write_failures)) {
+        rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,7);return;
+    }
+    rate_eof=r->ordinal;
+    if(!rate_measure_ordinal){rate_measure_ordinal=r->ordinal;rate_measure_time=r->local_us;}
+    uint32_t measured_span=r->local_us-rate_measure_time;
+    if(measured_span>=15000000u) {
+        uint64_t nominal_span=(uint64_t)(r->ordinal-rate_measure_ordinal)*5000u;
+        if(measured_span<=20000000u) {
+            int64_t measured=((int64_t)nominal_span-measured_span)*1000000/(int64_t)measured_span;
+            if(measured>=-1000 && measured<=1000){atomic_store(&rate_measured_ppm,(int32_t)measured);atomic_fetch_add(&rate_measured_windows,1);}
+        }
+        rate_measure_ordinal=r->ordinal;rate_measure_time=r->local_us;
+    }
+    uint64_t target,now=(uint64_t)esp_timer_get_time();int32_t error,command;uint32_t uncertainty;
+    if(!c3_bis_rate_physical_target(&rate_reference,r->generation,rate_origin_sample,r->ordinal,&target) ||
+       !c3_playout_candidate_error(&rate_clock,r->generation,target,r->local_us,now,&error,&uncertainty))return;
+    uint32_t age=(uint32_t)now-r->local_us;
+    if(now<age)return;
+    atomic_store(&rate_last_error,error);
+    atomic_fetch_add(&rate_samples,1);
+    if(c3_bis_rate_feedback_sample(&rate_feedback,r->generation,now-age,error,uncertainty,true,&command))
+        (void)rate_apply(command);
+    atomic_store(&rate_center_windows,rate_feedback.center.windows);atomic_store(&rate_slope,rate_feedback.center.slope_ppm);
+    atomic_store(&rate_windows,rate_feedback.windows);
+    atomic_store(&rate_fault,rate_feedback.faulted);
+    atomic_store(&rate_reason,rate_feedback.fault_reason);
+}
+#endif
 /* Driver TX-complete observation only: no logging/allocation/clock changes.
  * 32-bit microseconds wrap; not a calibrated DAC presentation timestamp. */
 static bool IRAM_ATTR sent(i2s_chan_handle_t channel,i2s_event_data_t *event,void *context)
 {
     (void)channel;(void)context;
     uint32_t now=(uint32_t)esp_timer_get_time();
-    if(atomic_fetch_add_explicit(&dma_blocks,1,memory_order_relaxed)==0)
+    unsigned ordinal=atomic_fetch_add_explicit(&dma_blocks,1,memory_order_relaxed)+1u;
+    if(ordinal==1u)
         atomic_store_explicit(&dma_first_us,now,memory_order_relaxed);
     atomic_fetch_add_explicit(&dma_bytes,(unsigned)event->size,memory_order_relaxed);
     atomic_store_explicit(&dma_last_us,now,memory_order_relaxed);
+#if C3_CIS_RE_I2S_WRITE_TRACE
+    c3_bis_i2s_observer_eof(event->dma_buf,event->size,now);
+#endif
+
+    unsigned h=atomic_load_explicit(&trace_head,memory_order_relaxed);
+    unsigned t=atomic_load_explicit(&trace_tail,memory_order_acquire);
+    if(h-t<TRACE_SLOTS) {
+        dma_trace[h%TRACE_SLOTS]=(dma_observation_t){.buffer=(uintptr_t)event->dma_buf,
+            .bytes=(uint32_t)event->size,.local_us=now,.generation=atomic_load(&session_generation)
+#if C3_CIS_RE_I2S_AUTO_RATE
+            ,.ordinal=ordinal
+#endif
+        };
+        atomic_store_explicit(&trace_head,h+1,memory_order_release);
+    } else atomic_fetch_add_explicit(&trace_drops,1,memory_order_relaxed);
     return false;
 }
+#if C3_CIS_RE_I2S_PRESENTATION_START
+/* Output task only. READY-state full-ring preload makes the first frame owned
+ * before DMA starts. No active clock/divider writes or private driver access. */
+static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
+{
+    /* A two-frame prerequisite can consume all startup lead at low BASE delay.
+     * One full DMA ring may start with the stricter7.5ms producer runway;
+     * consecutive lookahead permits the existing2ms preparation margin. */
+    unsigned available=atomic_load_explicit(&head,memory_order_acquire)-t;
+    bool buffered=available>=2u;
+    const c3_bis_pcm_tag_t *next=&pcm_tags[(t+1u)%SLOTS];
+    if(buffered && (next->generation!=pcm_tags[t%SLOTS].generation ||
+       next->first_sample!=pcm_tags[t%SLOTS].first_sample+FRAMES)) {
+        atomic_fetch_add(&start_skipped,1);atomic_store_explicit(&tail,t+1u,memory_order_release);return true;
+    }
+    uint64_t target=(uint64_t)esp_timer_get_time();
+    if(pcm_tags[t%SLOTS].timed) {
+        uint64_t before=(uint64_t)esp_timer_get_time();
+        uint32_t c,f;c3_bt_probe_time_read(&c,&f);
+        uint64_t after=(uint64_t)esp_timer_get_time();
+        bool valid=!pcm_tags[t%SLOTS].plc && c<0x10000000u && f<625u;
+        uint64_t raw=(uint64_t)c*625u+f;
+        bool ready=valid && (buffered?c3_playout_start_target_buffered(
+            pcm_tags[t%SLOTS].presentation_hus,raw,625ULL<<28,before,after,&target):
+            c3_playout_start_target(pcm_tags[t%SLOTS].presentation_hus,raw,
+                625ULL<<28,before,after,&target));
+        if(!ready) {
+            uint64_t lead=(pcm_tags[t%SLOTS].presentation_hus+(625ULL<<28)-raw)%(625ULL<<28);
+            if(valid && !buffered && lead>=4000u && lead<=70000u) {
+                /* A second frame can still admit the shorter buffered path. */
+                vTaskDelay(pdMS_TO_TICKS(1));return true;
+            }
+            atomic_fetch_add(&start_skipped,1);
+            atomic_store_explicit(&tail,t+1,memory_order_release);return true;
+        }
+    } else atomic_fetch_add(&start_untimed,1);
+    size_t loaded=0;
+    esp_err_t rc=i2s_channel_preload_data(output,pcm,bytes,&loaded);
+    if(rc!=ESP_OK || loaded!=bytes) {
+        reanchor_failed=true;atomic_fetch_add(&errors,1);return false;
+    }
+    start_preloaded=true;
+    atomic_store(&start_target_us32,(uint32_t)target);
+    atomic_store(&start_counter,pcm_tags[t%SLOTS].counter);
+#if C3_CIS_RE_I2S_AUTO_RATE
+    rate_origin_sample=pcm_tags[t%SLOTS].first_sample;rate_reference=pcm_tags[t%SLOTS];rate_eof=0;
+#endif
+    atomic_fetch_add(&consumed,1);
+    atomic_store_explicit(&tail,t+1,memory_order_release);
+    uint64_t before;
+    while(atomic_load_explicit(&active,memory_order_acquire) &&
+          (before=(uint64_t)esp_timer_get_time())<target) {
+        uint64_t remain=target-before;
+        if(remain>2000u)vTaskDelay(pdMS_TO_TICKS(1));
+        else esp_rom_delay_us((uint32_t)(remain>100u?100u:remain));
+    }
+    if(!atomic_load(&active)) { reanchor_failed=true;return false; }
+    before=(uint64_t)esp_timer_get_time();
+    rc=i2s_channel_enable(output);
+    uint64_t after=(uint64_t)esp_timer_get_time();
+    if(rc!=ESP_OK) { reanchor_failed=true;atomic_fetch_add(&errors,1);return false; }
+    atomic_store(&output_started,true);
+    /* The full10ms ring is preloaded. At startup a single-frame producer can
+     * legitimately supply lookahead after4ms; allow8ms before admitting silence,
+     * still leaving2ms before this ring's first descriptor is needed again. */
+    refill_wait_until=after+REFILL_GRACE_US;
+    ESP_LOGI("bis_i2s","presentation_start target_us=%llu enable_before_us=%llu enable_after_us=%llu skipped=%u untimed=%u (not DAC phase)",
+        (unsigned long long)target,(unsigned long long)before,(unsigned long long)after,
+        atomic_load(&start_skipped),atomic_load(&start_untimed));
+    return true;
+}
+#endif
 static void writer(void *unused)
 {
     (void)unused;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         for (;;) {
+            observe_drain();
             unsigned t=atomic_load_explicit(&tail,memory_order_relaxed);
             unsigned h=atomic_load_explicit(&head,memory_order_acquire);
             bool running=atomic_load_explicit(&active,memory_order_acquire);
+            if(atomic_load_explicit(&discard_for_reanchor,memory_order_acquire)) {
+                atomic_store_explicit(&tail,h,memory_order_release);
+                break;
+            }
             if (!running && t==h) break;
             const int16_t *pcm=t!=h ? ring[t%SLOTS] : silence;
-            if (t==h) atomic_fetch_add(&underruns,1);
+#if C3_CIS_RE_I2S_PRESENTATION_START
+            if(!atomic_load(&output_started)) {
+                if(!running || t==h)break;
+                if(!presentation_start(t,pcm,frames*4u)) {
+                    atomic_store(&active,false);break;
+                }
+                continue;
+            }
+            /* A full10ms frame is already in DMA after each successful write.
+             * Yield up to8ms, retaining2ms before the next ring reuse. A4ms
+             * cutoff inserted silence while DMA still held6ms of real audio. */
+            if(running && t==h && (uint64_t)esp_timer_get_time()<refill_wait_until) {
+                vTaskDelay(pdMS_TO_TICKS(1));continue;
+            }
+            refill_wait_until=0;
+#endif
+            if (t==h && atomic_fetch_add(&underruns,1)==0u) {
+                atomic_store(&first_silence_us,(uint32_t)esp_timer_get_time());
+                atomic_store(&first_silence_blocks,atomic_load(&dma_blocks));
+                atomic_store(&first_silence_consumed,atomic_load(&consumed));
+            }
+            if(t!=h) {
+#if C3_CIS_RE_I2S_AUTO_RATE
+                rate_reference=pcm_tags[t%SLOTS];
+#endif
+                uint32_t wait=(uint32_t)esp_timer_get_time()-pcm_tags[t%SLOTS].enqueue_us;
+                if(wait>atomic_load(&queue_wait_max_us))atomic_store(&queue_wait_max_us,wait);
+            }
             size_t written=0,bytes=frames*4u;
+#if C3_CIS_RE_I2S_WRITE_TRACE
+            c3_bis_pcm_tag_t unknown={0};
+            c3_bis_i2s_observer_write(pcm,bytes,t!=h?&pcm_tags[t%SLOTS]:&unknown);
+#endif
             esp_err_t rc=i2s_channel_write(output,pcm,bytes,&written,30);
-            if (rc!=ESP_OK || written!=bytes) atomic_fetch_add(&errors,1);
+#if C3_CIS_RE_I2S_WRITE_TRACE
+            c3_bis_i2s_observer_write_end();
+#endif
+            if (rc!=ESP_OK || written!=bytes) { atomic_fetch_add(&errors,1);atomic_fetch_add(&write_failures,1); }
+#if C3_CIS_RE_I2S_PRESENTATION_START
+            else refill_wait_until=(uint64_t)esp_timer_get_time()+REFILL_GRACE_US;
+#endif
+#if C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
+            if(rc==ESP_OK && written==bytes)fraction_step();
+#endif
             if (t!=h) {
                 atomic_fetch_add(&consumed,1);
                 atomic_store_explicit(&tail,t+1,memory_order_release);
@@ -58,8 +495,11 @@ static void writer(void *unused)
 esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
 {
     if ((rate!=24000u && rate!=48000u && rate!=16000u && rate!=32000u) ||
-        (count!=1u && count!=2u) || !atomic_load(&parked) || atomic_load(&active))
+        (count!=1u && count!=2u) || reanchor_failed || !atomic_load(&parked) || atomic_load(&active))
         return ESP_ERR_INVALID_STATE;
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    if(rate!=48000u)return ESP_ERR_INVALID_STATE;
+#endif
     esp_err_t rc;
     if (!output) {
         /* MAX98357A I2S gain selection: GAIN_SLOT tied to GND = +12dB.
@@ -82,14 +522,109 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
         i2s_std_clk_config_t clock=I2S_STD_CLK_DEFAULT_CONFIG(rate);
         rc=i2s_channel_reconfig_std_clock(output,&clock);if(rc!=ESP_OK)return rc;
     }
+#if C3_CIS_RE_I2S_START_RATE_PPM != 0
+    /* Channel is still READY: use only the public API, never a live divider
+     * write. Fixed measured calibration, not an adaptive clock-recovery loop. */
+    i2s_chan_info_t clock_info={0};
+    rc=i2s_channel_get_info(output,&clock_info);
+    if(rc!=ESP_OK || !clock_info.mclk_hz || clock_info.mclk_hz>50000000u)return ESP_ERR_INVALID_STATE;
+    int64_t scaled=(int64_t)clock_info.mclk_hz*C3_CIS_RE_I2S_START_RATE_PPM;
+    int32_t delta=(int32_t)((scaled+(scaled>=0?500000:-500000))/1000000);
+    int32_t bound=(int32_t)((clock_info.mclk_hz+9999u)/10000u);
+    i2s_tuning_config_t tune={.tune_mode=I2S_TUNING_MODE_SET,
+        .tune_mclk_val=clock_info.mclk_hz+delta,.min_delta_mclk=-bound,.max_delta_mclk=bound};
+    i2s_tuning_info_t tuned={0};
+    rc=i2s_channel_tune_rate(output,&tune,&tuned);
+    if(rc!=ESP_OK) { reanchor_failed=true;return rc; }
+    ESP_LOGI("bis_i2s","rate_start requested_ppm=%d origin_mclk_hz=%u actual_mclk_hz=%d delta_hz=%d READY_only=1 adaptive=0",
+        C3_CIS_RE_I2S_START_RATE_PPM,(unsigned)clock_info.mclk_hz,
+        (int)tuned.curr_mclk_hz,(int)tuned.delta_mclk_hz);
+#endif
     channels=count;frames=rate/100u;
+    uint32_t generation=atomic_load(&session_generation)+1u;if(!generation)generation=1u;
+    atomic_store(&session_generation,generation);
+#if C3_CIS_RE_I2S_AUTO_RATE
+    i2s_chan_info_t rate_info={0};c3_i2s_rate_plan_t rate_plan;
+    rc=i2s_channel_get_info(output,&rate_info);
+    if(rc!=ESP_OK || !c3_i2s_rate_plan(rate_info.sclk_hz,rate_info.mclk_hz,100,&rate_plan))return ESP_ERR_INVALID_STATE;
+    rate_source_hz=rate_info.sclk_hz;rate_origin_hz=rate_info.mclk_hz;rate_eof=0;rate_origin_sample=0;rate_reference=(c3_bis_pcm_tag_t){0};
+    (void)c3_bis_rate_feedback_init(&rate_feedback,generation);
+    atomic_store(&rate_windows,0);atomic_store(&rate_samples,0);atomic_store(&rate_errors,0);
+    atomic_store(&rate_reason,0);atomic_store(&rate_last_error,0);atomic_store(&rate_fault,0);atomic_store(&rate_command_ppm,0);atomic_store(&rate_updates,0);
+    atomic_store(&rate_center_windows,0);atomic_store(&rate_slope,0);
+    rate_measure_ordinal=rate_measure_time=0;atomic_store(&rate_measured_windows,0);atomic_store(&rate_measured_ppm,0);
+    atomic_store(&rate_noops,0);atomic_store(&rate_actual_hz,rate_origin_hz);
+#ifdef ESP_PLATFORM
+    c3_i2s_fractional_observation_t audit=fraction_observe();
+    bool fractional_ok=c3_i2s_fractional_init(&fractional,rate_source_hz,rate_origin_hz,&audit);
+    ESP_LOGI("bis_i2s","fractional audit valid=%u source=%u N=%u control=%08x format=%08x fraction=%08x rx=%u mclk_rx=%u active_mode=%u",
+        fractional_ok,(unsigned)audit.source_select,(unsigned)audit.integer,
+        (unsigned)audit.control,(unsigned)audit.format,(unsigned)audit.fraction,
+        audit.rx_running,audit.rx_mclk,(unsigned)C3_CIS_RE_I2S_FRACTIONAL);
+#if C3_CIS_RE_I2S_FRACTIONAL
+    if(!fractional_ok)return ESP_ERR_INVALID_STATE;
+    atomic_store(&fractional_steps,0);atomic_store(&fractional_writes,0);
+    atomic_store(&fractional_plan_max_us,0);atomic_store(&fractional_critical_max_us,0);
+#endif
+#endif
+#endif
+    timeline=(c3_bis_pcm_timeline_t){.generation=generation};
+    atomic_store(&trace_head,0);atomic_store(&trace_tail,0);atomic_store(&trace_drops,0);
+    atomic_store(&timed_frames,0);atomic_store(&plc_frames,0);atomic_store(&tag_rejects,0);
+    atomic_store(&write_failures,0);atomic_store(&observed_eofs,0);atomic_store(&unknown_eofs,0);
+    atomic_store(&queue_wait_max_us,0);observed_buffer_count=0;
+    atomic_store(&cycle_min_us,UINT32_MAX);atomic_store(&cycle_max_us,0);
+    atomic_store(&candidate_eofs,0);atomic_store(&observer_fault,0);
+    for(unsigned i=0;i<2;++i) {
+        atomic_store(&pcm_peak_lr[i],0);atomic_store(&pcm_clipped_lr[i],0);atomic_store(&pcm_nonzero_lr[i],0);
+    }
+#if C3_CIS_RE_I2S_WRITE_TRACE
+    output_rate=rate;clock_last_observation_us=0;
+    (void)c3_playout_clock_init(&output_clock,generation,C3_BIS_SDU_CLOCK_WRAP);
+    output_shadow=(c3_playout_shadow_t){0};
+    atomic_store(&map_accepted,0);atomic_store(&map_rejected,0);
+    atomic_store(&phase_candidates,0);atomic_store(&phase_rejected,0);atomic_store(&shadow_updates,0);
+    atomic_store(&candidate_min_us,INT32_MAX);atomic_store(&candidate_max_us,INT32_MIN);
+    atomic_store(&shadow_ppm,0);atomic_store(&map_rate_ppm,0);
+    c3_bis_i2s_observer_init(output,generation,C3_CIS_RE_I2S_DMA_BUFFERS,240);
+    c3_bis_i2s_observer_bind(candidate_completion,NULL);
+    i2s_chan_info_t info={0};
+    if(i2s_channel_get_info(output,&info)==ESP_OK) {
+        c3_i2s_rate_plan_t planned;
+        bool rate_supported=c3_i2s_rate_plan(info.sclk_hz,info.mclk_hz,0,&planned);
+        ESP_LOGI("bis_i2s","rate_plan read_only source_hz=%u nominal_mclk_hz=%u supported=%u integer=%u zero_ppb_bracket=%d/%d actuator=OFF",
+            (unsigned)info.sclk_hz,(unsigned)info.mclk_hz,rate_supported,
+            rate_supported?planned.low.integer:0u,rate_supported?planned.low.actual_ppb:0,
+            rate_supported?planned.high.actual_ppb:0);
+    }
+#endif
     atomic_store(&head,0);atomic_store(&tail,0);
     atomic_store(&drops,0);atomic_store(&errors,0);atomic_store(&underruns,0);
     atomic_store(&pushed,0);atomic_store(&consumed,0);
     atomic_store(&depth_sum,0);atomic_store(&depth_samples,0);atomic_store(&depth_max,0);
     atomic_store(&dma_blocks,0);atomic_store(&dma_bytes,0);
     atomic_store(&dma_first_us,0);atomic_store(&dma_last_us,0);
-    rc=i2s_channel_enable(output);if(rc!=ESP_OK)return rc;
+    atomic_store(&first_silence_us,0);atomic_store(&first_silence_blocks,0);atomic_store(&first_silence_consumed,0);
+    if(reanchor_pending && !C3_CIS_RE_I2S_PRESENTATION_START) {
+        /* disable() resets the pinned driver's preload cursor. Fill every
+         * descriptor through its public READY-state API; never touch layouts. */
+        for(unsigned i=0;i<C3_CIS_RE_I2S_DMA_BUFFERS;i++) {
+            size_t loaded=0;
+            rc=i2s_channel_preload_data(output,silence,240u*4u,&loaded);
+            if(rc!=ESP_OK) { reanchor_failed=true;return rc; }
+            if(loaded!=240u*4u) { reanchor_failed=true;return ESP_FAIL; }
+        }
+    }
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    atomic_store(&output_started,false);start_preloaded=false;refill_wait_until=0;
+    atomic_store(&start_skipped,0);atomic_store(&start_untimed,0);
+    atomic_store(&start_target_us32,0);atomic_store(&start_counter,0);
+#else
+    rc=i2s_channel_enable(output);
+    if(rc!=ESP_OK) { if(reanchor_pending)reanchor_failed=true;return rc; }
+#endif
+    reanchor_pending=false;
+    atomic_store(&discard_for_reanchor,false);
     atomic_store(&active,true);
     /* Startup prebuffer only; steady-state writer drains the fixed PCM ring. */
     ESP_LOGI("bis_i2s","ready rate=%u channels=%u pins WS1 BCLK2 DATA3 gain4 LOW amp_gain_db=12 pcm_scale=unity",rate,count);
@@ -97,16 +632,37 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
         (unsigned)C3_CIS_RE_PCM_PREBUFFER_FRAMES,(unsigned)C3_CIS_RE_I2S_DMA_BUFFERS);
     return ESP_OK;
 }
-bool c3_bis_pcm_output_push(const int16_t *pcm,size_t bytes)
+static bool push(const int16_t *pcm,size_t bytes,bool timed,uint16_t counter,
+                 uint64_t target,bool plc)
 {
     if(!pcm || !atomic_load(&active) || bytes!=frames*channels*2u)return false;
     unsigned h=atomic_load_explicit(&head,memory_order_relaxed);
     unsigned t=atomic_load_explicit(&tail,memory_order_acquire);
     if(h-t>=SLOTS){atomic_fetch_add(&drops,1);return false;}
+    c3_bis_pcm_tag_t tag;
+    if(!c3_bis_pcm_tag_next(&timeline,frames,(uint32_t)esp_timer_get_time(),timed,counter,target,plc,&tag)) {
+        atomic_fetch_add(&tag_rejects,1);
+        /* Metadata faults must not drop audio in observation-only mode. */
+        if(!c3_bis_pcm_tag_next(&timeline,frames,(uint32_t)esp_timer_get_time(),false,0,0,plc,&tag))return false;
+    }
+    pcm_tags[h%SLOTS]=tag;
+    if(timed)atomic_fetch_add(&timed_frames,1);
+    if(plc)atomic_fetch_add(&plc_frames,1);
+    unsigned peaks[2]={0},clipped[2]={0},nonzero[2]={0};
     for(unsigned i=0;i<frames;i++) {
         /* Unity PCM scale; preserve L/R, mono duplicated. */
         ring[h%SLOTS][2*i]=pcm[i*channels];
         ring[h%SLOTS][2*i+1]=pcm[i*channels+(channels==2u)];
+        for(unsigned c=0;c<2;++c) {
+            int value=ring[h%SLOTS][2*i+c];unsigned magnitude=(unsigned)(value<0?-value:value);
+            if(magnitude>peaks[c])peaks[c]=magnitude;
+            clipped[c]+=value==32767 || value== -32768;
+            nonzero[c]+=value!=0;
+        }
+    }
+    for(unsigned c=0;c<2;++c) {
+        if(peaks[c]>atomic_load(&pcm_peak_lr[c]))atomic_store(&pcm_peak_lr[c],peaks[c]);
+        atomic_fetch_add(&pcm_clipped_lr[c],clipped[c]);atomic_fetch_add(&pcm_nonzero_lr[c],nonzero[c]);
     }
     unsigned depth=h+1-t;
     atomic_fetch_add(&pushed,1);
@@ -119,16 +675,33 @@ bool c3_bis_pcm_output_push(const int16_t *pcm,size_t bytes)
     }
     return true;
 }
-esp_err_t c3_bis_pcm_output_end(void)
+bool c3_bis_pcm_output_push(const int16_t *pcm,size_t bytes)
+{ return push(pcm,bytes,false,0,0,false); }
+bool c3_bis_pcm_output_push_timed(const int16_t *pcm,size_t bytes,uint16_t counter,uint64_t target,bool plc)
+{ return push(pcm,bytes,true,counter,target,plc); }
+static esp_err_t finish(bool discard)
 {
     if(!output || !atomic_load(&active))return ESP_ERR_INVALID_STATE;
+    if(discard) {
+        reanchor_pending=true;
+        atomic_store_explicit(&discard_for_reanchor,true,memory_order_release);
+    }
     atomic_store(&active,false);
     if(atomic_load(&parked) && atomic_load(&head)!=atomic_load(&tail)) {
         atomic_store(&parked,false);xTaskNotifyGive(task);
     }
     for(unsigned i=0;i<100 && !atomic_load(&parked);i++)vTaskDelay(pdMS_TO_TICKS(10));
-    if(!atomic_load(&parked))return ESP_ERR_TIMEOUT;
-    esp_err_t rc=i2s_channel_disable(output);
+    if(!atomic_load(&parked)) { if(discard)reanchor_failed=true;return ESP_ERR_TIMEOUT; }
+    if(discard)atomic_store(&tail,atomic_load(&head));
+    esp_err_t rc;
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    if(atomic_load(&output_started))rc=i2s_channel_disable(output);
+    else rc=start_preloaded?ESP_ERR_INVALID_STATE:ESP_OK;
+#else
+    rc=i2s_channel_disable(output);
+#endif
+    if(discard && rc!=ESP_OK)reanchor_failed=true;
+    observe_drain();
     ESP_LOGI("bis_i2s","stopped drops=%u underruns=%u errors=%u",atomic_load(&drops),atomic_load(&underruns),atomic_load(&errors));
     ESP_LOGI("bis_i2s","DMA observed blocks=%u bytes=%u span_us=%u",
         atomic_load(&dma_blocks),atomic_load(&dma_bytes),
@@ -140,13 +713,58 @@ esp_err_t c3_bis_pcm_output_end(void)
     return rc;
 }
 
+esp_err_t c3_bis_pcm_output_end(void) { return finish(false); }
+esp_err_t c3_bis_pcm_output_abort_for_reanchor(void) { return finish(true); }
+
 void c3_bis_pcm_output_log_progress(void)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !atomic_load(&active)) return;
+#if C3_CIS_RE_I2S_WRITE_TRACE
+    ESP_LOGI("bis_i2s","clock_map accepted=%u rejected=%u local_fit_ppm=%d candidate_errors=%u rejected=%u range_us=%d/%d shadow_updates=%u shadow_command_ppm=%d DAC_phase_valid=0 auto_rate_mode=%u",
+        atomic_load(&map_accepted),atomic_load(&map_rejected),atomic_load(&map_rate_ppm),
+        atomic_load(&phase_candidates),atomic_load(&phase_rejected),
+        atomic_load(&candidate_min_us)==INT32_MAX?0:atomic_load(&candidate_min_us),
+        atomic_load(&candidate_max_us)==INT32_MIN?0:atomic_load(&candidate_max_us),
+        atomic_load(&shadow_updates),atomic_load(&shadow_ppm),(unsigned)C3_CIS_RE_I2S_AUTO_RATE);
+#endif
+    ESP_LOGI("bis_i2s","write_trace=%u candidate_timed_eofs=%u observer_fault=%u (DMA prefetch/read-start guard unqualified)",
+        (unsigned)C3_CIS_RE_I2S_WRITE_TRACE,atomic_load(&candidate_eofs),atomic_load(&observer_fault));
+    ESP_LOGI("bis_i2s","DMA descriptor_cycle_us min=%u max=%u (IRQ observation, not DAC phase)",
+        atomic_load(&cycle_min_us)==UINT32_MAX?0:atomic_load(&cycle_min_us),atomic_load(&cycle_max_us));
+    ESP_LOGI("bis_i2s","tracking generation=%u timed=%u plc=%u tag_rejects=%u queue_wait_max_us=%u raw_eofs=%u trace_drops=%u unknown_eofs=%u partial_writes=%u phase_valid=0",
+        atomic_load(&session_generation),atomic_load(&timed_frames),atomic_load(&plc_frames),
+        atomic_load(&tag_rejects),atomic_load(&queue_wait_max_us),atomic_load(&observed_eofs),
+        atomic_load(&trace_drops),atomic_load(&unknown_eofs),atomic_load(&write_failures));
     ESP_LOGI("bis_i2s","progress pushed=%u consumed=%u drops=%u underruns=%u errors=%u dma_blocks=%u depth_max=%u",
         atomic_load(&pushed),atomic_load(&consumed),atomic_load(&drops),
         atomic_load(&underruns),atomic_load(&errors),atomic_load(&dma_blocks),
         atomic_load(&depth_max));
+    if(atomic_load(&underruns))
+        ESP_LOGI("bis_i2s","first_silence local_us32=%u dma_blocks=%u consumed=%u",
+            atomic_load(&first_silence_us),atomic_load(&first_silence_blocks),atomic_load(&first_silence_consumed));
+    ESP_LOGI("bis_i2s","PCM peak_lr=%u/%u rail_samples_lr=%u/%u nonzero_lr=%u/%u (before DAC)",
+        atomic_load(&pcm_peak_lr[0]),atomic_load(&pcm_peak_lr[1]),
+        atomic_load(&pcm_clipped_lr[0]),atomic_load(&pcm_clipped_lr[1]),
+        atomic_load(&pcm_nonzero_lr[0]),atomic_load(&pcm_nonzero_lr[1]));
+#if C3_CIS_RE_I2S_AUTO_RATE
+    ESP_LOGI("bis_i2s","auto_rate windows=%u samples=%u command_ppm=%d clock_hz=%u clock_is_mean_target=%u updates=%u noop_skipped=%u center_windows=%u slope_ppm=%d measured_windows=%u measured_dma_ppm=%d errors=%u fault=%u reason=%u last_error_us=%d writer_free_stack=%u",
+        atomic_load(&rate_windows),atomic_load(&rate_samples),atomic_load(&rate_command_ppm),
+        atomic_load(&rate_actual_hz),(unsigned)C3_CIS_RE_I2S_FRACTIONAL,atomic_load(&rate_updates),atomic_load(&rate_noops),atomic_load(&rate_center_windows),atomic_load(&rate_slope),atomic_load(&rate_measured_windows),atomic_load(&rate_measured_ppm),atomic_load(&rate_errors),atomic_load(&rate_fault),atomic_load(&rate_reason),atomic_load(&rate_last_error),
+        (unsigned)uxTaskGetStackHighWaterMark(task));
+#endif
+#if C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
+    ESP_LOGI("bis_i2s","fractional steps=%u writes=%u mean_ppm=%d mean_target_hz=%u plan_max_us=%u critical_max_us=%u (not driver frequency)",
+        atomic_load(&fractional_steps),atomic_load(&fractional_writes),atomic_load(&rate_command_ppm),atomic_load(&rate_actual_hz),atomic_load(&fractional_plan_max_us),atomic_load(&fractional_critical_max_us));
+#endif
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    ESP_LOGI("bis_i2s","presentation_start running=%u skipped=%u untimed=%u",
+        atomic_load(&output_started),atomic_load(&start_skipped),atomic_load(&start_untimed));
+    if(atomic_load(&output_started) && atomic_load(&dma_blocks)) {
+        uint32_t first=atomic_load(&dma_first_us),target=atomic_load(&start_target_us32);
+        ESP_LOGI("bis_i2s","startup_epoch counter=%u target_us32=%u first_eof_us32=%u first_eof_from_target_us=%d expected_block_us=5000 (not acoustic phase)",
+            atomic_load(&start_counter),target,first,(int32_t)(first-target));
+    }
+#endif
 }
 
 bool c3_bis_pcm_output_can_push(void)

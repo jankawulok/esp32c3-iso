@@ -39,7 +39,8 @@ bool c3_bis_profile_dual_select(const c3_biginfo_t *info,const c3_bis_rx_candida
 {
     if(!info || !c || !out || info->num_bis!=2u || !c->bis2_supported ||
        c->bis1_base.bis_index!=1u || c->bis2_base.bis_index!=2u ||
-       c->bis1_base.frame_bytes!=100u || c->bis2_base.frame_bytes!=100u ||
+       (c->bis1_base.frame_bytes!=100u && c->bis1_base.frame_bytes!=120u) ||
+       c->bis2_base.frame_bytes!=c->bis1_base.frame_bytes ||
        c->bis1_base.sample_rate_hz!=48000u || c->bis2_base.sample_rate_hz!=48000u ||
        c->bis1_base.channel_allocation!=1u || c->bis2_base.channel_allocation!=2u ||
        c->bis1_base.subgroup_index!=c->bis2_base.subgroup_index ||

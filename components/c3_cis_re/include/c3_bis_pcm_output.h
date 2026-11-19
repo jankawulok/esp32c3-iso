@@ -3,11 +3,26 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "c3_bis_pcm_tracking.h"
 /* Single producer normal decode task; fixed ring, borrowed PCM copied on push.
- * Driver allocation only at first begin. Clock drift/presentation sync pending. */
+ * Driver allocation only at first begin. Optional timestamped startup and
+ * guarded experimental rate feedback are controlled by build options. */
 esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned channels);
 bool c3_bis_pcm_output_push(const int16_t *pcm,size_t bytes);
+/* Task-only, same PCM ownership as push. Estimated presentation in controller
+ * HUS. Optional presentation-start mode schedules initial TX enable; optional
+ * rate feedback uses the sample timeline. This is not a calibrated DAC timestamp. */
+bool c3_bis_pcm_output_push_timed(const int16_t *pcm,size_t bytes,
+    uint16_t counter,uint64_t presentation_hus,bool plc);
 esp_err_t c3_bis_pcm_output_end(void);
+/* Explicit recovery primitive, NOT called automatically by shadow timing.
+ * Call only from the sole PCM producer, with owner/end calls serialized.
+ * Discards queued PCM, waits for the writer to park, then disables TX.
+ * An in-flight write may finish before parking; this is not instant DAC mute.
+ * On success call begin() to clear DMA to silence/start a new generation,
+ * then push fresh reanchored frames. Timed startup applies only when enabled.
+ * On timeout/error stop and inspect; do not restart or reuse the output. */
+esp_err_t c3_bis_pcm_output_abort_for_reanchor(void);
 
 /* Owner-task runtime log; advisory atomic snapshots, cumulative since begin.
  * underruns counts10ms silence writes when the PCM queue was empty, not proven

@@ -73,34 +73,44 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
     *first=0;*omitted=0;return true;
 }
 
-bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t generation,
+c3_acl_admission_result_t c3_acl_protection_check_before_anchor(const c3_iso_scheduler_t *s,uint32_t generation,
     const c3_acl_timing_snapshot_t *a,const c3_acl_timing_snapshot_t *b,
     uint16_t handle,uint64_t now,uint32_t age,uint32_t setup,uint32_t tail,uint32_t lead)
 {
     c3_iso_sched_block_t protected;uint8_t first,omitted;uint32_t ticket;
-    if(lead>20000u || !c3_acl_protection_selection(s,generation,&first,&omitted) ||
-       !c3_acl_protection_build_tracked(a,b,handle,now,age,setup,tail,&protected))return false;
+    if(lead>20000u)return C3_ACL_ADMIT_ARGUMENT;
+    if(!c3_acl_protection_selection(s,generation,&first,&omitted))return C3_ACL_ADMIT_SELECTION;
+    if(!c3_acl_protection_build_tracked(a,b,handle,now,age,setup,tail,&protected))
+        return C3_ACL_ADMIT_SNAPSHOT;
     const c3_coex_identity_t *x=&a->identity,*y=&b->identity;
     if(x->arbiter_pending!=x->link_env || y->arbiter_pending!=y->link_env ||
        x->arbiter_active || y->arbiter_active || x->arbiter_secondary || y->arbiter_secondary ||
        x->outstanding || y->outstanding || x->producer!=x->consumer || y->producer!=y->consumer)
-        return false;
+        return C3_ACL_ADMIT_OWNERSHIP;
     uint64_t cutoff=elapsed(protected.start_hus,now);
-    if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return false;
+    if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return C3_ACL_ADMIT_CUTOFF;
     /* Event span and publication lead are distinct. Keep one10ms event,
      * allowing its preparation lead before that event rather than consuming
      * the event's own horizon. Concrete ACL cutoff always takes precedence. */
     if(cutoff>20000u+lead)cutoff=20000u+lead;
     uint64_t anchor=s->entries[0].request.start_hus;
-    if(anchor>=C3_ISO_SCHED_WRAP)return false;
+    if(anchor>=C3_ISO_SCHED_WRAP)return C3_ACL_ADMIT_GEOMETRY;
     for(unsigned i=0;i<s->count;++i) {
         const c3_iso_sched_request_t *r=&s->entries[i].request;
-        if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return false;
+        if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return C3_ACL_ADMIT_GEOMETRY;
         uint64_t offset=elapsed(r->start_hus,anchor);
-        if(offset>20000u || r->duration_hus>20000u-offset)return false;
+        if(offset>20000u || r->duration_hus>20000u-offset)return C3_ACL_ADMIT_GEOMETRY;
         if(omitted&(1u<<i))continue;
         uint64_t start=elapsed(r->start_hus,now);
-        if(start<lead || start>cutoff || r->duration_hus>cutoff-start)return false;
+        if(start<lead)return C3_ACL_ADMIT_LEAD;
+        if(start>cutoff || r->duration_hus>cutoff-start)return C3_ACL_ADMIT_OVERLAP;
     }
-    return c3_acl_epoch_current(&ticket) && ticket==b->lifecycle_epoch;
+    return c3_acl_epoch_current(&ticket) && ticket==b->lifecycle_epoch?C3_ACL_ADMIT_OK:C3_ACL_ADMIT_EPOCH;
+}
+
+bool c3_acl_protection_before_anchor(const c3_iso_scheduler_t *s,uint32_t generation,
+    const c3_acl_timing_snapshot_t *a,const c3_acl_timing_snapshot_t *b,
+    uint16_t handle,uint64_t now,uint32_t age,uint32_t setup,uint32_t tail,uint32_t lead)
+{
+    return c3_acl_protection_check_before_anchor(s,generation,a,b,handle,now,age,setup,tail,lead)==C3_ACL_ADMIT_OK;
 }
