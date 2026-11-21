@@ -40,7 +40,7 @@ if(C3_SAMPLE_BAP_FRONTEND AND (NOT C3_SAMPLE_STREAM_ADAPTER OR NOT C3_CIS_RE_BAP
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_SAMPLE_BAP_FRONTEND=$<BOOL:${C3_SAMPLE_BAP_FRONTEND}>)
 
-option(C3_SAMPLE_DECODE_WORKER "Copy frames to a static lower-priority LC3 worker" OFF)
+option(C3_SAMPLE_DECODE_WORKER "Copy frames to a static LC3 worker" OFF)
 if(C3_SAMPLE_DECODE_WORKER AND (NOT C3_SAMPLE_STREAM_ADAPTER OR C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
     message(FATAL_ERROR "Decode worker requires the LC3 stream adapter")
 endif()

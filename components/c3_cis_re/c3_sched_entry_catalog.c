@@ -69,6 +69,33 @@ bool c3_sched_entry_catalog_native_collect(c3_sched_entry_catalog_t *out)
  return assemble(runtime,slice,plan,alarm,init,conflict,retry,insert,timer,remove,push,out);
 }
 
+bool c3_sched_entry_catalog_native_collect_rom(c3_sched_entry_catalog_t *out,
+ const c3_sched_entry_catalog_t *original)
+{
+ /* Discover replacement code in local scratch before publishing the result.
+  * The preserved word is ROM data, so it is validated as a profile marker. */
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!out||!original||out==original||((uintptr_t)out&3u)||((uintptr_t)original&3u)||
+    (uintptr_t)out>UINTPTR_MAX-(sizeof *out-1)||
+    (uintptr_t)original>UINTPTR_MAX-(sizeof *original-1)||
+    !esp_ptr_in_dram(out)||!esp_ptr_in_dram((const uint8_t *)out+sizeof *out-1)||
+    !esp_ptr_in_dram(original)||!esp_ptr_in_dram((const uint8_t *)original+sizeof *original-1)||
+    ((uintptr_t)out<(uintptr_t)original?
+      (uintptr_t)original-(uintptr_t)out<sizeof *out:
+      (uintptr_t)out-(uintptr_t)original<sizeof *original)||
+    !c3_sched_entry_catalog_complete(original)||
+    original->core[4].target!=0x40001500u||original->core[31].target!=0x40001ce0u)return false;
+ const volatile uint8_t *hook=(const volatile uint8_t *)(uintptr_t)original->core[31].target;
+ uint8_t bytes[4];
+ for(unsigned i=0;i<sizeof bytes;i++)bytes[i]=hook[i];
+ if(c3_sched_insert_hook_profile((uintptr_t)hook,(uintptr_t)hook,bytes)!=
+    C3_SCHED_INSERT_HOOK_PINNED_ROM_ZERO)return false;
+ c3_sched_entry_catalog_t discovered;
+ if(!c3_sched_entry_catalog_native_collect(&discovered))return false;
+ discovered.core[31].target=original->core[31].target;
+ *out=discovered;
+ return true;
+}
+
 static bool catalogs_equal(const c3_sched_entry_catalog_t *a,const c3_sched_entry_catalog_t *b)
 {
  if(!c3_sched_entry_catalog_complete(a)||!c3_sched_entry_catalog_complete(b))return false;
@@ -115,7 +142,7 @@ bool c3_sched_entry_bootstrap_preflight(const c3_sched_entry_bootstrap_t *b,
     b->runtime->callbacks->aux!=b->remove->aux||
     b->runtime->callbacks->aux_publisher!=b->remove->aux_driver||
     b->runtime->hs!=b->alarm->hs||b->runtime->hus!=b->remove->timer||
-    !b->init->insert_hook_enabled)return false;
+    b->init->insert_hook_enabled==b->preserve_rom_hook)return false;
  /* Limit the baseline fetch to the pinned original hook. An unresolved or
   * noncanonical profile must refuse before publication, not during binding. */
  const uintptr_t hook=b->init->original_insert_hook;
@@ -123,10 +150,14 @@ bool c3_sched_entry_bootstrap_preflight(const c3_sched_entry_bootstrap_t *b,
  const volatile uint8_t *body=(const volatile uint8_t *)hook;
  uint8_t bytes[4];
  for(unsigned i=0;i<sizeof bytes;i++)bytes[i]=body[i];
- if(c3_sched_insert_hook_profile(hook,hook,bytes)!=C3_SCHED_INSERT_HOOK_CANONICAL)return false;
+ const c3_sched_insert_hook_profile_t wanted=b->preserve_rom_hook?
+  C3_SCHED_INSERT_HOOK_PINNED_ROM_ZERO:C3_SCHED_INSERT_HOOK_CANONICAL;
+ if(c3_sched_insert_hook_profile(hook,hook,bytes)!=wanted)return false;
  c3_sched_entry_catalog_t discovered;
- return catalogs_equal(b->expected,replacement)&&
-  c3_sched_entry_catalog_native_collect(&discovered)&&catalogs_equal(&discovered,replacement);
+ if(!catalogs_equal(b->expected,replacement)||
+    !c3_sched_entry_catalog_native_collect(&discovered))return false;
+ if(b->preserve_rom_hook)discovered.core[31].target=hook;
+ return catalogs_equal(&discovered,replacement);
 }
 
 bool c3_sched_entry_bootstrap_activate(void *context,c3_sched_engine_t *engine,uint32_t generation)
@@ -159,8 +190,9 @@ bool c3_sched_entry_bootstrap_activate(void *context,c3_sched_engine_t *engine,u
  if(!c3_sched_conflict_native_target(&conflict)||!c3_sched_retry_native_target(&retry)||
     !c3_sched_arb_timer_native_target(&timer)||!c3_sched_runtime_native_targets(&runtime))return false;
  c3_sched_entry_catalog_t bound;
- if(!assemble(runtime,slice,plan,alarm,init,conflict,retry,insert,timer,remove,push,&bound)||
-    !catalogs_equal(&bound,b->expected))return false;
+ if(!assemble(runtime,slice,plan,alarm,init,conflict,retry,insert,timer,remove,push,&bound))return false;
+ if(b->preserve_rom_hook)bound.core[31].target=b->init->original_insert_hook;
+ if(!catalogs_equal(&bound,b->expected))return false;
  BOOTSTRAP_STEP(C3_BOOTSTRAP_RUNTIME_PREPARE,c3_sched_runtime_native_prepare(b->runtime));
  c3_sched_runtime_native_targets_t armed;
  BOOTSTRAP_STEP(C3_BOOTSTRAP_RUNTIME_ARM,c3_sched_runtime_native_arm(b->runtime,&armed));
@@ -172,6 +204,40 @@ bool c3_sched_entry_bootstrap_activate(void *context,c3_sched_engine_t *engine,u
  b->complete=true;
  return true;
 }
+bool c3_sched_entry_bootstrap_release(c3_sched_entry_bootstrap_t *b,c3_sched_engine_t *e,
+ const c3_sched_timer_quiescence_t proof[2])
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !dram_object(b,sizeof *b)||!dram_object(e,sizeof *e)||
+    !dram_object(proof,2*sizeof *proof)||!b->complete||
+    b->step_completed!=C3_BOOTSTRAP_RUNTIME_ARM||b->release_started||
+    !dram_object(b->runtime,sizeof *b->runtime)||b->runtime->runtime.engine!=e||
+    !dram_object(b->remove,sizeof *b->remove)||b->remove->engine!=e||
+    !dram_object(b->program,sizeof *b->program)||b->program->engine!=e||
+    !dram_object(b->slice,sizeof *b->slice)||b->slice->engine!=e||
+    !dram_object(b->init,sizeof *b->init)||b->init->owner!=b->remove||
+    !dram_object(b->alarm,sizeof *b->alarm)||b->alarm->owner!=b->remove||
+    !dram_object(b->plan,sizeof *b->plan)||b->plan->owner!=b->remove||
+    !dram_object(b->insert,sizeof *b->insert)||b->insert->owner!=b->remove||
+    !c3_sched_init_entry_empty(e))return false;
+#define RELEASE_STEP(step, operation) do { \
+ b->release_started=(step); \
+ if(!(operation))return false; \
+ b->release_completed=(step); \
+} while(0)
+ RELEASE_STEP(C3_BOOTSTRAP_RUNTIME_ARM,c3_sched_runtime_native_disarm(b->runtime,&proof[0],&proof[1]));
+ RELEASE_STEP(C3_BOOTSTRAP_PROGRAM,c3_sched_program_guard_native_release(b->program));
+ RELEASE_STEP(C3_BOOTSTRAP_INIT,c3_sched_init_entry_native_release(b->init));
+ RELEASE_STEP(C3_BOOTSTRAP_ALARM,c3_sched_alarm_entry_native_release(b->alarm));
+ RELEASE_STEP(C3_BOOTSTRAP_PLAN,c3_sched_plan_entry_native_release(b->plan));
+ RELEASE_STEP(C3_BOOTSTRAP_SLICE,c3_sched_slice_entry_native_release(b->slice));
+ RELEASE_STEP(C3_BOOTSTRAP_INSERT,c3_sched_insert_native_release(b->insert));
+ RELEASE_STEP(C3_BOOTSTRAP_REMOVE,c3_sched_remove_native_release(b->remove));
+#undef RELEASE_STEP
+ b->complete=false;
+ return true;
+}
+
 #else
 bool c3_sched_entry_bootstrap_preflight(const c3_sched_entry_bootstrap_t *b,
  const c3_sched_engine_t *e,const c3_sched_entry_catalog_t *r)
@@ -179,4 +245,9 @@ bool c3_sched_entry_bootstrap_preflight(const c3_sched_entry_bootstrap_t *b,
 bool c3_sched_entry_bootstrap_activate(void *b,c3_sched_engine_t *e,uint32_t g)
 {(void)b;(void)e;(void)g;return false;}
 bool c3_sched_entry_catalog_native_collect(c3_sched_entry_catalog_t *out){(void)out;return false;}
+bool c3_sched_entry_catalog_native_collect_rom(c3_sched_entry_catalog_t *out,
+ const c3_sched_entry_catalog_t *original){(void)out;(void)original;return false;}
+bool c3_sched_entry_bootstrap_release(c3_sched_entry_bootstrap_t *b,c3_sched_engine_t *e,
+ const c3_sched_timer_quiescence_t proof[2])
+{(void)b;(void)e;(void)proof;return false;}
 #endif

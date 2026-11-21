@@ -4602,3 +4602,20 @@ runtime verifier wiring remain pending. Focused sanitizers, full host gate and
 normal/diagnostic/enabled builds pass; direct placement passes with unresolved
 verifier/ISR qualification. No native queue writes or flashing. See
 [capture/retirement contract](reverse_engineering/scheduler_program_capture.md).
+
+## Standalone component import — 2026-11-19
+
+Built a fresh ESP32-C3 project outside this repository with a local copy of
+`components/c3_cis_re` and the encoded receiver application from
+`examples/iso_receiver`. Only the component path in the top-level CMake
+file changed. The project used a new sdkconfig, the default single-BIS
+profile, and ESP-IDF commit `fff9895c82d744c7237be8847347bdd1b07c6643`.
+The app linked and produced image SHA-256
+`086b701dcff7ef826fde7f49cd2ead55b05d7f4a87935a19f4fd34570ff41d78`.
+
+The component archive defines each of the 21 official ISO functions once.
+The declaration and coverage check passed with 8 functional calls.
+The build graph excluded ADF's codec, and the compilation database
+excluded LC3 decoder, PCM output, and speaker worker sources.
+This validates an independent build and link. Live reception was not
+tested with this image.

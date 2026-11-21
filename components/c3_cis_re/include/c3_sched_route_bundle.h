@@ -27,3 +27,11 @@ bool c3_sched_route_bundle_build(const uint32_t *,size_t,
 bool c3_sched_route_bundle_verify(const uint32_t *,size_t,
  const c3_sched_entry_catalog_t *expected,const c3_sched_entry_catalog_t *replacement,
  const c3_sched_route_bundle_t *);
+
+/* Offline candidate for the pinned ROM insert route. The replacement catalog
+ * must preserve IP+0x860 exactly. These helpers certify table shape only.
+ * Hook reachability and native handoff permission require separate evidence. */
+bool c3_sched_route_bundle_build_rom(const uint32_t *,size_t,
+ const c3_sched_entry_catalog_t *,const c3_sched_entry_catalog_t *,c3_sched_route_bundle_t *);
+bool c3_sched_route_bundle_verify_rom(const uint32_t *,size_t,
+ const c3_sched_entry_catalog_t *,const c3_sched_entry_catalog_t *,const c3_sched_route_bundle_t *);

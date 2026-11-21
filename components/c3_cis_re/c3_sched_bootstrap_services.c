@@ -24,23 +24,36 @@ static bool services_match(const c3_sched_bootstrap_services_t *s)
  if(!dram_object(entries,sizeof *entries)||
     !dram_object(entries->remove,sizeof *entries->remove)||
     !dram_object(entries->runtime,sizeof *entries->runtime)||
-    !dram_object(entries->runtime->callbacks,sizeof *entries->runtime->callbacks))return false;
+    !dram_object(entries->runtime->callbacks,sizeof *entries->runtime->callbacks)||
+    !dram_object(entries->runtime->finish,sizeof *entries->runtime->finish)||
+    !dram_object(entries->runtime->finish_io,sizeof *entries->runtime->finish_io)||
+    !dram_object(entries->runtime->finish_io->callback,
+                 sizeof *entries->runtime->finish_io->callback))return false;
  const c3_sched_remove_native_t *remove=entries->remove;
  return remove->allow_task_excluded==s->timers.allow_task_excluded&&
   remove->allow_task_excluded==s->publication_native.allow_task_excluded&&
   remove->allow_task_excluded==s->auxiliary_native.allow_task_excluded&&
   remove->clock==&s->clock&&remove->timer==&s->hus&&
-  entries->runtime->hs==&s->hs&&entries->runtime->callbacks->capture==&s->capture&&
+  entries->runtime->hs==&s->hs&&entries->runtime->hus==&s->hus&&
+  entries->runtime->callbacks->capture==&s->capture&&
+  entries->runtime->finish_io->capture==&s->capture&&
+  entries->runtime->finish_io->callback->engine==remove->engine&&
+  entries->runtime->finish_io->callback->clock==&s->clock&&
   remove->arbiter==&s->publication&&remove->arbiter_driver==&s->publication_driver&&
   remove->aux==&s->auxiliary&&remove->aux_driver==&s->auxiliary_driver;
+}
+
+bool c3_sched_bootstrap_services_shape_valid(const c3_sched_bootstrap_services_t *s)
+{
+ return dram_object(s,sizeof *s)&&services_match(s);
 }
 
 bool c3_sched_bootstrap_services_prepare(void *context,c3_sched_engine_t *engine,uint32_t generation)
 {
  c3_sched_bootstrap_services_t *s=context;
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
-    !dram_object(s,sizeof *s)||!dram_object(engine,sizeof *engine)||s->attempted||
-    s->complete||!s->verify_capture||!s->verify_images||!services_match(s)||
+    !c3_sched_bootstrap_services_shape_valid(s)||!dram_object(engine,sizeof *engine)||s->attempted||
+    s->complete||!s->verify_capture||!s->verify_images||
     !c3_sched_init_entry_empty(engine)||engine->bridge.events.generation!=generation)return false;
  s->attempted=true;
  const uint32_t hs_epoch=engine->hs_owner.epoch,hus_epoch=engine->hus_owner.epoch;
@@ -73,11 +86,12 @@ static bool overlaps(const void *a,size_t a_size,const void *b,size_t b_size)
  return x<=y?y-x<a_size:x-y<b_size;
 }
 
-static bool timer_source_ready(const c3_sched_engine_t *engine,uint32_t hs_epoch,uint32_t hus_epoch)
+static bool timer_source_ready(const c3_sched_engine_t *engine,uint32_t hs_epoch,uint32_t hus_epoch,
+ c3_timer_owner_t owner)
 {
  return !(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&c3_sched_init_entry_idle(engine)&&
-  c3_sched_timer_owner_matches(&engine->hs_owner,hs_epoch,C3_TIMER_NATIVE)&&
-  c3_sched_timer_owner_matches(&engine->hus_owner,hus_epoch,C3_TIMER_NATIVE);
+  c3_sched_timer_owner_matches(&engine->hs_owner,hs_epoch,owner)&&
+  c3_sched_timer_owner_matches(&engine->hus_owner,hus_epoch,owner);
 }
 
 static bool lifecycle_receipt(const c3_sched_timer_quiescence_t *proof,uint32_t epoch)
@@ -99,18 +113,23 @@ bool c3_sched_bootstrap_timer_capture(void *context,bool after,c3_sched_route_ti
  bool (*verify)(void *,bool,c3_sched_timer_quiescence_t [2])=source->verify;
  const uint32_t hs_epoch=engine->hs_owner.epoch,hus_epoch=engine->hus_owner.epoch;
  const uint32_t generation=engine->bridge.events.generation;
+ const c3_timer_owner_t owner=engine->hs_owner.owner;
+ /* The route image is already restored when the final retirement read
+  * runs. Both software owners still belong to the component until that
+  * read succeeds. Route identity and timer ownership are separate. */
+ if(owner!=C3_TIMER_NATIVE&&owner!=C3_TIMER_COMPONENT)return false;
  c3_sched_route_timer_evidence_t captured={0};
  c3_sched_timer_quiescence_t before[2]={0};
- if(!timer_source_ready(engine,hs_epoch,hus_epoch)||
+ if(!timer_source_ready(engine,hs_epoch,hus_epoch,owner)||
     !verify(verify_context,after,before)||
     !lifecycle_receipt(&before[0],hs_epoch)||!lifecycle_receipt(&before[1],hus_epoch)||
-    !timer_source_ready(engine,hs_epoch,hus_epoch)||
+    !timer_source_ready(engine,hs_epoch,hus_epoch,owner)||
     !c3_sched_alarm_native_readback(NULL,&captured.hs)||
     !c3_sched_timer_native_readback(NULL,&captured.hus)||
     !verify(verify_context,after,captured.quiescence)||
     !lifecycle_receipt(&captured.quiescence[0],hs_epoch)||
     !lifecycle_receipt(&captured.quiescence[1],hus_epoch)||
-    !timer_source_ready(engine,hs_epoch,hus_epoch)||
+    !timer_source_ready(engine,hs_epoch,hus_epoch,owner)||
     source->engine!=engine||source->verify!=verify||source->context!=verify_context||
     engine->bridge.events.generation!=generation)return false;
  const c3_iso_timer_target_t disabled={.coarse=UINT32_MAX,.fine=0};
@@ -124,6 +143,9 @@ bool c3_sched_bootstrap_timer_capture(void *context,bool after,c3_sched_route_ti
  return true;
 }
 #else
+bool c3_sched_bootstrap_services_shape_valid(const c3_sched_bootstrap_services_t *s)
+{(void)s;return false;}
+
 bool c3_sched_bootstrap_services_prepare(void *context,c3_sched_engine_t *engine,uint32_t generation)
 {
  (void)context;

@@ -122,7 +122,7 @@ bool SCHED_IRAM c3_iso_scheduler_load_workspace(c3_iso_scheduler_t *s,uint32_t g
     /* One live radio: do not prepare another batch over any unresolved owner. */
     for(unsigned i=0;i<s->count;++i)
         if(s->entries[i].state<C3_ISO_JOB_PENDING || s->entries[i].state>C3_ISO_JOB_UNCERTAIN ||
-           s->entries[i].state==C3_ISO_JOB_PUBLISHED || s->entries[i].state==C3_ISO_JOB_ACTIVE ||
+           s->entries[i].state==C3_ISO_JOB_PUBLISHED || s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_DISPATCHED ||
            s->entries[i].state==C3_ISO_JOB_UNCERTAIN)LOAD_RETURN(false);
     for(unsigned j=0;j<blocks;++j)if(!interval(b[j].start_hus,b[j].duration_hus,now))LOAD_RETURN(false);
     c3_iso_scheduler_t *next=workspace;
@@ -194,20 +194,29 @@ bool SCHED_IRAM c3_iso_scheduler_activate(c3_iso_scheduler_t *s,uint32_t g,uint3
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || e->state!=C3_ISO_JOB_PUBLISHED)return false;
     for(unsigned i=0;i<s->count;++i)
-        if(s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+        if(s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_DISPATCHED || s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
     e->state=C3_ISO_JOB_ACTIVE;return true;
+}
+bool SCHED_IRAM c3_iso_scheduler_dispatch(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
+{
+    c3_iso_sched_entry_t *e=find(s,g,t);
+    if(!e || e->state!=C3_ISO_JOB_PUBLISHED)return false;
+    for(unsigned i=0;i<s->count;++i)
+        if(s->entries[i].state==C3_ISO_JOB_ACTIVE || s->entries[i].state==C3_ISO_JOB_UNCERTAIN)return false;
+    e->state=C3_ISO_JOB_DISPATCHED;return true;
 }
 bool SCHED_IRAM c3_iso_scheduler_uncertain(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
-    if(!e || (e->state!=C3_ISO_JOB_PENDING && e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE))return false;
+    if(!e || (e->state!=C3_ISO_JOB_PENDING && e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE &&
+                   e->state!=C3_ISO_JOB_DISPATCHED))return false;
     e->state=C3_ISO_JOB_UNCERTAIN;return true;
 }
 bool SCHED_IRAM c3_iso_scheduler_retire(c3_iso_scheduler_t *s,uint32_t g,uint32_t t,bool receipt)
 {
     c3_iso_sched_entry_t *e=find(s,g,t);
     if(!e || !receipt || (e->state!=C3_ISO_JOB_PUBLISHED && e->state!=C3_ISO_JOB_ACTIVE &&
-                         e->state!=C3_ISO_JOB_UNCERTAIN))return false;
+                         e->state!=C3_ISO_JOB_DISPATCHED && e->state!=C3_ISO_JOB_UNCERTAIN))return false;
     e->state=C3_ISO_JOB_RETIRED;return true;
 }
 bool SCHED_IRAM c3_iso_scheduler_cancel(c3_iso_scheduler_t *s,uint32_t g,uint32_t t)
@@ -222,7 +231,7 @@ bool SCHED_IRAM c3_iso_scheduler_abandon(c3_iso_scheduler_t *s,uint32_t g)
     for(unsigned i=0;i<s->count;++i) {
         c3_iso_job_state_t state=s->entries[i].state;
         if(state<C3_ISO_JOB_PENDING || state>C3_ISO_JOB_UNCERTAIN ||
-           state==C3_ISO_JOB_PUBLISHED || state==C3_ISO_JOB_ACTIVE || state==C3_ISO_JOB_UNCERTAIN)
+           state==C3_ISO_JOB_PUBLISHED || state==C3_ISO_JOB_ACTIVE || state==C3_ISO_JOB_DISPATCHED || state==C3_ISO_JOB_UNCERTAIN)
             return false;
     }
     for(unsigned i=0;i<s->count;++i)
@@ -258,7 +267,7 @@ bool SCHED_IRAM c3_iso_scheduler_protect(c3_iso_scheduler_t *s,uint32_t generati
         for(unsigned j=0;j<count;++j) {
             if(!overlaps(e->request.start_hus,e->request.duration_hus,
                 blocks[j].start_hus,blocks[j].duration_hus,now))continue;
-            if(e->state==C3_ISO_JOB_PUBLISHED || e->state==C3_ISO_JOB_ACTIVE ||
+            if(e->state==C3_ISO_JOB_PUBLISHED || e->state==C3_ISO_JOB_ACTIVE || e->state==C3_ISO_JOB_DISPATCHED ||
                e->state==C3_ISO_JOB_UNCERTAIN)return false;
             if(e->state==C3_ISO_JOB_PENDING)blocked|=(uint8_t)(1u<<i);
         }

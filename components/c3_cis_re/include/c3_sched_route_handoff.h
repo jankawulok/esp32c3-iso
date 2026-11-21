@@ -2,7 +2,8 @@
 #include "c3_sched_route_bundle.h"
 
 typedef enum {C3_ROUTE_BEFORE_READ=1,C3_ROUTE_BEFORE_STORE,C3_ROUTE_AFTER_STORE,
- C3_ROUTE_BEFORE_RETIRE,C3_ROUTE_AFTER_RESTORE} c3_sched_route_stage_t;
+ C3_ROUTE_BEFORE_RETIRE,C3_ROUTE_AFTER_RESTORE,
+ C3_ROUTE_BEFORE_ABORT,C3_ROUTE_AFTER_ABORT} c3_sched_route_stage_t;
 typedef enum {C3_ROUTE_NEW=0,C3_ROUTE_READY,C3_ROUTE_INSTALLED,C3_ROUTE_UNCERTAIN,C3_ROUTE_RETIRED} c3_sched_route_state_t;
 typedef enum {C3_ROUTE_REFUSED=0,C3_ROUTE_CONFIRMED,C3_ROUTE_UNCONFIRMED} c3_sched_route_result_t;
 /* Internal component driver, NOT a recovered controller ABI. Run is already
@@ -33,13 +34,14 @@ typedef struct {
  const c3_sched_route_bundle_t *bundle;
  uint32_t original_table,replacement_table,generation;
  c3_sched_route_handoff_driver_t driver;
+ bool preserve_rom_hook; /* Explicit structural profile. The driver still qualifies activation. */
 } c3_sched_route_handoff_config_t;
 typedef struct {
  c3_sched_route_handoff_config_t config;
  c3_sched_route_image_t observed; /* fixed scratch, never retained by driver */
  uint32_t observed_table;
  c3_sched_route_state_t state;
- bool busy;
+ bool busy,install_abort_pending;
 } c3_sched_route_handoff_t;
 /* Fresh zero-initialized preallocated storage; task preparation only. Failure
  * preserves state. Stores references, not copies: inputs remain immutable and
@@ -59,3 +61,7 @@ c3_sched_route_result_t c3_sched_route_handoff_run(c3_sched_route_handoff_t *);
  * A repeated retirement is refused without invoking the driver. */
 c3_sched_route_result_t c3_sched_route_handoff_retire(
  c3_sched_route_handoff_t *,bool (*deactivate)(void *,uint32_t generation));
+
+/* Recover an unconfirmed install only if the driver proves activation had
+ * no ownership side effects and the original exclusion still holds. */
+c3_sched_route_result_t c3_sched_route_handoff_abort_install(c3_sched_route_handoff_t *);

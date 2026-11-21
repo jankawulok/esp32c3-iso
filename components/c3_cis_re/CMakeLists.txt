@@ -1033,6 +1033,55 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     C3_CIS_RE_NATIVE_REJECT_AUDIT=$<BOOL:${C3_CIS_RE_NATIVE_REJECT_AUDIT}>
     C3_CIS_RE_NATIVE_REJECT_EVERY=${C3_CIS_RE_NATIVE_REJECT_EVERY})
+option(C3_CIS_RE_SPLIT_ONE_HUS_START "Replace one split-BIS HUS start under the pinned profile" OFF)
+if(C3_CIS_RE_SPLIT_ONE_HUS_START AND (NOT C3_CIS_RE_ISO_SCHED_DISPATCH OR C3_CIS_RE_ACL_RADIO_SCOPE))
+    message(FATAL_ERROR "Single split HUS start requires custom ISO admission and idle ACL")
+endif()
+option(C3_CIS_RE_SPLIT_HUS_TAILS "Include deferred tails in bounded split HUS dispatch" OFF)
+if(C3_CIS_RE_SPLIT_HUS_TAILS AND NOT C3_CIS_RE_SPLIT_ONE_HUS_START)
+    message(FATAL_ERROR "Split HUS tails require bounded split HUS starts")
+endif()
+option(C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE "Read stock HUS rearm operands after custom BIS starts" OFF)
+if(C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE AND NOT C3_CIS_RE_SPLIT_ONE_HUS_START)
+    message(FATAL_ERROR "Split HUS timer observation requires bounded custom starts")
+endif()
+option(C3_CIS_RE_SPLIT_HUS_TIMER_REARM "Replace a bounded number of post-start BIS HUS rearm decisions" OFF)
+if(C3_CIS_RE_SPLIT_HUS_TIMER_REARM AND NOT C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE)
+    message(FATAL_ERROR "Split HUS rearm requires timer readback")
+endif()
+set(C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT "64" CACHE STRING "Maximum confirmed custom timer rearms")
+if(C3_CIS_RE_SPLIT_HUS_TIMER_REARM AND
+   (NOT C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT MATCHES "^[1-9][0-9]*$" OR
+    C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT GREATER 21000))
+    message(FATAL_ERROR "Split HUS timer rearm limit must be in 1..21000")
+endif()
+option(C3_CIS_RE_SPLIT_HUS_REARM_CANCEL "Rearm custom HUS for the next head after verified copy cancellation" OFF)
+if(C3_CIS_RE_SPLIT_HUS_REARM_CANCEL AND NOT C3_CIS_RE_SPLIT_HUS_TAILS)
+    message(FATAL_ERROR "Split HUS cancellation rearm requires bounded tail dispatch")
+endif()
+set(C3_CIS_RE_SPLIT_HUS_START_LIMIT "1" CACHE STRING "Bounded number of single split HUS starts")
+if(C3_CIS_RE_SPLIT_ONE_HUS_START AND
+   (NOT C3_CIS_RE_SPLIT_HUS_START_LIMIT MATCHES "^[1-9][0-9]*$" OR C3_CIS_RE_SPLIT_HUS_START_LIMIT GREATER 21000))
+    message(FATAL_ERROR "Split HUS start limit must be in 1..21000")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_SPLIT_ONE_HUS_START=$<BOOL:${C3_CIS_RE_SPLIT_ONE_HUS_START}>
+    C3_CIS_RE_SPLIT_HUS_START_LIMIT=${C3_CIS_RE_SPLIT_HUS_START_LIMIT}
+    C3_CIS_RE_SPLIT_HUS_TAILS=$<BOOL:${C3_CIS_RE_SPLIT_HUS_TAILS}>
+    C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE=$<BOOL:${C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE}>
+    C3_CIS_RE_SPLIT_HUS_TIMER_REARM=$<BOOL:${C3_CIS_RE_SPLIT_HUS_TIMER_REARM}>
+    C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT=${C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT}
+    C3_CIS_RE_SPLIT_HUS_REARM_CANCEL=$<BOOL:${C3_CIS_RE_SPLIT_HUS_REARM_CANCEL}>)
+option(C3_CIS_RE_ISO_SUBMIT_TIMING "Timestamp confirmed split programmer submissions" OFF)
+if(C3_CIS_RE_ISO_SUBMIT_TIMING AND NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
+    message(FATAL_ERROR "Split submission timing requires custom ISO dispatch")
+endif()
+option(C3_CIS_RE_ISO_PUBLICATION_GATE "Require split BIS publication identity before committing a job" OFF)
+if(C3_CIS_RE_ISO_PUBLICATION_GATE AND NOT C3_CIS_RE_ISO_SUBMIT_TIMING)
+    message(FATAL_ERROR "ISO publication gate requires split submission readback")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ISO_PUBLICATION_GATE=$<BOOL:${C3_CIS_RE_ISO_PUBLICATION_GATE}>)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ISO_SUBMIT_TIMING=$<BOOL:${C3_CIS_RE_ISO_SUBMIT_TIMING}>)
 option(C3_CIS_RE_ISO_SCHED_METRICS "Read-only cycle/ISR-stack extrema for custom ISO dispatch" OFF)
 if(C3_CIS_RE_ISO_SCHED_METRICS)
     if(NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
@@ -1624,3 +1673,12 @@ if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CI
     message(FATAL_ERROR "Route handoff requires C3 and all native entry groups")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
+
+
+option(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES "Require installed replacement insert/remove for mixed BIS" OFF)
+if(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES AND
+   (NOT C3_CIS_RE_SCHED_ROUTE_HANDOFF OR NOT C3_CIS_RE_ACL_CONTROLLER_STREAM))
+    message(FATAL_ERROR "Mixed replacement routes require scheduler handoff and the controller stream")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES=$<BOOL:${C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES}>)

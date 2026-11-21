@@ -1,5 +1,6 @@
 #include "c3_sched_remove_native.h"
 #include "c3_sched_rt.h"
+#include "c3_sched_init_entry.h"
 #if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_REMOVE_NATIVE
 #include "esp_attr.h"
 #include "esp_memory_utils.h"
@@ -83,6 +84,16 @@ static C3_SCHED_RT void arb_timer_native_entry(void)
 }
 static bool output(uint32_t *p)
 {return range(p,4)&&!overlap(p,4,&active,sizeof active);}
+/* Component producers enter through the same installed route as the LLD. */
+C3_SCHED_RT uint32_t c3_sched_remove_native_dispatch(uint32_t node, uint32_t mode)
+{
+ extern uintptr_t *r_ip_funcs_p;
+ const volatile uintptr_t *table=*(uintptr_t *volatile *)&r_ip_funcs_p;
+ if(!remove_native_guard(active)||!table||
+    table[0x6b8u/sizeof(uintptr_t)]!=(uintptr_t)remove_native_entry)return UINT32_MAX;
+ return remove_native_entry(node,mode);
+}
+
 bool c3_sched_remove_native_target(uint32_t *out)
 {
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!output(out))return false;
@@ -95,7 +106,7 @@ bool c3_sched_arb_timer_native_target(uint32_t *out)
 }
 bool c3_sched_remove_native_bind(c3_sched_remove_native_t *s,uint32_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->timer_entry_busy||!output(out))return false;
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->retired||s->timer_entry_busy||!output(out))return false;
  const void *p[]={s,s->engine,s->clock,s->arbiter,s->arbiter_driver,s->aux,s->aux_driver,s->timer};
  size_t n[]={sizeof *s,sizeof *s->engine,sizeof *s->clock,sizeof *s->arbiter,sizeof *s->arbiter_driver,sizeof *s->aux,sizeof *s->aux_driver,sizeof *s->timer};
  for(unsigned i=0;i<8;i++)if(overlap(out,4,p[i],n[i]))return false;
@@ -114,7 +125,21 @@ bool c3_sched_remove_native_bound(const c3_sched_remove_native_t *s)
 C3_SCHED_RT bool c3_sched_remove_native_ready(c3_sched_remove_native_t *s){return remove_native_guard(s);}
 C3_SCHED_RT bool c3_sched_remove_native_publish(c3_sched_remove_native_t *s){return remove_native_publish(s);}
 C3_SCHED_RT bool c3_sched_remove_native_rearm(c3_sched_remove_native_t *s){return remove_native_rearm(s);}
+bool c3_sched_remove_native_release(c3_sched_remove_native_t *s)
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !params(s)||active!=s||!s->bound||s->retired||
+    s->timer_entry_busy||s->service.busy||s->service.uncertain||
+    !c3_sched_init_entry_empty(s->engine))return false;
+ active=NULL;
+ s->bound=false;
+ s->retired=true;
+ __asm__ volatile("fence rw,rw":::"memory");
+ return true;
+}
+
 #else
+bool c3_sched_remove_native_release(c3_sched_remove_native_t *s){(void)s;return false;}
 bool c3_sched_arb_timer_native_target(uint32_t *out){(void)out;return false;}
 C3_SCHED_RT bool c3_sched_remove_native_ready(c3_sched_remove_native_t *s){(void)s;return false;}
 C3_SCHED_RT bool c3_sched_remove_native_publish(c3_sched_remove_native_t *s){(void)s;return false;}

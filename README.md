@@ -103,7 +103,16 @@ Default selection chooses the first compatible periodic broadcast, BIS1. To filt
 
 ## Reuse
 
-Copy `components/c3_cis_re` into an IDF project, or add it to `EXTRA_COMPONENT_DIRS`. Consumers include `esp_ble_iso_common_api.h`; the component exports the pinned IDF header include directories. Keep stock `CONFIG_BT_ISO` disabled to avoid duplicate symbols. The example's receiver defaults and initialization are currently required integration references: the backend is not yet a single-call standalone service.
+Import `components/c3_cis_re` as an ESP-IDF component. Start with the
+[encoded receiver](examples/iso_receiver/README.md) for an application that
+uses the pinned SDK's `esp_ble_iso_common_api.h` and receives SDUs without
+LC3, I2S, or speaker firmware. Its application code shows the additional
+receiver-owner startup needed on C3. The [integration guide](docs/integration.md#project-build-setup)
+shows how to register the component in an existing project.
+
+Applications own decoding, PCM buffering, speaker discovery, and output.
+The experimental scheduler and decoder-worker combinations are opt-in
+bench configurations. Start integrations with the default receiver profile.
 
 ## Tests and evidence
 

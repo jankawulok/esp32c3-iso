@@ -61,7 +61,7 @@ bool c3_sched_timer_native_bind(const c3_sched_timer_native_t *s,c3_sched_timer_
 {(void)s;(void)out;return false;}
 #endif
 
-#if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_TIMER_MMIO_READBACK
+#if defined(ESP_PLATFORM) && (C3_CIS_RE_SCHED_TIMER_MMIO_READBACK || C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE)
 #include "sdkconfig.h"
 #include "c3_sched_routes.h"
 #include "esp_bt.h"
@@ -71,7 +71,8 @@ bool c3_sched_timer_native_bind(const c3_sched_timer_native_t *s,c3_sched_timer_
 #include "freertos/portmacro.h"
 _Static_assert(CONFIG_ESP32C3_REV_MIN_FULL>=3,"Timer readback requires ECO3 or newer");
 extern uint8_t rwip_env[]; /* linker identity; only verified +4 is accessed */
-static c3_sched_timer_readback_t sample_operands(void)
+#include "esp_attr.h"
+c3_sched_timer_readback_t IRAM_ATTR c3_sched_timer_sample_operands(void)
 {
  c3_sched_timer_readback_t r={0};
  r.control=*(volatile const uint32_t *)(uintptr_t)0x6003100c;
@@ -80,6 +81,8 @@ static c3_sched_timer_readback_t sample_operands(void)
  r.fine_raw=*(volatile const uint32_t *)(uintptr_t)0x600310f0;
  r.complete=true;return r;
 }
+#endif
+#if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_TIMER_MMIO_READBACK
 bool c3_sched_timer_native_readback(void *context,c3_sched_timer_readback_t *out)
 {
  (void)context;
@@ -90,9 +93,9 @@ bool c3_sched_timer_native_readback(void *context,c3_sched_timer_readback_t *out
  c3_sched_routes_t routes;
  if(!c3_sched_routes_capture(&routes))return false;
  __asm__ volatile("fence iorw,iorw":::"memory");
- c3_sched_timer_readback_t a=sample_operands();
+ c3_sched_timer_readback_t a=c3_sched_timer_sample_operands();
  __asm__ volatile("fence iorw,iorw":::"memory");
- c3_sched_timer_readback_t b=sample_operands();
+ c3_sched_timer_readback_t b=c3_sched_timer_sample_operands();
  __asm__ volatile("fence iorw,iorw":::"memory");
  return c3_sched_timer_readback_pair(&a,&b,out);
 }

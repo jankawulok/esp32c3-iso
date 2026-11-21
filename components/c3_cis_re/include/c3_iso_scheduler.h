@@ -16,7 +16,7 @@
 typedef enum {
     C3_ISO_JOB_PENDING=1,C3_ISO_JOB_PUBLISHED,C3_ISO_JOB_ACTIVE,
     C3_ISO_JOB_RETIRED,C3_ISO_JOB_EXPIRED,C3_ISO_JOB_CANCELED,
-    C3_ISO_JOB_BLOCKED,C3_ISO_JOB_UNCERTAIN
+    C3_ISO_JOB_BLOCKED,C3_ISO_JOB_DISPATCHED,C3_ISO_JOB_UNCERTAIN
 } c3_iso_job_state_t;
 typedef struct {
     uint64_t start_hus,payload_count;
@@ -56,6 +56,9 @@ bool c3_iso_scheduler_publish(c3_iso_scheduler_t *,uint32_t generation,uint32_t 
 bool c3_iso_scheduler_publish_at(c3_iso_scheduler_t *,uint32_t generation,
     uint32_t token,uint64_t now,uint32_t lead_hus);
 bool c3_iso_scheduler_activate(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
+/* Native split start receipt. Multiple dispatched jobs may retain independent
+ * descriptor leases. Caller verifies native dispatch identity and exclusion. */
+bool c3_iso_scheduler_dispatch(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
 /* A backend refusal whose ownership is not yet proven stays UNCERTAIN. */
 bool c3_iso_scheduler_uncertain(c3_iso_scheduler_t *,uint32_t generation,uint32_t token);
 /* Receipt is supplied only after the backend independently proves quiescence.

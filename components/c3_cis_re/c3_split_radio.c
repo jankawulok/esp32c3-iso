@@ -5,6 +5,10 @@
 #include "c3_rx_param_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+#include "esp_memory_utils.h"
+#include "riscv/csr.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include <inttypes.h>
@@ -14,7 +18,7 @@
 #include "c3_acl_epoch.h"
 #endif
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
-#include "c3_iso_scheduler.h"
+#include "c3_iso_arbiter_shadow.h"
 extern const uint8_t rwip_prog_delay;
 static DRAM_ATTR c3_iso_scheduler_t s_policy,s_policy_workspace;
 static DRAM_ATTR c3_iso_sched_request_t s_requests[7];
@@ -22,6 +26,10 @@ static DRAM_ATTR uint8_t s_first,s_omitted;
 static DRAM_ATTR uint32_t s_policy_batches,s_policy_omitted,s_policy_bad;
 static DRAM_ATTR uint32_t s_policy_attempts,s_policy_empty,s_policy_retries,s_native_calls,s_policy_injected;
 static DRAM_ATTR uintptr_t s_retry_parent;
+static DRAM_ATTR uint32_t s_dispatch_checked,s_dispatch_overlap,s_dispatch_bad;
+static DRAM_ATTR uint32_t s_prepare_samples,s_prepare_outside,s_prepare_model_disagree;
+static DRAM_ATTR int32_t s_prepare_min_hus=INT32_MAX,s_prepare_max_hus=INT32_MIN;
+
 #endif
 #if C3_CIS_RE_NATIVE_REJECT_AUDIT
 #include "c3_native_reject.h"
@@ -160,12 +168,46 @@ static int IRAM_ATTR index_of(uintptr_t object)
     for(unsigned i=0;i<7u;i++)if(object==(uintptr_t)s_nodes[i])return (int)i;
     return -1;
 }
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+static void IRAM_ATTR capture_prepare_phase(unsigned slot)
+{
+    uint32_t coarse,fine;
+    c3_rx_param_probe_time(&coarse,&fine);
+    c3_iso_shadow_prepare_t decision;
+    if(!c3_iso_shadow_prepare_raw(s_nodes[slot][1],s_nodes[slot][2],
+       coarse,fine,rwip_prog_delay,&decision)||decision!=C3_ISO_PREPARE_DUE) {
+        ++s_prepare_model_disagree;
+    }
+    const uint32_t target=(s_nodes[slot][1]-rwip_prog_delay)&0x0fffffffu;
+    const uint32_t raw=(coarse-target)&0x0fffffffu;
+    const int32_t delta=raw>0x07ffffffu?(int32_t)raw-0x10000000:(int32_t)raw;
+    if(delta < -1 || delta > 1 || fine>=625u || s_nodes[slot][2]>=625u) {
+        ++s_prepare_outside;
+        return;
+    }
+    const int32_t phase=delta*625+(int32_t)fine-(int32_t)s_nodes[slot][2];
+    if(phase<s_prepare_min_hus)s_prepare_min_hus=phase;
+    if(phase>s_prepare_max_hus)s_prepare_max_hus=phase;
+    ++s_prepare_samples;
+}
+#endif
 static void IRAM_ATTR started_body(uintptr_t object)
 {
     int i=index_of(object);
     if(i<0 || !s_live || !s_committed || s_fault || ((s_started|s_canceled)&(1u<<i)) ||
        !(s_accepted&(1u<<i)) || s_parent!=(uintptr_t)lld_test_env ||
        *(volatile uint32_t *)(sch_arb_env+8u)!=object) {s_fault=true;++s_rejects;return;}
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    /* Native preparation can advance before a prior programmer lease retires.
+     * The policy entry must identify this reservation, while the per-node
+     * started/retired masks track the independently retained leases. */
+    if(!c3_iso_scheduler_dispatch(&s_policy,s_policy.generation,(uint32_t)i+1u)) {
+        s_fault=true;++s_rejects;++s_dispatch_bad;return;
+    }
+    ++s_dispatch_checked;
+    if(s_started&~s_retired)++s_dispatch_overlap;
+    capture_prepare_phase((unsigned)i);
+#endif
     s_started|=(uint8_t)(1u<<i);++s_starts;
     /* First opportunity prepares all seven jobs. The default publishes all
      * upfront; optional deferred publication submits each tail exactly once
@@ -196,6 +238,231 @@ static void IRAM_ATTR started(uintptr_t object)
     c3_iso_metric_end(C3_METRIC_START,begin);
 #endif
 }
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+extern uintptr_t *r_ip_funcs_p, *r_modules_funcs_p;
+extern void r_sch_arb_event_start_isr_hack(void);
+static DRAM_ATTR volatile uintptr_t *s_hus_table;
+static DRAM_ATTR uintptr_t s_hus_original;
+static DRAM_ATTR uint32_t s_hus_attempts,s_hus_starts,s_hus_fallbacks,s_hus_token,s_hus_released;
+static DRAM_ATTR uint32_t s_hus_tokens[7],s_hus_tails,s_hus_overlap;
+static DRAM_ATTR unsigned s_hus_slot;
+static DRAM_ATTR uint32_t s_hus_disarmed,s_hus_last_group;
+static DRAM_ATTR int s_hus_fallback_head;
+static DRAM_ATTR uint8_t s_hus_fallback_canceled;
+
+static uintptr_t IRAM_ATTR raw_call(uintptr_t target,uintptr_t argument)
+{
+    register uintptr_t a0 __asm__("a0")=argument;
+    __asm__ volatile("jalr ra,0(%1)" : "+r"(a0) : "r"(target) :
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return a0;
+}
+static uint32_t IRAM_ATTR kick_delay(void)
+{
+    register uint32_t a0 __asm__("a0");
+    __asm__ volatile("call ble_evt_kick_delay_get" : "=r"(a0) : :
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    return a0;
+}
+static void IRAM_ATTR clear_kick(void)
+{
+    register uint32_t a0 __asm__("a0")=0;
+    __asm__ volatile("call ble_evt_kick_delay_update" : "+r"(a0) : :
+        "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+}
+#if C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE
+#include "c3_sched_timer_native.h"
+static DRAM_ATTR uint32_t s_timer_head_match,s_timer_empty_match,s_timer_skip,s_timer_mismatch;
+
+static bool IRAM_ATTR rearm_target(uintptr_t head,c3_iso_timer_target_t *target)
+{
+    int slot=index_of(head);
+    uint32_t now_coarse,now_fine;
+    c3_rx_param_probe_time(&now_coarse,&now_fine);
+    uint32_t coarse=0,fine=0;
+    if(head && slot<0) return false;
+    if(head) {
+        coarse=s_nodes[slot][1];
+        fine=s_nodes[slot][2];
+    }
+    return c3_iso_scheduler_native_timer_target(now_coarse,now_fine,head!=0,
+            coarse,fine,rwip_prog_delay,target) &&
+        (!head || (target->coarse==((coarse-rwip_prog_delay)&0x0fffffffu) &&
+                   target->fine==fine));
+}
+
+static bool IRAM_ATTR observe_rearm(uintptr_t head,c3_iso_timer_target_t target)
+{
+    c3_sched_timer_readback_t a=c3_sched_timer_sample_operands(),b,r;
+    __asm__ volatile("fence iorw,iorw" ::: "memory");
+    b=c3_sched_timer_sample_operands();
+    if(head!=*(volatile const uint32_t *)sch_arb_env ||
+       !c3_sched_timer_readback_pair(&a,&b,&r)) {
+        ++s_timer_skip;return false;
+    }
+    if(!c3_sched_timer_readback_matches(&r,target)) {
+        ++s_timer_mismatch;return false;
+    }
+    if(head) ++s_timer_head_match;
+    else ++s_timer_empty_match;
+    return true;
+}
+
+static void IRAM_ATTR observe_stock_rearm(void)
+{
+    uintptr_t head=*(volatile const uint32_t *)sch_arb_env;
+    c3_iso_timer_target_t target;
+    /* Stock's earlier clock sample is unavailable for clamped heads. */
+    if(rearm_target(head,&target)) (void)observe_rearm(head,target);
+    else ++s_timer_skip;
+}
+#endif
+
+#if C3_CIS_RE_SPLIT_HUS_TIMER_REARM
+static DRAM_ATTR uint32_t s_timer_rearm_head,s_timer_rearm_empty;
+
+static bool IRAM_ATTR rearm_owned_split(volatile uintptr_t *table)
+{
+    volatile const uint32_t *roots=(volatile const uint32_t *)sch_arb_env;
+    if(s_timer_rearm_head+s_timer_rearm_empty>=C3_CIS_RE_SPLIT_HUS_TIMER_REARM_LIMIT || !s_live || !s_committed ||
+       s_fault || s_parent!=(uintptr_t)lld_test_env || roots[3] || roots[4] ||
+       kick_delay() || table!=r_ip_funcs_p) return false;
+    uintptr_t stock_timer,setter;
+    __asm__ volatile("la %0,r_sch_arb_prog_timer":"=r"(stock_timer));
+    __asm__ volatile("la %0,r_rwip_timer_hus_set":"=r"(setter));
+    const volatile uintptr_t *modules=r_modules_funcs_p;
+    if(table[0x6b4/4]!=stock_timer || !modules || modules[0x2dc/4]!=setter)
+        return false;
+
+    uintptr_t head=roots[0],tail=roots[1];
+    int slot=index_of(head);
+    if(head) {
+        if(slot<0 || index_of(tail)<0 || !(s_accepted&(1u<<slot)) ||
+           ((s_started|s_canceled)&(1u<<slot)) ||
+           s_policy.entries[slot].state!=C3_ISO_JOB_PUBLISHED ||
+           s_nodes[slot][6]!=(uintptr_t)started) return false;
+    } else if(tail) return false;
+
+    c3_iso_timer_target_t target;
+    if(!rearm_target(head,&target)) return false;
+    register uint32_t a0 __asm__("a0")=target.coarse;
+    register uint32_t a1 __asm__("a1")=target.fine;
+    __asm__ volatile("call r_rwip_timer_hus_set":"+r"(a0),"+r"(a1)::
+        "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+    if(!observe_rearm(head,target)) __builtin_trap();
+    if(head) ++s_timer_rearm_head;
+    else ++s_timer_rearm_empty;
+    return true;
+}
+#endif
+static void single_hus_start(void);
+static void arm_single_hus(bool tail);
+static void IRAM_ATTR restore_single_hus(void)
+{
+    volatile uintptr_t *table=s_hus_table;
+    if(!table||r_ip_funcs_p!=table||table[0x6a8/4]!=(uintptr_t)single_hus_start)
+        __builtin_trap();
+    table[0x6a8/4]=s_hus_original;
+    __asm__ volatile("fence rw,rw":::"memory");
+    if(table[0x6a8/4]!=s_hus_original)__builtin_trap();
+    s_hus_table=NULL;
+}
+static void IRAM_ATTR single_hus_start(void)
+{
+    unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+    __asm__ volatile("fence rw,rw":::"memory");
+    volatile uintptr_t *table=s_hus_table;
+    const uintptr_t original=s_hus_original;
+    restore_single_hus();
+
+    volatile uint32_t *roots=(volatile uint32_t *)sch_arb_env;
+    uintptr_t head=roots[0],active=roots[2];
+    uint32_t coarse,fine;
+    c3_iso_shadow_prepare_t decision;
+    int slot=index_of(head);
+    const volatile uintptr_t *modules=r_modules_funcs_p;
+    c3_rx_param_probe_time(&coarse,&fine);
+    bool first=slot>=0&&(unsigned)slot==s_first;
+    bool scope=first ? !s_started&&(!active||active==s_parent) :
+        C3_CIS_RE_SPLIT_HUS_TAILS&&s_started&&(!active||c3_split_radio_active(s_parent,active));
+    bool owned=s_live&&s_committed&&!s_fault&&slot>=0&&(unsigned)slot==s_hus_slot&&scope&&
+        s_parent==(uintptr_t)lld_test_env&&!roots[3]&&!roots[4]&&
+        !s_hus_tokens[slot]&&!(s_started&(1u<<slot))&&
+        (s_accepted&(1u<<slot))&&s_policy.entries[slot].state==C3_ISO_JOB_PUBLISHED&&
+        s_nodes[slot][6]==(uintptr_t)started&&
+        modules&&modules[0x40/4]==0x40000c5cu&&table[0x6d0/4]&&
+        !kick_delay()&&c3_iso_shadow_prepare_raw(s_nodes[slot][1],s_nodes[slot][2],
+          coarse,fine,rwip_prog_delay,&decision)&&decision==C3_ISO_PREPARE_DUE;
+    if(owned) {
+        uintptr_t next=s_nodes[slot][0],tail=roots[1];
+        if(next&&index_of(next)<0)owned=false;
+        if((!next&&tail!=head)||(next&&index_of(tail)<0))owned=false;
+        if(owned) {
+            uintptr_t popped=raw_call(modules[0x40/4],(uintptr_t)sch_arb_env);
+            if(popped!=head||roots[0]!=next||roots[1]!=(next?tail:0)||roots[2]!=active)
+                __builtin_trap();
+            roots[2]=head;
+            ++s_hus_starts;
+            s_hus_last_group=s_groups;
+            if(!first)++s_hus_tails;
+            if(s_started&~s_retired)++s_hus_overlap;
+            started(head);
+            if(s_fault||!s_tokens[slot])__builtin_trap();
+            s_hus_token=s_tokens[slot];
+            s_hus_tokens[slot]=s_hus_token;
+            if(kick_delay()) {
+                clear_kick();
+                raw_call(table[0x6d0/4],255);
+            }
+        }
+    }
+    if(!owned) {
+        ++s_hus_fallbacks;
+        s_hus_fallback_head=slot;
+        s_hus_fallback_canceled=s_canceled;
+    }
+    bool rearmed=false;
+#if C3_CIS_RE_SPLIT_HUS_TIMER_REARM
+    if(owned) rearmed=rearm_owned_split(table);
+#endif
+    /* Stock retains foreign heads, clamped targets and deferred callbacks. */
+    RV_SET_CSR(mstatus,saved&MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+    if(!rearmed) {
+        raw_call(original,0);
+#if C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE
+        if(owned) observe_stock_rearm();
+#endif
+    }
+    if(owned&&C3_CIS_RE_SPLIT_HUS_TAILS)arm_single_hus(true);
+}
+
+static void IRAM_ATTR arm_single_hus(bool tail)
+{
+    unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+    volatile uintptr_t *table=r_ip_funcs_p;
+    int slot=index_of(*(volatile uint32_t *)sch_arb_env);
+    if(s_hus_attempts<C3_CIS_RE_SPLIT_HUS_START_LIMIT&&!s_hus_table&&!s_hus_fallbacks&&
+       s_live&&s_committed&&!s_fault&&slot>=0&&!s_hus_tokens[slot]&&
+       !(s_started&(1u<<slot))&&(s_accepted&(1u<<slot))&&
+       (tail ? (unsigned)slot!=s_first&&s_started&&s_tokens[slot] :
+        (unsigned)slot==s_first&&s_hus_starts==s_hus_released)&&
+       table&&esp_ptr_in_dram((const void *)table)&&
+       esp_ptr_in_dram((const void *)&table[0x6a8/4])&&
+       table[0x6a8/4]==(uintptr_t)r_sch_arb_event_start_isr_hack) {
+        s_hus_slot=(unsigned)slot;
+        s_hus_original=table[0x6a8/4];
+        s_hus_table=table;
+        ++s_hus_attempts;
+        table[0x6a8/4]=(uintptr_t)single_hus_start;
+        __asm__ volatile("fence rw,rw":::"memory");
+        if(table[0x6a8/4]!=(uintptr_t)single_hus_start)__builtin_trap();
+    }
+    RV_SET_CSR(mstatus,saved&MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+}
+#endif
 static void IRAM_ATTR canceled(uintptr_t object)
 { (void)object;s_fault=true;++s_rejects; }
 bool IRAM_ATTR c3_split_radio_running(uintptr_t parent)
@@ -213,6 +480,15 @@ bool IRAM_ATTR c3_split_radio_reset(void)
 {
     if(s_live && (!c3_split_radio_retired(s_parent) ||
        index_of(*(volatile uint32_t *)(sch_arb_env+8u))>=0))return false;
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+    if(s_hus_table) {
+        unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+        __asm__ volatile("":::"memory");
+        if(s_hus_table)restore_single_hus();
+        RV_SET_CSR(mstatus,saved&MSTATUS_MIE);
+        __asm__ volatile("":::"memory");
+    }
+#endif
     s_live=false;s_committed=false;s_parent=0;return true;
 }
 static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t specs[7])
@@ -412,7 +688,12 @@ static bool IRAM_ATTR insert_body(uintptr_t parent,const c3_radio_job_spec_t spe
         127u
 #endif
         && !s_fault;
-    if(s_committed)++s_groups;
+    if(s_committed) {
+        ++s_groups;
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+        arm_single_hus(false);
+#endif
+    }
     bool ok=s_committed;portEXIT_CRITICAL(&s_mux);return ok;
 }
 bool IRAM_ATTR c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7])
@@ -439,11 +720,30 @@ bool IRAM_ATTR c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool)
     for(unsigned i=0;i<7u;i++)s_tokens[i]=pool->jobs[i].token;
     return true;
 }
+bool IRAM_ATTR c3_split_radio_dispatch_matches(uintptr_t parent,unsigned slot,uint32_t token)
+{
+    if(slot>=7u || !token || !c3_split_radio_running(parent) || !s_committed || s_fault ||
+       s_tokens[slot]!=token || !(s_started&(1u<<slot)) ||
+       ((s_retired|s_canceled)&(1u<<slot)) ||
+       *(volatile uint32_t *)(sch_arb_env+8u)!=(uintptr_t)s_nodes[slot])return false;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    return slot<s_policy.count && s_policy.entries[slot].request.token==slot+1u &&
+        s_policy.entries[slot].state==C3_ISO_JOB_DISPATCHED;
+#else
+    return true;
+#endif
+}
 bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
 {
     if(!c3_split_radio_running(parent) || !s_committed || s_fault || !token)return false;
     unsigned i=token&C3_RADIO_TOKEN_MASK;
     if(i>=7u || s_tokens[i]!=token || !(s_started&(1u<<i)) || (s_retired&(1u<<i)))return false;
+#if C3_CIS_RE_ISO_SCHED_DISPATCH
+    if(i>=s_policy.count || s_policy.entries[i].request.token!=i+1u ||
+       s_policy.entries[i].state!=C3_ISO_JOB_DISPATCHED) {
+        s_fault=true;++s_policy_bad;return false;
+    }
+#endif
     uintptr_t before=*(volatile uint32_t *)(sch_arb_env+8u);
     if(before && before!=(uintptr_t)s_nodes[i] && !c3_split_radio_active(parent,before))return false;
     uint32_t rc=remove_raw((uintptr_t)s_nodes[i],1u);
@@ -454,6 +754,12 @@ bool IRAM_ATTR c3_split_radio_retire(uintptr_t parent,uint32_t token)
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     if(!c3_iso_scheduler_retire(&s_policy,s_policy.generation,i+1u,true)) {
         s_fault=true;++s_policy_bad;return false;
+    }
+#endif
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+    if(token==s_hus_tokens[i]) {
+        s_hus_tokens[i]=0;
+        ++s_hus_released;
     }
 #endif
     s_retired|=(uint8_t)(1u<<i);++s_releases;return true;
@@ -505,6 +811,16 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
     if(!pending_mask(&before) || !(before&(1u<<i)))return false;
     uintptr_t active=*(volatile uint32_t *)(sch_arb_env+8u);
     if(active && !c3_split_radio_active(parent,active))return false;
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+    /* Removal can rearm the timer for a different head. The caller excludes
+     * callbacks here, so restore the stock route before removing our target. */
+    bool disarmed=s_hus_table && s_hus_slot==i;
+    if(disarmed) {
+        restore_single_hus();
+        --s_hus_attempts;
+        ++s_hus_disarmed;
+    }
+#endif
     uint32_t rc=remove_raw((uintptr_t)s_nodes[i],0u);
     if(rc || !pending_mask(&after) || after!=(uint8_t)(before&~(1u<<i)) ||
        *(volatile uint32_t *)(sch_arb_env+8u)!=active ||
@@ -517,11 +833,32 @@ bool c3_split_radio_cancel(uintptr_t parent,uint32_t token,
         s_fault=true;++s_policy_bad;return false;
     }
 #endif
+#if C3_CIS_RE_SPLIT_HUS_REARM_CANCEL
+    if(disarmed) arm_single_hus(true);
+#endif
     return true;
 }
 #endif
 void c3_split_radio_log(void)
 {
+#if C3_CIS_RE_SPLIT_ONE_HUS_START
+    ESP_LOGI("c3_split_hus","attempts=%" PRIu32 " starts=%" PRIu32 " fallback=%" PRIu32 " installed=%u"
+        " token=%" PRIu32 " released=%" PRIu32 " tails=%" PRIu32 " overlap=%" PRIu32,
+        s_hus_attempts,s_hus_starts,s_hus_fallbacks,(unsigned)(s_hus_table!=NULL),s_hus_token,s_hus_released,
+        s_hus_tails,s_hus_overlap);
+    ESP_LOGI("c3_split_hus","disarmed=%" PRIu32 " fallback_head=%d fallback_canceled=%02x",
+        s_hus_disarmed,s_hus_fallback_head,s_hus_fallback_canceled);
+    ESP_LOGI("c3_split_hus","last_custom_group=%" PRIu32,s_hus_last_group);
+#if C3_CIS_RE_SPLIT_HUS_TIMER_OBSERVE
+    ESP_LOGI("c3_split_hus","timer match_head=%" PRIu32 " match_empty=%" PRIu32
+        " skipped=%" PRIu32 " mismatch=%" PRIu32,
+        s_timer_head_match,s_timer_empty_match,s_timer_skip,s_timer_mismatch);
+#endif
+#if C3_CIS_RE_SPLIT_HUS_TIMER_REARM
+    ESP_LOGI("c3_split_hus","custom rearm head=%" PRIu32 " empty=%" PRIu32,
+        s_timer_rearm_head,s_timer_rearm_empty);
+#endif
+#endif
 #if C3_CIS_RE_ACL_EPOCH_OBSERVE
     uint32_t ticket=0;
     bool readable=c3_acl_epoch_current(&ticket);
@@ -548,6 +885,12 @@ void c3_split_radio_log(void)
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
     ESP_LOGI("c3_iso_dispatch","batches=%" PRIu32 " omitted=%" PRIu32 " bad=%" PRIu32 " first=%u native_timer=1",
         s_policy_batches,s_policy_omitted,s_policy_bad,s_first);
+    ESP_LOGI("c3_iso_dispatch","starts_checked=%" PRIu32 " overlap=%" PRIu32 " start_bad=%" PRIu32,
+        s_dispatch_checked,s_dispatch_overlap,s_dispatch_bad);
+    ESP_LOGI("c3_iso_dispatch","prepare_samples=%" PRIu32 " outside=%" PRIu32 " phase_hus=%" PRId32 "/%" PRId32
+        " model_disagree=%" PRIu32,
+        s_prepare_samples,s_prepare_outside,s_prepare_samples?s_prepare_min_hus:0,
+        s_prepare_samples?s_prepare_max_hus:0,s_prepare_model_disagree);
     ESP_LOGI("c3_iso_dispatch","attempts=%" PRIu32 " empty=%" PRIu32 " retries=%" PRIu32 " injected=%" PRIu32,
         s_policy_attempts,s_policy_empty,s_policy_retries,s_policy_injected);
 #endif

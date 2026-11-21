@@ -143,7 +143,7 @@ bool c3_sched_init_entry_native_targets(c3_sched_init_entry_targets_t *out)
 {if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!output(out))return false;targets(out);return true;}
 bool c3_sched_init_entry_native_bind(c3_sched_init_entry_native_t *s,c3_sched_init_entry_targets_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->busy||!output(out)||!c3_sched_remove_native_bound(s->owner))return false;
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->retired||s->busy||!output(out)||!c3_sched_remove_native_bound(s->owner))return false;
  const void *p[]={s,s->owner,s->owner->engine,s->owner->clock,s->owner->arbiter,s->owner->aux,sch_arb_env,sch_plan_env,sch_alarm_env,sch_slice_env,sch_slice_params,&g_time_msb,&g_conflict_elt,rwip_param};
  size_t n[]={sizeof *s,sizeof *s->owner,sizeof *s->owner->engine,sizeof *s->owner->clock,sizeof *s->owner->arbiter,sizeof *s->owner->aux,20,8,8,96,8,1,4,4};
  for(unsigned i=0;i<14;i++)if(overlap(out,sizeof *out,p[i],n[i]))return false;
@@ -153,7 +153,21 @@ bool c3_sched_init_entry_native_bind(c3_sched_init_entry_native_t *s,c3_sched_in
  if(!active&&params(s)&&!s->bound){s->bound=true;active=s;__asm__ volatile("fence iorw,iorw":::"memory");targets(out);ok=true;}
  __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");return ok;
 }
+bool c3_sched_init_entry_native_release(c3_sched_init_entry_native_t *s)
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !params(s)||active!=s||!s->bound||s->retired||
+    s->busy||
+    !c3_sched_init_entry_empty(s->owner->engine))return false;
+ active=NULL;
+ s->bound=false;
+ s->retired=true;
+ __asm__ volatile("fence rw,rw":::"memory");
+ return true;
+}
+
 #else
+bool c3_sched_init_entry_native_release(c3_sched_init_entry_native_t *s){(void)s;return false;}
 bool c3_sched_init_entry_native_targets(c3_sched_init_entry_targets_t *out){(void)out;return false;}
 bool c3_sched_init_entry_native_bind(c3_sched_init_entry_native_t *s,c3_sched_init_entry_targets_t *out){(void)s;(void)out;return false;}
 #endif

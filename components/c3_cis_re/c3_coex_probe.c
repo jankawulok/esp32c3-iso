@@ -173,6 +173,10 @@ bool c3_coex_acl_timing_capture(uint16_t handle,c3_acl_timing_snapshot_t *out)
 #if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT
 #include "c3_backing_observation.h"
 #include "c3_activity_guard.h"
+#if C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT || C3_CIS_RE_ACL_BACKING_STAGE_PROBE || C3_CIS_RE_ACL_CONTROLLER_STAGE
+/* Keep the preview and staged lease on the same qualified record order. */
+static const uint8_t acl_backing_ids[7] = {2, 3, 8, 4, 5, 6, 7};
+#endif
 #if C3_CIS_RE_ACL_BACKING_OBSERVER || C3_CIS_RE_ACL_CONTROLLER_STAGE
 static bool backing_scope_owned(void)
 {
@@ -228,11 +232,10 @@ bool c3_coex_backing_observe(uint16_t handle,const uint8_t *activities,unsigned 
 bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *timing,
     c3_backing_observation_t *out)
 {
-    static const uint8_t ids[7]={2,3,8,4,5,6,7};
     uint32_t before,after;
     if(!timing || !out || xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
        !c3_acl_epoch_current(&before) || before!=timing->lifecycle_epoch ||
-       !backing_read(handle,ids,7u,out) ||
+       !backing_read(handle,acl_backing_ids,7u,out) ||
        !c3_coex_probe_same_acl(&timing->identity,&out->before,handle) ||
        !c3_acl_epoch_current(&after) || before!=after)return false;
     return true;
@@ -244,7 +247,6 @@ bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *tim
 #include "c3_rx_backing_plan.h"
 #include "esp_log.h"
 #include "c3_start_values.h"
-static const uint8_t stage_ids[7]={2,3,8,4,5,6,7};
 static struct {
     c3_backing_observation_t binding;
     uint16_t saved[7][45], expected[7][45], source[45], source_expected[45];
@@ -257,8 +259,8 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
 {
     if(!backing_scope_owned() || restore!=stage.held)return false;
     static c3_backing_observation_t fresh;
-    if(!c3_coex_backing_observe(handle,stage_ids,7u,&fresh) ||
-       (restore && !c3_backing_observation_same(&stage.binding,&fresh,handle,stage_ids,7u)))return false;
+    if(!c3_coex_backing_observe(handle,acl_backing_ids,7u,&fresh) ||
+       (restore && !c3_backing_observation_same(&stage.binding,&fresh,handle,acl_backing_ids,7u)))return false;
     /* Serialized owner-only staging scratch, never ISR/controller scratch. */
     static c3_rx_backing_source_t source;
     static c3_rx_backing_request_t requests[7];
@@ -311,7 +313,7 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     if(valid)valid=((volatile const uintptr_t *)lld_con_env)[handle]==fresh.after.link_env;
     for(unsigned j=0;j<7u && valid;++j) {
         volatile uint16_t *record=(volatile uint16_t *)fresh.targets[j].address;
-        valid=states[stage_ids[j]]==0u && record[1]==fresh.targets[j].native_identity;
+        valid=states[acl_backing_ids[j]]==0u && record[1]==fresh.targets[j].native_identity;
         for(unsigned k=0;k<45u && valid;++k) {
             if(restore) {
 #if C3_CIS_RE_ACL_CONTROLLER_RX

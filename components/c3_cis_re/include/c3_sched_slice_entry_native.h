@@ -19,7 +19,7 @@ typedef struct {
  bool (*verify_context)(void *,const c3_sched_engine_t *);
  c3_sched_slice_service_t service;
  bool allow_task_excluded;
- bool bound,uncertain;
+ bool bound,uncertain,retired;
 } c3_sched_slice_entry_native_t;
 /* Default OFF. TASK-only target discovery and binding, ISR/MIE=0 execution by default.
  * These are ordinary native-call-compatible functions, not CPU vector handlers.
@@ -33,4 +33,7 @@ typedef struct {
  * Do not install global routes until all contexts/full takeover are qualified.
  * OFF returns false without changing output/state. */
 bool c3_sched_slice_entry_native_targets(c3_sched_slice_entry_targets_t *);
+/* Task-only, MIE clear, with independently frozen entry producers.
+ * Release an idle binding once. Storage stays pinned until stock readback. */
+bool c3_sched_slice_entry_native_release(c3_sched_slice_entry_native_t *);
 bool c3_sched_slice_entry_native_bind(c3_sched_slice_entry_native_t *,c3_sched_slice_entry_targets_t *);

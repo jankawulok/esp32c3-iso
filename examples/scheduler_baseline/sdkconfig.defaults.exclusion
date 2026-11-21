@@ -1,0 +1,3 @@
+# Standalone scheduler takeover qualification profile.
+# CONFIG_ESP_COEX_SW_COEXIST_ENABLE is not set
+# CONFIG_BT_CTRL_MODEM_SLEEP is not set

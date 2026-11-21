@@ -68,6 +68,27 @@ int main(void)
  assert(bundle.image.words[0x6d4/4]==source[0x6d4/4]);
  assert(bundle.image.words[0x7a8/4]==source[0x7a8/4]);
  assert(bundle.image.words[0x7ac/4]==source[0x7ac/4]);
+ source[0x6b0/4]=0x40001500u;
+ source[0x860/4]=0x40001ce0u;
+ assert(c3_sched_entry_catalog_decode(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected));
+ unsigned hook=0;
+ while(replacement.core[hook].offset!=0x860u)++hook;
+ replacement.core[hook].target=source[0x860/4];
+ refuse(&expected,&replacement);
+ assert(c3_sched_route_bundle_build_rom(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected,&replacement,&bundle));
+ assert(bundle.changed_words==37&&bundle.preserved_words==596);
+ assert(bundle.image.words[0x860/4]==0x40001ce0u);
+ assert(c3_sched_route_bundle_verify_rom(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected,&replacement,&bundle));
+ assert(!c3_sched_route_bundle_verify(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected,&replacement,&bundle));
+ for(unsigned i=0;i<C3_SCHED_ROUTE_IMAGE_WORDS;i++) {
+  changed=bundle;changed.image.words[i]^=2;
+  assert(!c3_sched_route_bundle_verify_rom(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected,&replacement,&changed));
+ }
+ before=bundle;
+ source[0x6b0/4]+=2;
+ assert(c3_sched_entry_catalog_decode(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected));
+ assert(!c3_sched_route_bundle_build_rom(source,C3_SCHED_ROUTE_IMAGE_WORDS,&expected,&replacement,&bundle));
+ assert(!memcmp(&bundle,&before,sizeof bundle));
  puts("scheduler route bundle: PASS (38 exact changes, 595 preserved words, END alias, atomic refusal)");
  return 0;
 }

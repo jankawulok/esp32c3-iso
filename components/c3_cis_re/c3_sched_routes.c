@@ -240,7 +240,7 @@ bool c3_sched_program_indices_capture(uint8_t out[3]){(void)out;return false;}
 bool c3_sched_startup_image_verify(void *context,const uint8_t roots[20],const c3_sched_aux_image_t *expected)
 {
  (void)context;
- c3_sched_startup_image_t current;
+ c3_sched_startup_image_t current={0};
  if(!roots||!expected||!c3_sched_startup_image_capture(&current))return false;
  const c3_sched_aux_image_t *aux=&current.auxiliary;
  return !memcmp(roots,current.arbiter,sizeof current.arbiter)&&

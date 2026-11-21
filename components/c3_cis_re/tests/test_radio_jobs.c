@@ -13,6 +13,26 @@ int main(void)
     assert(c3_radio_jobs_dual_activity(0,0)==0);
     assert(c3_radio_jobs_dual_activity(4,0)==0);
 
+    const c3_radio_job_spec_t group[] = {
+        {.activity = 1}, {.activity = 2}, {.activity = 3}, {.activity = 4},
+        {.activity = 5}, {.activity = 6}, {.activity = 7},
+    };
+    uint32_t busy[8] = {0};
+    assert(c3_radio_jobs_backing_available(group, 7, busy));
+    for (unsigned i = 0; i < 7u; ++i) {
+        uint32_t held = UINT32_C(1) << group[i].activity;
+        busy[0] = held;
+        assert(!c3_radio_jobs_backing_available(group, 7, busy));
+        assert(busy[0] == held);
+    }
+    busy[0] = UINT32_C(1) << 8;
+    assert(c3_radio_jobs_backing_available(group, 7, busy));
+    const c3_radio_job_spec_t final_selector = {.activity = UINT8_MAX};
+    busy[7] = UINT32_C(1) << 31;
+    assert(!c3_radio_jobs_backing_available(&final_selector, 1, busy));
+    busy[7] = 0;
+    assert(c3_radio_jobs_backing_available(&final_selector, 1, busy));
+
     c3_radio_jobs_t pool = {0};
     c3_radio_job_spec_t specs[2] = {
         {.coarse=100, .fine=100, .bis_counter=7, .payload_count=UINT64_C(0x12340007), .payload_count_valid=true, .activity=1, .subevent=0, .channel=31},

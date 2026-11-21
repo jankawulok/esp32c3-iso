@@ -91,6 +91,47 @@ static C3_SCHED_RT void hus(void){entry(C3_DISPATCH_HUS,0);}
 static C3_SCHED_RT void sw(void){entry(C3_DISPATCH_SW,0);}
 static C3_SCHED_RT void end(void){entry(0,C3_FINISH_END);}
 static C3_SCHED_RT void skip(void){entry(0,C3_FINISH_SKIP);}
+C3_SCHED_RT bool c3_sched_runtime_native_finish_dispatch(c3_sched_finish_kind_t kind)
+{
+ extern uintptr_t *r_ip_funcs_p;
+ c3_sched_runtime_native_t *s=active;
+ const volatile uintptr_t *table=*(uintptr_t *volatile *)&r_ip_funcs_p;
+ if(!s||!params(s)||!s->initialized||!s->armed||!guard(s)||!table)return false;
+ if(kind==C3_FINISH_END && table[0x6c0u/sizeof(uintptr_t)]==(uintptr_t)end) {
+  end();return true;
+ }
+ if(kind==C3_FINISH_SKIP && table[0x6d0u/sizeof(uintptr_t)]==(uintptr_t)skip) {
+  skip();return true;
+ }
+ return false;
+}
+C3_SCHED_RT bool c3_sched_runtime_native_reconcile(void)
+{
+ c3_sched_runtime_native_t *s=active;
+ if(!s||!params(s)||!s->initialized||!s->armed||!guard(s)||s->runtime.busy||
+    s->finish->busy)return false;
+ c3_sched_program_capture_image_t *image=&s->finish->image;
+ for(unsigned i=0;i<=16u;i++) {
+  if(!c3_sched_program_capture_native_read(s->finish_io->capture,image)||
+     !c3_sched_engine_program_matches(s->callbacks->engine,&image->software))break;
+  const unsigned count=image->software.raw[258];
+  if(!count)return c3_sched_program_capture_native_idle(s->finish_io->capture);
+  const unsigned slot=image->software.raw[256];
+  uint16_t control;
+  if(i==16u||!c3_sched_program_capture_control(image,slot,&control))break;
+  const unsigned state=(control>>3)&7u;
+  c3_sched_finish_kind_t kind;
+  if(state==6u)kind=C3_FINISH_SKIP;
+  else if(state>=3u&&state<=5u)kind=C3_FINISH_END;
+  else break;
+  const c3_sched_finish_result_t result=c3_sched_finish_native_run(
+      s->finish,s->callbacks->engine,kind,s->finish_io);
+  if((result!=C3_FINISH_RETIRED&&result!=C3_FINISH_SCAN_DONE)||
+     image->software.raw[258]>=count)break;
+ }
+ fail(s);
+ return false;
+}
 bool c3_sched_runtime_native_targets(c3_sched_runtime_native_targets_t *out)
 {
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!range(out,sizeof *out)||overlap(out,sizeof *out,&active,sizeof active))return false;

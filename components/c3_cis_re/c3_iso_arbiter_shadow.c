@@ -394,13 +394,11 @@ C3_SCHED_RT bool  c3_iso_shadow_dispatch_end(c3_iso_shadow_calendar_t *c)
     c->dispatch_open=false;++c->revision;return true;
 }
 
-C3_SCHED_RT bool  c3_iso_shadow_prepare_classify(const c3_iso_sched_request_t *node,
+C3_SCHED_RT bool c3_iso_shadow_prepare_raw(uint32_t anchor,uint32_t fine,
     uint32_t now_c,uint32_t now_f,uint8_t delay,c3_iso_shadow_prepare_t *out)
 {
-    if(!valid(node) || !out || now_c>COARSE_MASK || now_f>=625u ||
-       overlap(node,sizeof *node,out,sizeof *out))return false;
-    uint32_t target_c=((uint32_t)(node->start_hus/625u)-delay)&COARSE_MASK;
-    uint32_t fine=(uint32_t)(node->start_hus%625u);
+    if(!out || anchor>COARSE_MASK || fine>=625u || now_c>COARSE_MASK || now_f>=625u)return false;
+    uint32_t target_c=(anchor-delay)&COARSE_MASK;
     uint32_t late_c=(target_c+1u)&COARSE_MASK;
     c3_iso_shadow_prepare_t result;
     /* Preserve strict ROM comparisons at 0x40030040..5e and e0..f8. */
@@ -414,6 +412,14 @@ C3_SCHED_RT bool  c3_iso_shadow_prepare_classify(const c3_iso_sched_request_t *n
     }
     *out=result;return true;
 }
+C3_SCHED_RT bool c3_iso_shadow_prepare_classify(const c3_iso_sched_request_t *node,
+    uint32_t now_c,uint32_t now_f,uint8_t delay,c3_iso_shadow_prepare_t *out)
+{
+    if(!valid(node) || !out || overlap(node,sizeof *node,out,sizeof *out))return false;
+    return c3_iso_shadow_prepare_raw((uint32_t)(node->start_hus/625u),
+        (uint32_t)(node->start_hus%625u),now_c,now_f,delay,out);
+}
+
 
 static C3_SCHED_RT bool  timer_for_head(uint32_t generation,uint32_t revision,
     const c3_iso_shadow_node_t *head,uint32_t now_c,uint32_t now_f,uint8_t delay,

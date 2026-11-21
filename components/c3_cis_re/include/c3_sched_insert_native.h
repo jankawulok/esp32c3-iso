@@ -15,7 +15,7 @@ typedef struct {
  c3_sched_family_t family;
  c3_sched_arb_hook_t hook;
  uintptr_t node;
- bool bound,entry_busy,uncertain;
+ bool bound,entry_busy,uncertain,retired;
 } c3_sched_insert_native_t;
 /* Default OFF TASK discovery/bind of permanent singleton. Requires bound shared
  * removal/publication/timer owner; does NOT install either native route.
@@ -27,7 +27,12 @@ typedef struct {
  * Snapshot/writeback touches only qualified candidate coarse bytes+4..7;
  * native SW interrupt helper is retained, not replaced by guessed MMIO.
  * Caller-owned output must not alias native globals/tables. OFF preserves it. */
+/* UINT32_MAX means the replacement route is unavailable. No ROM fallback. */
+uint32_t c3_sched_insert_native_dispatch(uint32_t node);
 bool c3_sched_insert_native_target(uint32_t *);
+/* Task-only, MIE clear, with independently frozen entry producers.
+ * Release an idle binding once. Storage stays pinned until stock readback. */
+bool c3_sched_insert_native_release(c3_sched_insert_native_t *);
 bool c3_sched_insert_native_bind(c3_sched_insert_native_t *,uint32_t *);
 
 /* Same permanent bound context; IP+6a0 a0/a1=node identities, a0=class0..5.

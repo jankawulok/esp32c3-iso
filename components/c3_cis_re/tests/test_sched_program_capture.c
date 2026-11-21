@@ -43,6 +43,7 @@ int main(void)
  assert(!c3_sched_program_capture_control(&a,0,NULL));
  c3_sched_program_capture_t state={0},before=state;bool exclusive=false;
  memset(&out,0xa5,sizeof out);saved=out;
+ assert(!c3_sched_program_capture_native_mapping());
  assert(!c3_sched_program_capture_native_prepare(&state,NULL,NULL,NULL,NULL));
  assert(!c3_sched_program_capture_native_read(&state,&out));
  assert(!c3_sched_program_capture_native_frame(&state,&out.software,&exclusive));

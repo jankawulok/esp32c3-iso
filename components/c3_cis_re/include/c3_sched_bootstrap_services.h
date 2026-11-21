@@ -32,6 +32,10 @@ typedef struct {
  bool attempted,complete;
 } c3_sched_bootstrap_services_t;
 
+/* Check the permanent service storage and adapter links before publication.
+ * Requires task context. This does not bind drivers or qualify callbacks. */
+bool c3_sched_bootstrap_services_shape_valid(const c3_sched_bootstrap_services_t *);
+
 /* Handoff prepare_bindings callback. One shot after ownership commit. A
  * failed preparation retains state for diagnosis and denies activation. */
 bool c3_sched_bootstrap_services_prepare(void *,c3_sched_engine_t *,uint32_t generation);
@@ -46,5 +50,8 @@ typedef struct {
 } c3_sched_bootstrap_timer_source_t;
 
 /* Use from timer_evidence directly or delegate from a larger lifecycle context.
- * Requires the timer MMIO readback option. Refusal preserves output. */
+ * Accepts a matching pair of stable owners. The route may already be restored
+ * while the component still owns both timers during retirement. The caller
+ * verifies ownership for its phase. Requires timer MMIO readback. Refusal
+ * preserves output. */
 bool c3_sched_bootstrap_timer_capture(void *,bool,c3_sched_route_timer_evidence_t *);

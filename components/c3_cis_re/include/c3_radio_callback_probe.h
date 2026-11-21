@@ -3,8 +3,8 @@
 #include <stdbool.h>
 /* Exclusive single-job qualification, no controller ABI structure. */
 bool c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t channel);
-void c3_radio_callback_probe_commit(bool published);
-bool c3_radio_callback_probe_publication_begin(void);
+void c3_radio_callback_probe_commit(bool published, uintptr_t descriptor);
+bool c3_radio_callback_probe_publication_begin(uintptr_t descriptor);
 /* Called under producer serialization after publishing the first descriptor. */
 bool c3_radio_callback_probe_publish_pair_tail(void);
 void c3_radio_callback_probe_claim(uint8_t cursor, uint8_t activity);
@@ -34,7 +34,7 @@ bool c3_radio_callback_probe_owner_begin(void);
 /* Read-only entry matching before native completion; retirement report after
  * the handler returns. These arguments are recovered queue words, not an ABI. */
 uint32_t c3_radio_callback_probe_queue_token(uintptr_t callback, uintptr_t context);
-void c3_radio_callback_probe_queue_retired(uint32_t token, bool confirmed);
+void c3_radio_callback_probe_queue_retired(uint32_t token, unsigned slot, bool confirmed);
 
 /* Require active arbiter object and matching native queue entry/job token. */
 bool c3_radio_callback_probe_deadline_owned(uint32_t event);
@@ -44,6 +44,7 @@ void c3_radio_callback_probe_fault_observation(uint32_t out[6]);
 
 /* Normal-task diagnostic only; never call from radio callbacks. */
 void c3_radio_callback_probe_control_log(void);
+void c3_radio_callback_probe_queue_log(void);
 
 #if C3_CIS_RE_SPLIT_RESERVATION_PROBE
 #include "c3_radio_jobs.h"

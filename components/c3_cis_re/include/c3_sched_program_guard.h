@@ -22,6 +22,14 @@ bool c3_sched_program_guard_native_bind(c3_sched_program_guard_t *,uint32_t *tar
 /* Task-only with MIE clear and all push producers independently frozen.
  * Release the idle singleton. Keep its storage until route restoration. */
 bool c3_sched_program_guard_native_release(c3_sched_program_guard_t *);
+typedef enum {
+ C3_SCHED_PUSH_UNBOUND=0,C3_SCHED_PUSH_CONFIRMED,C3_SCHED_PUSH_REFUSED
+} c3_sched_guard_push_result_t;
+/* Controller-serialized adapter for component callbacks that normally call
+ * the native programmer directly. Only UNBOUND permits stock submission. */
+c3_sched_guard_push_result_t c3_sched_program_guard_submit(void *descriptor);
+/* Identifies the installed guard thunk without calling it. */
+bool c3_sched_program_guard_is_target(uintptr_t target);
 /* TASK-only discovery for frozen pre-handover route staging, no arm/install. */
 bool c3_sched_program_guard_native_target(uint32_t *);
 /* Native-engine source provider. Before call proves exact owner/prefix and arms

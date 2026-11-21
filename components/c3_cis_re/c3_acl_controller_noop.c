@@ -1,3 +1,7 @@
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_sched_insert_native.h"
+#include "c3_sched_remove_native.h"
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_RX
 #include "c3_acl_controller_rx.h"
 #endif
@@ -124,11 +128,15 @@ static uint32_t IRAM_ATTR queue_word(void)
 static uint32_t IRAM_ATTR remove_own(uintptr_t object)
 {
     c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    const uint32_t result=c3_sched_remove_native_dispatch((uint32_t)object,1u);
+#else
     register uintptr_t a0 __asm__("a0")=object;
     register uintptr_t a1 __asm__("a1")=1u;
     __asm__ volatile("call __real_r_sch_arb_remove":"+r"(a0),"+r"(a1)::
         "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     uint32_t result=(uint32_t)a0;
+#endif
     c3_acl_epoch_transition_end();return result;
 }
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
@@ -226,10 +234,14 @@ static bool submit_node(unsigned slot,uint64_t target)
     uint32_t *node=nodes[slot];unsigned expected;
     atomic_fetch_or_explicit(&called_mask,1u<<slot,memory_order_relaxed);
     c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    insertion_rc[slot]=c3_sched_insert_native_dispatch((uint32_t)(uintptr_t)node);
+#else
     register uintptr_t a0 __asm__("a0")=(uintptr_t)node;
     __asm__ volatile("call __real_r_sch_arb_insert":"+r"(a0)::
         "ra","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     insertion_rc[slot]=(uint32_t)a0;
+#endif
     c3_acl_epoch_transition_end();
     expected=1u;
     if(insertion_rc[slot] || node[1]!=target/625u || node[2]!=target%625u ||

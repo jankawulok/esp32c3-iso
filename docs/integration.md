@@ -91,9 +91,37 @@ The receiver currently releases stock scanning/periodic activities and requires 
 
 ## Project build setup
 
-Before including IDF's `project.cmake`, include the component's shared `cmake/receiver_defaults.cmake` profile and register the component directory in `EXTRA_COMPONENT_DIRS`. Use the example's compact `sdkconfig.defaults` as the controller/NimBLE configuration reference. Override cache options with `-D` rather than editing recovered source. The player separately enables I2S; the shared backend profile leaves I2S at its component default (off). Set `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON` for a project that delivers encoded SDUs and does not use the vendor LC3 codec.
+Copy `components/c3_cis_re` to the importing project's `components/`
+directory. For a shared checkout, add its absolute path to
+`EXTRA_COMPONENT_DIRS` before loading IDF's `project.cmake`.
 
-The backend attachment/service lifecycle still needs the initialization shown in the example. This packaging does not remove that remaining implementation work.
+For an SDU-only application, use this order in the top-level
+`CMakeLists.txt`. Keep your existing project name and component path.
+
+```cmake
+set(C3_CIS_RE_NATIVE_PAYLOAD_ONLY ON CACHE BOOL "Receive encoded ISO SDUs")
+include("${CMAKE_CURRENT_LIST_DIR}/components/c3_cis_re/cmake/receiver_defaults.cmake")
+include("$ENV{IDF_PATH}/tools/cmake/project.cmake")
+# Make encoded-only mode visible during IDF dependency discovery.
+idf_build_set_property(C3_CIS_RE_PAYLOAD_ONLY_BUILD ON)
+project(my_receiver)
+```
+
+In the application component, add `c3_cis_re` to `PRIV_REQUIRES`
+(or `REQUIRES` if your public headers expose ISO types), and include
+`esp_ble_iso_common_api.h`. Keep stock `CONFIG_BT_ISO` disabled so only
+one implementation defines the official functions. Start with the
+[encoded example's SDK defaults](../examples/iso_receiver/sdkconfig.defaults)
+for a new app. When integrating into an existing app, merge the required
+Bluetooth, controller, and receiver settings into its own sdkconfig.
+The example also contains application-specific settings for reducing
+the build footprint.
+
+Follow the [encoded receiver's initialization](../examples/iso_receiver/main/main.c)
+to start NimBLE, register the official callbacks, and launch the
+component's receiver owner. Consume the encoded payload during the receive
+callback or copy it into application-owned storage. Playback apps can
+decode and feed I2S from their own tasks.
 
 ### Experimental two-BIS stereo profile
 

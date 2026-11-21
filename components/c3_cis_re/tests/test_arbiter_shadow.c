@@ -332,6 +332,9 @@ static void preparation(void)
   c3_iso_shadow_prepare_t expected=offset>625?C3_ISO_PREPARE_LATE:
       (offset< -625?C3_ISO_PREPARE_WAIT:C3_ISO_PREPARE_DUE);
   assert(result==expected);
+  assert(c3_iso_shadow_prepare_raw((uint32_t)(anchor/625),(uint32_t)(anchor%625),
+      (uint32_t)(now/625),(uint32_t)(now%625),delay,&result));
+  assert(result==expected);
  }
  c3_iso_sched_request_t node=request(10000,625,1);c3_iso_shadow_prepare_t r=C3_ISO_PREPARE_WAIT;
  assert(!c3_iso_shadow_prepare_classify(&node,0,625,0,&r) && r==C3_ISO_PREPARE_WAIT);

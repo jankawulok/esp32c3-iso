@@ -484,6 +484,7 @@ static void finish_tests(void)
   assert(c3_sched_finish_native_run(&f.finish,&f.x.e,C3_FINISH_SKIP,NULL)==C3_FINISH_REFUSED);
   assert(!c3_sched_program_capture_native_commit(NULL,NULL));
   assert(!c3_sched_program_capture_native_idle(NULL));
+  assert(!c3_sched_program_capture_native_observe_empty(NULL));
  }
 }
 typedef struct {
@@ -595,6 +596,8 @@ static void program_guard_tests(void)
  assert(!c3_sched_program_guard_native_bind(&guard,&target)&&target==0xfeedbeef);
  c3_sched_program_guard_t before_release=guard;
  assert(!c3_sched_program_guard_native_release(&guard));
+ assert(c3_sched_program_guard_submit(NULL)==C3_SCHED_PUSH_UNBOUND);
+ assert(!c3_sched_program_guard_is_target(0x40001540u));
  assert(!memcmp(&guard,&before_release,sizeof guard));
  assert(!c3_sched_program_guard_native_target(&target)&&target==0xfeedbeef);
  assert(!memcmp(&guard,&saved,sizeof guard));

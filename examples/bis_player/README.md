@@ -83,7 +83,17 @@ The established controller diagnostic build additionally enables:
 It requires the existing identity/epoch/controller preflight, leased staging,
 controller BIS/repeat/stereo/buffered/recycle and I2S prerequisites described in
 [component integration](../../docs/integration.md). These four switches alone
-are not a complete clean-build preset. A supported source must already be on;
+are not a complete clean-build preset. From this example directory, use a
+fresh build directory and configuration to load all dependencies:
+
+```sh
+cmake -S . -B build-mixed -G Ninja -C mixed_acl_bis.cmake \
+  -D SDKCONFIG=build-mixed/sdkconfig \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.mixed_acl_bis'
+idf.py -B build-mixed build
+```
+
+A supported source must already be on;
 discovery caches BIGInfo before advertising. Connect an LE central to the C3's
 printed MAC after its cached-source message. For the tested board on Debian:
 
@@ -128,3 +138,41 @@ The input guard allows0..10000us, but only the+5ms profile has a bounded live
 check. That run reached all four existing PCM slots without dropping data;
 larger offsets and heavy-loss backpressure require separate qualification.
 Keep the default0 for other projects until output timing is measured/calibrated.
+
+### Bounded split scheduler receipt
+
+For a ten-second, one-session run, start with the dual-BIS recovery profile
+and effective controller activity count 8. Enable split reservations,
+deferred publication and copy cancellation together with
+`C3_CIS_RE_ISO_SCHED_DISPATCH`. Use the normal constructor and allocation
+guard, preserved global control, replacement cleanup, owned end and
+retirement, and retired-only stop. Set `C3_CIS_RE_RX_RUN_SECONDS=10`
+and `C3_CIS_RE_RX_SESSIONS=1`.
+
+Run `python3 tools/check_split_scheduler_capture.py CAPTURE` from the
+repository root after collecting the serial log. It requires nonzero
+committed policy work, matching native reservation starts and releases,
+confirmed queue retirement and a clean receiver shutdown. This diagnostic
+uses component admission with native global dispatch and radio programming.
+It is a baseline for comparison with future component-owned radio dispatch.
+
+C3 v0.4 with controller 51d9dfd passed the ten-second run against the nRF
+two-BIS source with a low-level CoreAudio test tone. The checker reported
+1002 committed groups, 6012 split starts and 6012 releases, 6019 matched
+queue retirements and clean shutdown. The I2S queue pushed and consumed
+1000 blocks, and the LC3 decoder reported zero errors. Every group omitted
+its first candidate. This run qualifies the bounded split-admission path
+with native programming and idle ACL. It does not qualify global custom
+dispatch or sustained two-BIS plus ACL operation.
+
+Application SHA-256
+`4777ffee02a66d045ec787a10a6f2ac8710c38c8527a170018595c78e5addc86`.
+
+With the per-start dispatch receipt enabled, the ten-second C3/nRF run
+verified 6012 policy identities with zero failures. In 5010 starts, a prior
+reservation had started and its release was still pending. Native starts and
+releases matched at 6012 and shutdown was clean. One preceding attempt
+stopped early with no decoded audio after 67 groups while ownership receipts
+still passed. Use `--dispatch-receipt --min-groups 900` to require sustained
+work for this profile. The measured overlap concerns reservation lifetimes.
+It does not establish simultaneous radio use.

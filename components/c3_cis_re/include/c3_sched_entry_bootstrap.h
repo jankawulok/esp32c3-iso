@@ -39,9 +39,17 @@ typedef struct {
  /* A failed operation may have changed state. Only operations before
   * step_started are known to have returned success when these differ. */
  c3_sched_bootstrap_step_t step_started,step_completed;
+ c3_sched_bootstrap_step_t release_started,release_completed;
+ bool preserve_rom_hook; /* Select only after qualifying indirect hook reachability. */
  bool attempted,complete;
 } c3_sched_entry_bootstrap_t;
 
 bool c3_sched_entry_bootstrap_preflight(const c3_sched_entry_bootstrap_t *,
  const c3_sched_engine_t *, const c3_sched_entry_catalog_t *replacement);
 bool c3_sched_entry_bootstrap_activate(void *,c3_sched_engine_t *,uint32_t generation);
+
+/* Release a fully activated bootstrap in reverse order while producers are
+ * frozen and MIE is clear. A partial release is terminal for this binding.
+ * Caller retains both route images and commits timer return separately. */
+bool c3_sched_entry_bootstrap_release(c3_sched_entry_bootstrap_t *,c3_sched_engine_t *,
+ const c3_sched_timer_quiescence_t proof[2]);

@@ -1,5 +1,6 @@
 #include "c3_sched_insert_native.h"
 #include "c3_sched_rt.h"
+#include "c3_sched_init_entry.h"
 #if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_INSERT_NATIVE
 #include "esp_attr.h"
 #include "esp_memory_utils.h"
@@ -137,6 +138,16 @@ static C3_SCHED_RT uint32_t conflict_native_entry(uint32_t a,uint32_t b)
  s->entry_busy=false;__asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");return result;
 }
 static bool output(uint32_t *out){return range(out,4)&&!overlap(out,4,&active,sizeof active);}
+/* Component producers enter through the same installed route as the LLD. */
+C3_SCHED_RT uint32_t c3_sched_insert_native_dispatch(uint32_t node)
+{
+ extern uintptr_t *r_ip_funcs_p;
+ const volatile uintptr_t *table=*(uintptr_t *volatile *)&r_ip_funcs_p;
+ if(!insert_native_guard(active)||!table||
+    table[0x6b0u/sizeof(uintptr_t)]!=(uintptr_t)insert_native_entry)return UINT32_MAX;
+ return insert_native_entry(node);
+}
+
 bool c3_sched_insert_native_target(uint32_t *out)
 {
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!output(out))return false;
@@ -154,7 +165,7 @@ bool c3_sched_retry_native_target(uint32_t *out)
 }
 bool c3_sched_insert_native_bind(c3_sched_insert_native_t *s,uint32_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->entry_busy||!output(out)||!c3_sched_remove_native_bound(s->owner))return false;
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->retired||s->entry_busy||!output(out)||!c3_sched_remove_native_bound(s->owner))return false;
  const c3_sched_remove_native_t *o=s->owner;
  const void *p[]={s,o,o->engine,o->clock,o->arbiter,o->arbiter_driver,o->aux,o->aux_driver,o->timer};
  size_t n[]={sizeof *s,sizeof *o,sizeof *o->engine,sizeof *o->clock,sizeof *o->arbiter,sizeof *o->arbiter_driver,sizeof *o->aux,sizeof *o->aux_driver,sizeof *o->timer};
@@ -168,7 +179,21 @@ bool c3_sched_insert_native_bind(c3_sched_insert_native_t *s,uint32_t *out)
  }
  __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");return ok;
 }
+bool c3_sched_insert_native_release(c3_sched_insert_native_t *s)
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !params(s)||active!=s||!s->bound||s->retired||
+    s->entry_busy||s->service.busy||s->service.uncertain||
+    !c3_sched_init_entry_empty(s->owner->engine))return false;
+ active=NULL;
+ s->bound=false;
+ s->retired=true;
+ __asm__ volatile("fence rw,rw":::"memory");
+ return true;
+}
+
 #else
+bool c3_sched_insert_native_release(c3_sched_insert_native_t *s){(void)s;return false;}
 bool c3_sched_retry_native_target(uint32_t *out){(void)out;return false;}
 bool c3_sched_conflict_native_target(uint32_t *out){(void)out;return false;}
 bool c3_sched_insert_native_target(uint32_t *out){(void)out;return false;}

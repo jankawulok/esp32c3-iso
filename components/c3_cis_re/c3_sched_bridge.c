@@ -39,6 +39,13 @@ static C3_SCHED_RT bool  consistent(const c3_sched_bridge_t *b)
 }
 C3_SCHED_RT bool  c3_sched_bridge_init(c3_sched_bridge_t *b,uint32_t g)
 {if(!b||!g)return false;*b=(c3_sched_bridge_t){0};return c3_sched_events_init(&b->events,g)&&c3_iso_shadow_calendar_init(&b->calendar,g);}
+static C3_SCHED_RT bool scan_interval_clear(const c3_iso_sched_request_t *scan,
+                                             const c3_iso_sched_request_t *reserved)
+{
+ c3_iso_native_relation_t relation;
+ return c3_iso_scheduler_native_conflict(scan,reserved,&relation) &&
+        (relation==C3_ISO_REL_BEFORE || relation==C3_ISO_REL_AFTER);
+}
 static C3_SCHED_RT bool  admit(c3_sched_bridge_t *b,c3_sched_family_t family,uintptr_t cookie,
  const c3_iso_sched_request_t *q,uint8_t mode,uint32_t latest,uint32_t nc,uint32_t nf,
  uint8_t delay,c3_sched_key_t *out,c3_sched_bridge_t *w,c3_sched_key_t predecessor,c3_iso_sched_request_t *adjusted,bool programmed)
@@ -52,9 +59,63 @@ static C3_SCHED_RT bool  admit(c3_sched_bridge_t *b,c3_sched_family_t family,uin
   if(!(programmed?c3_sched_events_add_program_successor(&w->events,predecessor,q,&k):
        c3_sched_events_add_successor(&w->events,predecessor,q,&k)))return false;
  } else if(!c3_sched_events_add(&w->events,family,cookie,q,&k))return false;
+ /* A hard-deadline request can reclaim space from a pending discovery
+  * scan. Stage cancellation in scratch so refusal leaves the live calendar
+  * untouched. The canceled scan retains its existing callback lifecycle. */
+ const bool deadline_event=family==C3_SCHED_ACL || family==C3_SCHED_BIS ||
+                           family==C3_SCHED_BIG_CONTROL || family==C3_SCHED_CIS;
+ if(deadline_event) {
+    for(unsigned i=0;i<w->calendar.count;) {
+        const c3_iso_shadow_node_t *pending=&w->calendar.pending[i];
+        const c3_sched_event_t *entry=event(w,pending->id);
+        if(!entry)return false;
+        c3_iso_native_relation_t relation;
+        if(entry->family==C3_SCHED_SCAN &&
+           c3_iso_scheduler_native_conflict(q,&pending->request,&relation) &&
+           relation!=C3_ISO_REL_BEFORE && relation!=C3_ISO_REL_AFTER) {
+            if(!c3_iso_shadow_calendar_cancel(&w->calendar,k.generation,pending->id))
+                return false;
+        } else {
+            ++i;
+        }
+    }
+ }
  c3_iso_shadow_node_t n={k.id,*q};c3_iso_shadow_proposal_t p;
- if(!c3_iso_shadow_calendar_propose(&w->calendar,&n,mode,latest,nc,nf,delay,&p)||
-    !c3_iso_shadow_calendar_commit(&w->calendar,&p))return false;
+ if(!c3_iso_shadow_calendar_propose(&w->calendar,&n,mode,latest,nc,nf,delay,&p))
+    return false;
+ /* Discovery uses spare airtime. Even when the native priority model would
+  * admit a scan, keep all pending events and protect the active reservation. */
+ if(family==C3_SCHED_SCAN) {
+    if(p.result.displaced_mask)return false;
+    /* The native comparison can stop early at the active event. Check the
+     * final scan interval against every pending reservation independently. */
+    for(unsigned i=0;i<w->calendar.count;i++) {
+        if(!scan_interval_clear(&p.result.adjusted,&w->calendar.pending[i].request))
+            return false;
+    }
+    if(w->calendar.event_live &&
+       !scan_interval_clear(&p.result.adjusted,&w->calendar.active.request))
+        return false;
+    for(unsigned i=0;i<w->retained_count;i++) {
+        if(!scan_interval_clear(&p.result.adjusted,&w->retained_programs[i].request))
+            return false;
+    }
+ }
+ if(deadline_event) {
+    if(w->calendar.event_live) {
+        const c3_sched_event_t *active=event(w,w->calendar.active.id);
+        if(!active || (active->family==C3_SCHED_SCAN &&
+           !scan_interval_clear(&p.result.adjusted,&active->timing)))
+            return false;
+    }
+    for(unsigned i=0;i<w->retained_count;i++) {
+        const c3_sched_event_t *retained=event(w,w->retained_programs[i].id);
+        if(!retained || (retained->family==C3_SCHED_SCAN &&
+           !scan_interval_clear(&p.result.adjusted,&retained->timing)))
+            return false;
+    }
+ }
+ if(!c3_iso_shadow_calendar_commit(&w->calendar,&p))return false;
  c3_sched_event_t *e=event(w,k.id);if(!e)return false;
  /* Calendar commit recomputes adjusted geometry; copy the committed value. */
  bool found=false;

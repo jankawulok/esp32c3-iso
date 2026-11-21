@@ -23,7 +23,7 @@ static void *run(void *unused){(void)unused;entry(NULL);return NULL;}
 TaskHandle_t xTaskCreateStatic(void (*fn)(void *),const char *name,unsigned bytes,
     void *arg,unsigned priority,StackType_t *stack,StaticTask_t *storage)
 {
-    assert(name && bytes==4096u && !arg && priority==4u && stack && storage);
+    assert(name && bytes==4096u && !arg && priority==SAMPLE_DECODE_TASK_PRIORITY && stack && storage);
     entry=fn;pthread_t thread;assert(!pthread_create(&thread,NULL,run,NULL));
     assert(!pthread_detach(thread));return storage;
 }
@@ -49,6 +49,7 @@ int main(int argc,char **argv)
 {
     assert(argc==2);bool overflow=!strcmp(argv[1],"overflow");mono=!strcmp(argv[1],"mono");
     assert(!sample_decode_finish() && !sample_decode_begin(NULL));
+    assert(!sample_decode_can_accept());
     assert(sample_decode_begin(decode));assert(!sample_decode_begin(decode));
     assert(!sample_decode_offer(NULL,2u));
     uint8_t borrowed[200];
@@ -58,8 +59,10 @@ int main(int argc,char **argv)
             {.valid=true,.payload=borrowed,.length=mono?200u:100u,.event_counter=(uint16_t)i,
              .presentation_hus=1000u+i,.selected_subevent=2u},
             {.valid=false,.payload=borrowed,.length=100,.event_counter=(uint16_t)i}};
+        assert(sample_decode_can_accept());
         assert(sample_decode_offer(f,mono?1u:2u));memset(borrowed,0xee,sizeof borrowed);
     }
+    assert(!sample_decode_can_accept());
     if(overflow) {
         c3_bis_receiver_frame_t f={.valid=true,.payload=borrowed,.length=100};
         assert(!sample_decode_offer(&f,1u));

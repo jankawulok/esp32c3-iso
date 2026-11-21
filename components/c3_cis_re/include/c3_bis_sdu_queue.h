@@ -14,10 +14,17 @@ typedef struct {
     uint8_t payload[C3_BIS_SDU_BYTES];
 } c3_bis_sdu_slot_t;
 typedef struct {
+    uint16_t offered, cursor;
+    uint8_t copy;
+    uint64_t anchor_hus, cursor_hus, now_hus;
+} c3_bis_sdu_window_receipt_t;
+typedef struct {
     bool active;
     uint16_t next;
     uint32_t delay_hus;
     uint64_t anchor_hus;
+    uint32_t phase_rejected, window_rejected, slot_rejected;
+    c3_bis_sdu_window_receipt_t first_window_reject, worst_window_reject;
     c3_bis_sdu_slot_t slots[C3_BIS_SDU_SLOTS];
 } c3_bis_sdu_queue_t;
 typedef enum { C3_BIS_SDU_ACCEPTED, C3_BIS_SDU_DUPLICATE,

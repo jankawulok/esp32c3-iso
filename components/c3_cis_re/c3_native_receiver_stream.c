@@ -56,6 +56,10 @@ static void consume(void *context)
     c3_native_receiver_stream_t *s=context;
     unsigned budget=s->config.delivery_budget?s->config.delivery_budget:s->encoded.channels==2u?4u:1u;
     for(unsigned i=0;i<budget;i++) {
+        if(s->config.can_deliver && !s->config.can_deliver(s->config.context)) {
+            ++s->delivery_backpressure;
+            return;
+        }
         if(s->encoded.channels==2u) {
             uint32_t c,f;c3_bt_probe_time_read(&c,&f);bool available=false;
             esp_err_t rc=c3_native_receiver_encoded_pair(&s->encoded,(uint64_t)c*625u+f,

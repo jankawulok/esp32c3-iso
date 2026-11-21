@@ -27,6 +27,11 @@ int main(void)
     assert(c3_bis_sdu_queue_offer(&q, 0, 30000, 39000, 0, frame, 3)==C3_BIS_SDU_STALE);
     assert(c3_bis_sdu_queue_offer(&q, 1, 50000, 58000, 0, frame, 3)==C3_BIS_SDU_LATE);
     assert(c3_bis_sdu_queue_offer(&q, 5, 130000, 131000, 0, frame, 3)==C3_BIS_SDU_REJECTED);
+    assert(q.window_rejected==1 && q.first_window_reject.cursor==1 &&
+           q.first_window_reject.offered==5 && q.first_window_reject.cursor_hus==50000);
+    assert(c3_bis_sdu_queue_offer(&q, 6, 150000, 151000, 1, frame, 3)==C3_BIS_SDU_REJECTED);
+    assert(q.window_rejected==2 && q.first_window_reject.offered==5 &&
+           q.worst_window_reject.offered==6 && q.worst_window_reject.now_hus==151000);
     /* Third-only recovery can fill a future slot while an earlier SDU is lost. */
     assert(c3_bis_sdu_queue_offer(&q, 2, 70004, 72000, 2, frame, 3)==C3_BIS_SDU_ACCEPTED);
     assert(c3_bis_sdu_queue_poll(&q, 58004, &out, &ref) && !out.valid && out.counter==1);

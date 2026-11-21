@@ -123,8 +123,107 @@ static unsigned sync_program_logged;
  * Native ISR remains responsible for acknowledgement/error handling. */
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
 extern uint8_t sch_prog_env[], sch_arb_env[];
-static RTC_NOINIT_ATTR volatile uint32_t bb_error_snapshot[93];
-#define BB_ERROR_SNAPSHOT_MAGIC 0xc3be0008u
+enum {
+    BB_ERROR_QUEUE_ENTRIES = 2,
+    BB_ERROR_QUEUE_ENTRY_WORDS = 5,
+    BB_ERROR_QUEUE_FIRST = 92,
+    BB_ERROR_QUEUE_AFTER = BB_ERROR_QUEUE_FIRST + BB_ERROR_QUEUE_ENTRIES * BB_ERROR_QUEUE_ENTRY_WORDS,
+    BB_ERROR_EM_BEFORE = BB_ERROR_QUEUE_AFTER + 1,
+    BB_ERROR_EM_FIRST,
+    BB_ERROR_EM_WORDS_PER_ENTRY = 4,
+    BB_ERROR_EM_AFTER = BB_ERROR_EM_FIRST + BB_ERROR_QUEUE_ENTRIES * BB_ERROR_EM_WORDS_PER_ENTRY,
+    BB_ERROR_STATES_BEFORE = BB_ERROR_EM_AFTER + 1,
+    BB_ERROR_STATES_AFTER = BB_ERROR_STATES_BEFORE + 2,
+    BB_ERROR_INDICATION_AFTER = BB_ERROR_STATES_AFTER + 2,
+    BB_ERROR_CHECKSUM = BB_ERROR_INDICATION_AFTER + 1,
+    BB_ERROR_WORDS = BB_ERROR_CHECKSUM + 1,
+};
+static RTC_NOINIT_ATTR volatile uint32_t bb_error_snapshot[BB_ERROR_WORDS];
+#define BB_ERROR_SNAPSHOT_MAGIC 0xc3be000bu
+
+static uint32_t IRAM_ATTR bb_error_queue_indices(void)
+{
+    return *(volatile const uint8_t *)(sch_prog_env + 256u) |
+        ((uint32_t)*(volatile const uint8_t *)(sch_prog_env + 257u) << 8) |
+        ((uint32_t)*(volatile const uint8_t *)(sch_prog_env + 258u) << 16);
+}
+
+/* Same raw bits as the stock programmer end handler. Keep all slots
+ * visible, including ones outside the current software queue. */
+static void IRAM_ATTR capture_bb_error_states(uintptr_t base, bool mapped, unsigned word)
+{
+    for (unsigned half = 0; half < 2u; ++half) {
+        uint32_t states = 0;
+        if (mapped) {
+            for (unsigned i = 0; i < 8u; ++i) {
+                unsigned slot = half * 8u + i;
+                uint16_t header = *(volatile const uint16_t *)(base + slot * 16u);
+                states |= (uint32_t)((header >> 3) & 7u) << (i * 4u);
+            }
+        } else {
+            states = UINT32_MAX;
+        }
+        bb_error_snapshot[word + half] = states;
+    }
+}
+
+static void IRAM_ATTR capture_bb_error_queue(uint32_t indices)
+{
+    unsigned consumer = indices & 0xffu, producer = (indices >> 8) & 0xffu;
+    unsigned count = indices >> 16;
+    bool valid = consumer < 16u && producer < 16u && count <= 16u;
+    /* Pinned ROM EMI LUT entry for offset zero selects register 0x60031204
+     * and has zero residual offset. Read it directly to avoid mapper calls
+     * and their error hooks in the fault IRQ. */
+    volatile const uint32_t *const em_selector = (volatile const uint32_t *)0x60031204u;
+    uint32_t em_raw = *em_selector;
+    uintptr_t em_base = 0x3fc00000u + ((em_raw << 2) & 0x000ffffcu);
+    /* The ROM also compares the register's upper field times four with
+     * the LUT offset. For selector zero a nonzero upper field is invalid. */
+    bool em_valid = (em_raw >> 18) == 0u &&
+        em_base >= 0x3fc80000u && em_base <= 0x3fce0000u - 256u;
+    bb_error_snapshot[BB_ERROR_EM_BEFORE] = em_raw;
+    capture_bb_error_states(em_base, valid && em_valid, BB_ERROR_STATES_BEFORE);
+    for (unsigned i = 0; i < BB_ERROR_QUEUE_ENTRIES; ++i) {
+        unsigned word = BB_ERROR_QUEUE_FIRST + i * BB_ERROR_QUEUE_ENTRY_WORDS;
+        uint32_t timing = 0, callback = 0, context = 0, flags = 0, token = 0;
+        if (valid && i < count) {
+            unsigned slot = (consumer + i) & 15u;
+            volatile const uint32_t *entry =
+                (volatile const uint32_t *)(sch_prog_env + slot * 16u);
+            timing = entry[0];
+            callback = entry[1];
+            context = entry[2];
+            flags = entry[3];
+#if C3_CIS_RE_RX_JOB_CALLBACK
+            if (flags & 0xffu)
+                token = c3_radio_callback_probe_queue_token(callback, context);
+#endif
+        }
+        bb_error_snapshot[word] = timing;
+        bb_error_snapshot[word + 1u] = callback;
+        bb_error_snapshot[word + 2u] = context;
+        bb_error_snapshot[word + 3u] = flags;
+        bb_error_snapshot[word + 4u] = token;
+
+        unsigned hw_word = BB_ERROR_EM_FIRST + i * BB_ERROR_EM_WORDS_PER_ENTRY;
+        for (unsigned j = 0; j < BB_ERROR_EM_WORDS_PER_ENTRY; ++j) {
+            uint32_t raw = 0;
+            if (valid && i < count && em_valid) {
+                unsigned slot = (consumer + i) & 15u;
+                volatile const uint16_t *entry =
+                    (volatile const uint16_t *)(em_base + slot * 16u);
+                raw = entry[j * 2u] | ((uint32_t)entry[j * 2u + 1u] << 16);
+            }
+            bb_error_snapshot[hw_word + j] = raw;
+        }
+    }
+    capture_bb_error_states(em_base, valid && em_valid && *em_selector == em_raw,
+        BB_ERROR_STATES_AFTER);
+    bb_error_snapshot[BB_ERROR_EM_AFTER] = *em_selector;
+    bb_error_snapshot[BB_ERROR_INDICATION_AFTER] = *(volatile const uint32_t *)0x600312d8u;
+    bb_error_snapshot[BB_ERROR_QUEUE_AFTER] = bb_error_queue_indices();
+}
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
 #include "c3_acl_bis_single.h"
 #endif
@@ -142,9 +241,9 @@ static void IRAM_ATTR capture_bb_error(void)
     bb_error_snapshot[6] = object >= 0x3fc80000u && object <= 0x3fce0000u - 44u ?
         *(volatile const uint8_t *)(object + 42u) : UINT32_MAX;
     bb_error_snapshot[7] = *(volatile const uint32_t *)(sch_arb_env + 8u);
-    bb_error_snapshot[8] = *(volatile const uint8_t *)(sch_prog_env + 256u) |
-        ((uint32_t)*(volatile const uint8_t *)(sch_prog_env + 257u) << 8) |
-        ((uint32_t)*(volatile const uint8_t *)(sch_prog_env + 258u) << 16);
+    uint32_t queue_indices = bb_error_queue_indices();
+    bb_error_snapshot[8] = queue_indices;
+    capture_bb_error_queue(queue_indices);
     uint32_t request[10] = {0};
     bb_error_snapshot[9] = c3_rx_param_probe_end_observation(request);
     for (unsigned i = 0; i < 10u; ++i) bb_error_snapshot[10u + i] = request[i];
@@ -164,8 +263,8 @@ static void IRAM_ATTR capture_bb_error(void)
     c3_acl_bis_fault_observation(&bb_error_snapshot[68]);
 #endif
     uint32_t check = BB_ERROR_SNAPSHOT_MAGIC;
-    for (unsigned i = 1; i < 92; ++i) check ^= bb_error_snapshot[i];
-    bb_error_snapshot[92] = check;
+    for (unsigned i = 1; i < BB_ERROR_CHECKSUM; ++i) check ^= bb_error_snapshot[i];
+    bb_error_snapshot[BB_ERROR_CHECKSUM] = check;
     __asm__ volatile("fence rw,rw" ::: "memory");
     bb_error_snapshot[0] = BB_ERROR_SNAPSHOT_MAGIC;
 }
@@ -1137,16 +1236,37 @@ void c3_sync_probe_drain(void)
     drain_snapshots_task();
 #if C3_CIS_RE_PERIODIC_EVENT_TRACE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
     if (bb_error_snapshot[0] == BB_ERROR_SNAPSHOT_MAGIC) {
-        uint32_t words[93], check = BB_ERROR_SNAPSHOT_MAGIC;
-        for (unsigned i = 0; i < 93; ++i) words[i] = bb_error_snapshot[i];
-        for (unsigned i = 1; i < 92; ++i) check ^= words[i];
+        uint32_t words[BB_ERROR_WORDS], check = BB_ERROR_SNAPSHOT_MAGIC;
+        for (unsigned i = 0; i < BB_ERROR_WORDS; ++i) words[i] = bb_error_snapshot[i];
+        for (unsigned i = 1; i < BB_ERROR_CHECKSUM; ++i) check ^= words[i];
         bb_error_snapshot[0] = 0;
-        if (check == words[92]) {
+        if (check == words[BB_ERROR_CHECKSUM]) {
             ESP_LOGI("c3_sync_probe", "retained BB error irq=%08" PRIx32
                      " status=%08" PRIx32 " mode=%08" PRIx32 " indication=%08" PRIx32
                      " object=%08" PRIx32 " state=%" PRIu32 " active=%08" PRIx32
                      " queue=%06" PRIx32,
                      words[1], words[2], words[3], words[4], words[5], words[6], words[7], words[8]);
+            ESP_LOGI("c3_sync_probe","retained programmer indices=%06" PRIx32 "->%06" PRIx32,
+                words[8],words[BB_ERROR_QUEUE_AFTER]);
+            for (unsigned i = 0; i < BB_ERROR_QUEUE_ENTRIES; ++i) {
+                unsigned word = BB_ERROR_QUEUE_FIRST + i * BB_ERROR_QUEUE_ENTRY_WORDS;
+                ESP_LOGI("c3_sync_probe","retained programmer entry=%u raw=%08" PRIx32
+                    "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 " matched_token=%08" PRIx32,
+                    i,words[word],words[word+1u],words[word+2u],words[word+3u],words[word+4u]);
+            }
+            ESP_LOGI("c3_sync_probe","retained programmer EMI=%08" PRIx32 "->%08" PRIx32,
+                words[BB_ERROR_EM_BEFORE],words[BB_ERROR_EM_AFTER]);
+            for (unsigned i = 0; i < BB_ERROR_QUEUE_ENTRIES; ++i) {
+                unsigned word = BB_ERROR_EM_FIRST + i * BB_ERROR_EM_WORDS_PER_ENTRY;
+                ESP_LOGI("c3_sync_probe","retained programmer hardware=%u raw=%08" PRIx32
+                    "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32,
+                    i,words[word],words[word+1u],words[word+2u],words[word+3u]);
+            }
+            ESP_LOGI("c3_sync_probe","retained programmer states=%08" PRIx32 "/%08" PRIx32
+                "->%08" PRIx32 "/%08" PRIx32 " indication=%08" PRIx32 "->%08" PRIx32,
+                words[BB_ERROR_STATES_BEFORE],words[BB_ERROR_STATES_BEFORE+1u],
+                words[BB_ERROR_STATES_AFTER],words[BB_ERROR_STATES_AFTER+1u],
+                words[4],words[BB_ERROR_INDICATION_AFTER]);
             if(words[68]==0xc3b15001u) {
                 ESP_LOGI("c3_sync_probe","retained single expected_object=%08" PRIx32 " callback=%08" PRIx32 " token=%08" PRIx32 " flags=%02" PRIx32 " active=%08" PRIx32,
                     words[69],words[70],words[71],words[72],words[73]);

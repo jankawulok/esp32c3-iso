@@ -35,6 +35,10 @@ typedef struct {
     uint8_t copy_index; /* Actual audio subevent0..2, independent of job slot. */
     uint8_t bis_index; /* Component label:1..31 audio;0 control/unassigned legacy. */
 } c3_radio_job_spec_t;
+
+/* One bit per programmer activity selector. Read-only preflight. */
+bool c3_radio_jobs_backing_available(const c3_radio_job_spec_t *specs,
+                                     unsigned count, const uint32_t busy[8]);
 typedef struct {
     c3_radio_job_spec_t spec;
     uint32_t token;

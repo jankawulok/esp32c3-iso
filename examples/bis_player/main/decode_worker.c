@@ -42,12 +42,19 @@ bool sample_decode_begin(sample_decode_fn fn)
 {
     if(!fn || xPortInIsrContext() || atomic_load_explicit(&active,memory_order_acquire) ||
        atomic_load_explicit(&head,memory_order_acquire)!=atomic_load_explicit(&tail,memory_order_acquire))return false;
-    if(!task)task=xTaskCreateStatic(worker,"bis_decode",sizeof(stack),NULL,4,stack,&task_storage);
+    if(!task)task=xTaskCreateStatic(worker,"bis_decode",sizeof(stack),NULL,SAMPLE_DECODE_TASK_PRIORITY,stack,&task_storage);
     if(!task)return false;
     decode=fn;offered=completed=max_depth=max_us=0;
     atomic_store_explicit(&fault,false,memory_order_relaxed);
     atomic_store_explicit(&active,true,memory_order_release);
     return true;
+}
+bool sample_decode_can_accept(void)
+{
+    if (!atomic_load_explicit(&active,memory_order_acquire) ||
+        atomic_load_explicit(&fault,memory_order_relaxed))return false;
+    unsigned write=atomic_load_explicit(&head,memory_order_relaxed);
+    return write-atomic_load_explicit(&tail,memory_order_acquire)<SLOT_COUNT;
 }
 bool sample_decode_offer(const c3_bis_receiver_frame_t *frames,uint8_t channels)
 {

@@ -149,12 +149,21 @@ static void overlapping_programs(void)
  assert(c3_sched_bridge_detach_programmer(&b,a,&w));
  assert(b.retained_count==1&&!b.calendar.event_live);
  assert(!c3_sched_bridge_next_generation(&b,5,&w));
+ before=b;
+ c3_sched_key_t scan={99,99};
+ assert(!c3_sched_bridge_admit(&b,C3_SCHED_SCAN,3,&q,0,0,0,0,2,&scan,&w));
+ assert(!memcmp(&b,&before,sizeof b)&&scan.id==99);
  q.start_hus=20000;
  assert(c3_sched_bridge_admit(&b,C3_SCHED_BIS,2,&q,0,0,0,0,2,&c,&w));
  assert(c3_sched_bridge_prepare(&b,30,0,2,&out,&w));
  assert(c3_sched_bridge_receipt(&b,c,C3_SCHED_START_CONFIRMED,&w));
  assert(c3_sched_bridge_receipt(&b,a,C3_SCHED_PROGRAM_RETIRED,&w));
  assert(b.retained_count==0&&b.calendar.event_live&&b.calendar.active.id==c.id);
+ q.start_hus=10000;
+ /* Replay the same admission time to isolate retirement from lateness. */
+ assert(c3_sched_bridge_admit(&b,C3_SCHED_SCAN,3,&q,0,0,0,0,2,&scan,&w));
+ assert(c3_sched_bridge_cancel(&b,scan,&w));
+ assert(c3_sched_bridge_cancel_ack(&b,scan,&w));
  before=b;assert(!c3_sched_bridge_receipt(&b,a,C3_SCHED_PROGRAM_RETIRED,&w));assert(!memcmp(&b,&before,sizeof b));
  assert(c3_sched_bridge_receipt(&b,c,C3_SCHED_PROGRAM_RETIRED,&w));
  assert(c3_sched_bridge_receipt(&b,c,C3_SCHED_ARBITER_REMOVED,&w));
@@ -324,4 +333,47 @@ static void admission_while_active(void)
  assert(!memcmp(&b,&before,sizeof b));
  puts("active admission: PASS (active protection, pending admission, independent programmer lifetime, uncertainty blocks)");
 }
-int main(void){admission();lifecycle();cancellation_dispatch();management();captured_rx_contract();overlapping_programs();native_remove();cancellation_reinsert();admission_while_active();return 0;}
+static void scan_reservation_protection(void)
+{
+ c3_sched_bridge_t bridge, workspace, before;
+ c3_sched_key_t acl, scan={99,99};
+ c3_iso_sched_request_t request={.start_hus=10000,.duration_hus=1000,.priority=1};
+ assert(c3_sched_bridge_init(&bridge,1));
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_ACL,1,&request,0,0,0,0,0,&acl,&workspace));
+ before=bridge;
+ request.priority=255;
+ assert(!c3_sched_bridge_admit(&bridge,C3_SCHED_SCAN,2,&request,0,0,0,0,0,&scan,&workspace));
+ assert(!memcmp(&bridge,&before,sizeof bridge) && scan.id==99);
+ request.start_hus=11000;
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_SCAN,2,&request,0,0,0,0,0,&scan,&workspace));
+ assert(bridge.calendar.count==2 && bridge.calendar.pending[0].id==acl.id);
+ assert(c3_sched_bridge_init(&bridge,1));
+ request.start_hus=10000;
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_SCAN,2,&request,0,0,0,0,0,&scan,&workspace));
+ before=bridge;
+ request.priority=1;
+ assert(!c3_sched_bridge_admit(&bridge,C3_SCHED_ACL,1,&request,0,0,100,0,0,&acl,&workspace));
+ assert(!memcmp(&bridge,&before,sizeof bridge));
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_ACL,1,&request,0,0,0,0,0,&acl,&workspace));
+ assert(bridge.calendar.count==1 && bridge.calendar.pending[0].id==acl.id);
+ assert(bridge.calendar.cancel_count==1 && bridge.calendar.canceled[0].id==scan.id);
+ assert(c3_sched_bridge_init(&bridge,1));
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_SCAN,2,&request,0,0,0,0,0,&scan,&workspace));
+ c3_sched_key_t prepared;
+ assert(c3_sched_bridge_prepare(&bridge,16,0,0,&prepared,&workspace));
+ assert(prepared.id==scan.id);
+ request.priority=255;
+ before=bridge;
+ assert(!c3_sched_bridge_admit(&bridge,C3_SCHED_BIS,1,&request,0,0,0,0,0,&acl,&workspace));
+ assert(!memcmp(&bridge,&before,sizeof bridge));
+ assert(c3_sched_bridge_receipt(&bridge,scan,C3_SCHED_START_CONFIRMED,&workspace));
+ assert(c3_sched_bridge_receipt(&bridge,scan,C3_SCHED_ARBITER_REMOVED,&workspace));
+ assert(c3_sched_bridge_detach_programmer(&bridge,scan,&workspace));
+ before=bridge;
+ assert(!c3_sched_bridge_admit(&bridge,C3_SCHED_BIS,1,&request,0,0,0,0,0,&acl,&workspace));
+ assert(!memcmp(&bridge,&before,sizeof bridge));
+ assert(c3_sched_bridge_receipt(&bridge,scan,C3_SCHED_PROGRAM_RETIRED,&workspace));
+ assert(c3_sched_bridge_admit(&bridge,C3_SCHED_BIS,1,&request,0,0,0,0,0,&acl,&workspace));
+ puts("scan reservation protection: PASS");
+}
+int main(void){admission();scan_reservation_protection();lifecycle();cancellation_dispatch();management();captured_rx_contract();overlapping_programs();native_remove();cancellation_reinsert();admission_while_active();return 0;}

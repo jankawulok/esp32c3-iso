@@ -23,3 +23,7 @@ bool c3_sched_entry_catalog_decode(const uint32_t *,size_t,c3_sched_entry_catalo
  * addresses may not yet be bound; never install on this result alone. Caller
  * supplies distinct ordinary DRAM output, not native table/global storage. */
 bool c3_sched_entry_catalog_native_collect(c3_sched_entry_catalog_t *);
+/* Task-only discovery for the pinned ROM profile. This reads the hook bytes
+ * and preserves its address. A matching catalog does not qualify activation. */
+bool c3_sched_entry_catalog_native_collect_rom(c3_sched_entry_catalog_t *,
+ const c3_sched_entry_catalog_t *original);

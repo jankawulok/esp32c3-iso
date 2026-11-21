@@ -21,6 +21,9 @@ static bool config_valid(const c3_sched_route_handoff_t *s,const c3_sched_route_
   if((uintptr_t)p[i]%a[i])return false;
   for(unsigned j=0;j<i;j++)if(overlap(p[i],n[i],p[j],n[j]))return false;
  }
+ if(c->preserve_rom_hook)
+  return c3_sched_route_bundle_verify_rom(c->baseline->words,C3_SCHED_ROUTE_IMAGE_WORDS,
+    c->expected,c->replacement,c->bundle);
  return c3_sched_route_bundle_verify(c->baseline->words,C3_SCHED_ROUTE_IMAGE_WORDS,c->expected,c->replacement,c->bundle);
 }
 bool c3_sched_route_handoff_prepare(c3_sched_route_handoff_t *s,const c3_sched_route_handoff_config_t *c)
@@ -41,7 +44,8 @@ static bool unchanged(const c3_sched_route_handoff_t *s,
   live->baseline==saved->baseline&&live->expected==saved->expected&&
   live->replacement==saved->replacement&&live->bundle==saved->bundle&&
   live->original_table==saved->original_table&&live->replacement_table==saved->replacement_table&&
-  live->generation==saved->generation&&live->driver.context==saved->driver.context&&
+  live->generation==saved->generation&&live->preserve_rom_hook==saved->preserve_rom_hook&&
+  live->driver.context==saved->driver.context&&
   live->driver.qualify==saved->driver.qualify&&live->driver.read==saved->driver.read&&
   live->driver.publish==saved->driver.publish&&live->driver.activate==saved->driver.activate;
 }
@@ -74,6 +78,7 @@ c3_sched_route_result_t c3_sched_route_handoff_run(c3_sched_route_handoff_t *s)
     !c->driver.qualify(c->driver.context,C3_ROUTE_AFTER_STORE,c->generation)||
     !unchanged(s,c,C3_ROUTE_UNCERTAIN)||
     !read_matches(s,c,c->replacement_table,&c->bundle->image,C3_ROUTE_UNCERTAIN)||!config_valid(s,c)) {
+  s->install_abort_pending=true;
   s->config=saved;s->state=C3_ROUTE_UNCERTAIN;s->busy=false;return C3_ROUTE_UNCONFIRMED;
  }
  s->state=C3_ROUTE_INSTALLED;s->busy=false;return C3_ROUTE_CONFIRMED;
@@ -108,4 +113,30 @@ c3_sched_route_result_t c3_sched_route_handoff_retire(
   s->config=saved;s->state=C3_ROUTE_UNCERTAIN;s->busy=false;return C3_ROUTE_UNCONFIRMED;
  }
  s->state=C3_ROUTE_RETIRED;s->busy=false;return C3_ROUTE_CONFIRMED;
+}
+
+c3_sched_route_result_t c3_sched_route_handoff_abort_install(c3_sched_route_handoff_t *s)
+{
+ if(!s||s->busy||s->state!=C3_ROUTE_UNCERTAIN||!s->install_abort_pending||
+    !config_valid(s,&s->config))
+  return C3_ROUTE_REFUSED;
+ const c3_sched_route_handoff_config_t saved=s->config;
+ const c3_sched_route_handoff_config_t *c=&saved;
+ void *context=c->driver.context;
+ s->busy=true;
+ s->install_abort_pending=false;
+ bool restored=c->driver.qualify(context,C3_ROUTE_BEFORE_ABORT,c->generation)&&
+  unchanged(s,c,C3_ROUTE_UNCERTAIN)&&
+  read_matches(s,c,c->replacement_table,&c->bundle->image,C3_ROUTE_UNCERTAIN)&&
+  config_valid(s,c)&&
+  c->driver.publish(context,c->replacement_table,c->original_table)&&
+  unchanged(s,c,C3_ROUTE_UNCERTAIN)&&
+  read_matches(s,c,c->original_table,c->baseline,C3_ROUTE_UNCERTAIN)&&
+  c->driver.qualify(context,C3_ROUTE_AFTER_ABORT,c->generation)&&
+  unchanged(s,c,C3_ROUTE_UNCERTAIN)&&
+  read_matches(s,c,c->original_table,c->baseline,C3_ROUTE_UNCERTAIN)&&config_valid(s,c);
+ s->config=saved;
+ s->state=restored?C3_ROUTE_RETIRED:C3_ROUTE_UNCERTAIN;
+ s->busy=false;
+ return restored?C3_ROUTE_CONFIRMED:C3_ROUTE_UNCONFIRMED;
 }

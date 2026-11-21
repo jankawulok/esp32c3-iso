@@ -56,6 +56,9 @@ extern uintptr_t __real_r_lld_con_frm_cbk(uintptr_t arg0,
                                           uintptr_t arg2);
 extern uintptr_t __real_r_lld_con_tx_prog(uintptr_t link_id);
 extern uintptr_t __real_r_lld_con_rx(uintptr_t link_id);
+/* The ROM frame callback loads this same table slot for status 0/1. Capture
+ * its live target only on those statuses, without modifying the table. */
+extern uintptr_t *r_ip_funcs_p;
 /* sch_arb.o passes its computed coarse/fine HUS deadline in a0/a1 to the
  * modules_funcs slot relocated as r_rwip_timer_hus_set. The caller does not
  * consume a return value. This local shim records the raw arguments only. */
@@ -100,8 +103,25 @@ typedef struct {
     uint32_t arg0_raw;
     uint32_t arg1_raw;
     uint32_t arg2_raw;
+    uint32_t table_base_raw;
+    uint32_t hook_target_raw;
     uint32_t return_a0_raw;
 } frame_record_t;
+
+/* The ordinary frame ring is intentionally small and can overflow under an
+ * ACL connection. Keep loss-resistant aggregate observations outside it so
+ * rare raw statuses (especially 1) are not hidden by ring pressure. These
+ * fields are diagnostic only; no callback argument or controller state is
+ * changed. The target/result fields are independent snapshots, not a
+ * multiword atomic transaction. */
+typedef struct {
+    atomic_uint status_count[3]; /* raw 0, raw 1, all other raw values */
+    atomic_uint last_arg0[2];
+    atomic_uint last_arg1[2];
+    atomic_uint last_table_base[2];
+    atomic_uint last_target[2];
+    atomic_uint last_return[2];
+} frame_status_observation_t;
 
 typedef struct {
     uint32_t link_id_raw;
@@ -152,13 +172,21 @@ typedef struct {
 typedef struct {
     uint32_t pointer_raw;
     uint32_t input_words[5];
+    uint32_t sequence;
+    uint8_t slot, producer_after, count_before, count_after;
+    bool published;
     uint32_t return_a0_raw;
 } program_record_t;
+static DRAM_ATTR uint32_t s_program_sequence;
+static DRAM_ATTR uint32_t s_program_slot_sequence[16];
 #endif
 
 typedef struct {
     uint32_t arg0_raw;
     uint32_t return_a0_raw;
+    uint8_t slot, consumer_after, count_before, count_after;
+    bool head_retired;
+    uint32_t sequence;
 } program_isr_record_t;
 
 #if CONFIG_C3_CIS_RE_ARB_REMOVE_TRACE
@@ -215,6 +243,7 @@ typedef struct {
 } trace_ring_t;
 
 static const char *TAG = "c3_acl_trace";
+static DRAM_ATTR frame_status_observation_t s_frame_status_observation;
 static DRAM_ATTR trace_ring_t s_event_start_ring;
 static DRAM_ATTR trace_ring_t s_frame_ring;
 static DRAM_ATTR trace_ring_t s_tx_ring;
@@ -225,6 +254,7 @@ _Static_assert(sizeof(trace_record_t) == 48u, "Keep trace records fixed");
 #endif
 static DRAM_ATTR trace_ring_t s_hus_timer_ring;
 static DRAM_ATTR trace_ring_t s_arb_insert_ring;
+static DRAM_ATTR _Atomic uint32_t s_insert_forwarder_calls;
 #if CONFIG_C3_CIS_RE_PROGRAM_TRACE
 static DRAM_ATTR trace_ring_t s_program_ring;
 #endif
@@ -327,15 +357,46 @@ __wrap_r_lld_con_frm_cbk(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2)
 {
     EPOCH_BEGIN();
     ORDER(3u,arg1,arg2);
+    uintptr_t table_base = 0u;
+    uintptr_t hook_target = 0u;
+    if (arg2 <= 1u && r_ip_funcs_p != NULL) {
+        table_base = (uintptr_t)r_ip_funcs_p;
+        hook_target = *(volatile const uintptr_t *)
+            (table_base + 0x860u);
+    }
     uintptr_t result = __real_r_lld_con_frm_cbk(arg0, arg1, arg2);
     BUDGET_FRAME(arg0,arg1,arg2);
     ORDER(4u,arg1,arg2);
     EPOCH_END();
+
+    UBaseType_t irq_level = portSET_INTERRUPT_MASK_FROM_ISR();
+    if (arg2 <= 1u) {
+        const unsigned status = (unsigned)arg2;
+        atomic_store_explicit(&s_frame_status_observation.last_arg0[status],
+                              (unsigned)arg0, memory_order_relaxed);
+        atomic_store_explicit(&s_frame_status_observation.last_arg1[status],
+                              (unsigned)arg1, memory_order_relaxed);
+        atomic_store_explicit(&s_frame_status_observation.last_table_base[status],
+                              (unsigned)table_base, memory_order_relaxed);
+        atomic_store_explicit(&s_frame_status_observation.last_target[status],
+                              (unsigned)hook_target, memory_order_relaxed);
+        atomic_store_explicit(&s_frame_status_observation.last_return[status],
+                              (unsigned)result, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s_frame_status_observation.status_count[status],
+                                  1u, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&s_frame_status_observation.status_count[2],
+                                  1u, memory_order_relaxed);
+    }
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(irq_level);
+
     trace_record_t record = {0};
 
     record.frame.arg0_raw = (uint32_t)arg0;
     record.frame.arg1_raw = (uint32_t)arg1;
     record.frame.arg2_raw = (uint32_t)arg2;
+    record.frame.table_base_raw = (uint32_t)table_base;
+    record.frame.hook_target_raw = (uint32_t)hook_target;
     record.frame.return_a0_raw = (uint32_t)result;
     ring_push(&s_frame_ring, &record);
     return result;
@@ -528,6 +589,24 @@ __wrap_r_sch_arb_insert(uintptr_t candidate_raw)
     return result;
 }
 
+/* Diagnostic replacement entry for one live IP-table route. Keep this
+ * intentionally narrow: it records reachability and forwards the original
+ * raw candidate/result without changing arbitration or object contents. */
+IRAM_ATTR uintptr_t
+c3_acl_trace_insert_forwarder(uintptr_t candidate_raw)
+{
+    atomic_fetch_add_explicit(&s_insert_forwarder_calls, 1u,
+                              memory_order_relaxed);
+    return __real_r_sch_arb_insert(candidate_raw);
+}
+
+uint32_t
+c3_acl_trace_insert_forwarder_calls(void)
+{
+    return atomic_load_explicit(&s_insert_forwarder_calls,
+                                memory_order_relaxed);
+}
+
 #if CONFIG_C3_CIS_RE_PROGRAM_TRACE
 IRAM_ATTR uintptr_t
 __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
@@ -541,8 +620,30 @@ __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
             record.program.input_words[i] = words[i];
         }
     }
+    extern uint8_t sch_prog_env[];
+    const volatile uint8_t *queue = sch_prog_env;
+    const uint8_t consumer = queue[256];
+    const uint8_t slot = queue[257];
+    const uint8_t count = queue[258];
+    const uint8_t valid = slot < 16u ? queue[16u * slot + 12u] : UINT8_MAX;
     uintptr_t result = __real_r_sch_prog_push(descriptor_raw);
     record.program.return_a0_raw = (uint32_t)result;
+    record.program.slot = slot;
+    record.program.producer_after = queue[257];
+    record.program.count_before = count;
+    record.program.count_after = queue[258];
+    record.program.published = slot < 16u && count < 16u && valid == 0u &&
+        queue[256] == consumer && record.program.producer_after == ((slot + 1u) & 15u) &&
+        record.program.count_after == count + 1u && queue[16u * slot + 12u] == 1u;
+    if (record.program.published) {
+        if (++s_program_sequence == 0u) {
+            ++s_program_sequence;
+        }
+        record.program.sequence = s_program_sequence;
+        s_program_slot_sequence[slot] = s_program_sequence;
+    } else if (slot < 16u && valid == 0u) {
+        s_program_slot_sequence[slot] = 0;
+    }
     ring_push(&s_program_ring, &record);
     return result;
 }
@@ -585,8 +686,35 @@ __wrap_r_sch_prog_skip_isr(uintptr_t arg0_raw)
 IRAM_ATTR uintptr_t
 __wrap_r_sch_prog_end_isr_hack(uintptr_t arg0_raw)
 {
+#if CONFIG_C3_CIS_RE_PROGRAM_TRACE
+    extern uint8_t sch_prog_env[];
+    const volatile uint8_t *queue = sch_prog_env;
+    const uint8_t slot = queue[256], producer = queue[257], count = queue[258];
+    const uint8_t valid = slot < 16u ? queue[16u * slot + 12u] : UINT8_MAX;
+    const uint32_t sequence = slot < 16u && valid == 1u
+        ? s_program_slot_sequence[slot] : 0;
+    const uintptr_t result = __real_r_sch_prog_end_isr_hack(arg0_raw);
+    trace_record_t record = {0};
+    program_isr_record_t *end = &record.program_isr;
+    end->arg0_raw = arg0_raw;
+    end->return_a0_raw = result;
+    end->slot = slot;
+    end->consumer_after = queue[256];
+    end->count_before = count;
+    end->count_after = queue[258];
+    end->head_retired = slot < 16u && count > 0u && count <= 16u && valid == 1u &&
+        queue[257] == producer && end->consumer_after == ((slot + 1u) & 15u) &&
+        end->count_after == count - 1u && queue[16u * slot + 12u] == 0u;
+    if (end->head_retired && s_program_slot_sequence[slot] == sequence) {
+        end->sequence = sequence;
+        s_program_slot_sequence[slot] = 0;
+    }
+    ring_push(&s_prog_end_isr_ring, &record);
+    return result;
+#else
     return trace_program_isr(arg0_raw, __real_r_sch_prog_end_isr_hack,
                              &s_prog_end_isr_ring);
+#endif
 }
 
 #if CONFIG_C3_CIS_RE_ARB_REMOVE_TRACE
@@ -808,6 +936,21 @@ drain_records(trace_window_t *window)
 static void
 log_window(const trace_window_t *window)
 {
+    ESP_LOGI(TAG,
+             "frame_status raw0=%u last=(%08x,%08x,%08x,%08x,%08x) raw1=%u last=(%08x,%08x,%08x,%08x,%08x) other=%u",
+             atomic_load_explicit(&s_frame_status_observation.status_count[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_arg0[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_arg1[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_table_base[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_target[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_return[0], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.status_count[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_arg0[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_arg1[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_table_base[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_target[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.last_return[1], memory_order_relaxed),
+             atomic_load_explicit(&s_frame_status_observation.status_count[2], memory_order_relaxed));
 #if CONFIG_C3_CIS_RE_TX_STATE_TRACE
     /* Focused task-side summaries reduce time spent printing unrelated
      * arbiter records while the consumer needs to drain frame/TX rings. */
@@ -875,9 +1018,10 @@ log_window(const trace_window_t *window)
     if (window->frame_count != 0u) {
         const frame_record_t *frame = &window->last_frame;
         ESP_LOGI(TAG,
-                 "frame_cb n=%" PRIu32 " last=(%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 ")->%08" PRIx32,
+                 "frame_cb n=%" PRIu32 " last=(%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 ") table=%08" PRIx32 " hook=%08" PRIx32 " ->%08" PRIx32,
                  window->frame_count, frame->arg0_raw, frame->arg1_raw,
-                 frame->arg2_raw, frame->return_a0_raw);
+                 frame->arg2_raw, frame->table_base_raw, frame->hook_target_raw,
+                 frame->return_a0_raw);
     }
     if (window->tx_count != 0u) {
         ESP_LOGI(TAG, "tx_prog n=%" PRIu32 " link_id=%" PRIu32 " return_a0=%08" PRIx32,
@@ -941,11 +1085,13 @@ log_window(const trace_window_t *window)
     if (window->program_count != 0u) {
         const program_record_t *program = &window->last_program;
         ESP_LOGI(TAG,
-                 "program_push n=%u ptr=%08x words=%08x/%08x/%08x/%08x/%08x ret=%08x drops=%u",
+                 "program_push n=%u ptr=%08x words=%08x/%08x/%08x/%08x/%08x ret=%08x slot=%u producer=%u count=%u->%u published=%u seq=%" PRIu32 " drops=%u",
                  (unsigned)window->program_count, (unsigned)program->pointer_raw,
                  (unsigned)program->input_words[0], (unsigned)program->input_words[1],
                  (unsigned)program->input_words[2], (unsigned)program->input_words[3],
                  (unsigned)program->input_words[4], (unsigned)program->return_a0_raw,
+                 program->slot, program->producer_after, program->count_before,
+                 program->count_after, program->published, program->sequence,
                  (unsigned)atomic_load_explicit(&s_program_ring.dropped,
                                                 memory_order_relaxed));
     }
@@ -969,6 +1115,12 @@ log_window(const trace_window_t *window)
         ESP_LOGI(TAG, "program_end_isr n=%" PRIu32 " arg0=%08" PRIx32 " ret=%08" PRIx32,
                  window->prog_end_isr_count, window->last_prog_end_isr.arg0_raw,
                  window->last_prog_end_isr.return_a0_raw);
+#if CONFIG_C3_CIS_RE_PROGRAM_TRACE
+        const program_isr_record_t *end = &window->last_prog_end_isr;
+        ESP_LOGI(TAG, "program_end_queue slot=%u consumer=%u count=%u->%u head_retired=%u seq=%" PRIu32,
+                 end->slot, end->consumer_after, end->count_before,
+                 end->count_after, end->head_retired, end->sequence);
+#endif
     }
 #if CONFIG_C3_CIS_RE_ARB_REMOVE_TRACE
     if (window->arb_remove_count != 0u) {

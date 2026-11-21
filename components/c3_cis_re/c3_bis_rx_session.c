@@ -1,5 +1,9 @@
 #include "c3_bis_rx_loop.h"
 #include "c3_bis_receiver.h"
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+#include "c3_radio_callback_probe.h"
+#include "esp_log.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 bool c3_bis_rx_session_run(const c3_bis_rx_loop_hooks_t *hooks,void *context,
@@ -20,5 +24,10 @@ bool c3_bis_rx_session_run(const c3_bis_rx_loop_hooks_t *hooks,void *context,
     out->stage=C3_BIS_RX_SESSION_FINISH;
     if(!c3_bis_rx_finish(stats,consume,&out->finish))return false;
     out->stage=C3_BIS_RX_SESSION_CLEAN;
+#if C3_CIS_RE_SPLIT_RESERVATIONS
+    c3_radio_callback_probe_control_log();
+    c3_radio_callback_probe_queue_log();
+    ESP_LOGI("c3_bis_rx_loop","RX session cleanup receipt: clean=1");
+#endif
     return true;
 }

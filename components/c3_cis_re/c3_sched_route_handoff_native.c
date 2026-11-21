@@ -8,6 +8,8 @@
 #include "freertos/portmacro.h"
 #include "riscv/csr.h"
 extern uintptr_t *r_ip_funcs_p,*r_modules_funcs_p;
+/* Declaration matches the pinned ESP-IDF controller bt.c. */
+extern bool btdm_power_state_active(void);
 _Static_assert(sizeof(uintptr_t)==4,"Pinned C3 publication word");
 _Static_assert(offsetof(c3_sched_route_bundle_t,image)==0,"Owned bundle image address");
 static bool native_qualify(void *,c3_sched_route_stage_t,uint32_t);
@@ -53,9 +55,20 @@ static bool native_timers(const c3_sched_engine_t *engine)
  return c3_sched_timer_owner_matches(&engine->hs_owner,engine->hs_owner.epoch,C3_TIMER_NATIVE)&&
   c3_sched_timer_owner_matches(&engine->hus_owner,engine->hus_owner.epoch,C3_TIMER_NATIVE);
 }
+static bool providers_unchanged(const c3_sched_route_handoff_native_t *s)
+{
+ const c3_sched_route_native_providers_t *p=&s->prepared_providers;
+ return s->context==p->context&&s->bindings_context==p->bindings_context&&
+  s->bootstrap==p->bootstrap&&s->engine==p->engine&&s->qualify==p->qualify&&
+  s->qualify_rom_hook==p->qualify_rom_hook&&s->timer_evidence==p->timer_evidence&&
+  s->prepare_bindings==p->prepare_bindings;
+}
 static bool ready(const c3_sched_route_handoff_native_t *s)
 {
- if(!(memory(s)&&s->prepared&&!(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&task()&&
+ if(!(memory(s)&&s->prepared&&providers_unchanged(s)&&!(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&task()&&
+  esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_ENABLED&&btdm_power_state_active()&&
+  s->transaction.config.preserve_rom_hook==s->bootstrap->preserve_rom_hook&&
+  (!s->transaction.config.preserve_rom_hook||executable((uintptr_t)s->qualify_rom_hook))&&
   s->transaction.config.driver.context==s&&s->transaction.config.driver.qualify==native_qualify&&
   s->transaction.config.driver.read==native_read&&s->transaction.config.driver.publish==native_publish&&
   s->transaction.config.driver.activate==native_activate&&
@@ -85,12 +98,84 @@ static bool timer_proof(c3_sched_route_handoff_native_t *s,bool after,
  return true;
 }
 
+static bool stock_image_matches(const c3_sched_route_handoff_config_t *c)
+{
+ const volatile uint32_t *stock=(const volatile uint32_t *)(uintptr_t)c->original_table;
+ for(unsigned i=0;i<C3_SCHED_ROUTE_IMAGE_WORDS;i++)
+  if(stock[i]!=c->baseline->words[i])return false;
+ return true;
+}
+
+static bool abortable(const c3_sched_route_handoff_native_t *s)
+{
+ return s->store_attempted&&!s->activated&&!s->timers_transferred&&
+  !s->bindings_prepare_started&&!s->bindings_prepare_completed&&!s->bootstrap->attempted&&
+  native_timers(s->engine);
+}
+
+static bool native_deactivate(void *p,uint32_t generation)
+{
+ c3_sched_route_handoff_native_t *s=p;
+ if(!ready(s)||!s->retiring||!s->activated||!s->timers_transferred||!s->timers_staged||
+    generation!=s->transaction.config.generation||
+    s->engine->hs_owner.ticket!=s->timer_tickets[0].ticket-1u||
+    s->engine->hus_owner.ticket!=s->timer_tickets[1].ticket-1u)return false;
+ return c3_sched_entry_bootstrap_release(s->bootstrap,s->engine,s->retirement_proof)&&ready(s);
+}
+
 static bool native_qualify(void *p,c3_sched_route_stage_t stage,uint32_t generation)
 {
  c3_sched_route_handoff_native_t *s=p;
  if(!ready(s)||(stage==C3_ROUTE_AFTER_STORE&&!s->activated)||
     s->transaction.config.generation!=generation||
-    !s->qualify(s->context,stage,s->engine,generation)||!ready(s))return false;
+    !s->qualify(s->context,stage,s->engine,generation)||!ready(s)||
+    (s->transaction.config.preserve_rom_hook&&
+     (!s->qualify_rom_hook(s->context,stage,generation)||!ready(s))))return false;
+ if(stage==C3_ROUTE_BEFORE_ABORT||stage==C3_ROUTE_AFTER_ABORT) {
+  c3_sched_route_timer_evidence_t evidence={0};
+  c3_sched_timer_owner_t hs=s->engine->hs_owner,hus=s->engine->hus_owner;
+  c3_sched_timer_ticket_t tickets[2];
+  return abortable(s)&&stock_image_matches(&s->transaction.config)&&
+   (stage==C3_ROUTE_AFTER_ABORT?s->restore_attempted:!s->restore_attempted)&&
+   timer_proof(s,stage==C3_ROUTE_BEFORE_ABORT,&evidence)&&
+   c3_sched_timer_pair_begin(&hs,&hus,C3_TIMER_COMPONENT,evidence.quiescence,tickets);
+ }
+ if(stage==C3_ROUTE_BEFORE_RETIRE) {
+  c3_sched_program_guard_t *program=s->bootstrap->program;
+  c3_sched_route_timer_evidence_t evidence={0};
+  s->timers_staged=false;
+  if(!s->retiring||!s->activated||!s->timers_transferred||
+     !stock_image_matches(&s->transaction.config)||!range(program,sizeof *program)||
+     !range(program->capture,sizeof *program->capture)||program->capture->binding.engine!=s->engine||
+     !c3_sched_program_capture_native_observe_empty(program->capture)||!ready(s)||
+     !timer_proof(s,true,&evidence))return false;
+  s->staged_timers[0]=s->engine->hs_owner;
+  s->staged_timers[1]=s->engine->hus_owner;
+  if(!c3_sched_timer_pair_begin(&s->staged_timers[0],&s->staged_timers[1],
+     C3_TIMER_NATIVE,evidence.quiescence,s->timer_tickets))return false;
+  s->retirement_proof[0]=evidence.quiescence[0];
+  s->retirement_proof[1]=evidence.quiescence[1];
+  s->timers_staged=true;
+  return true;
+ }
+ if(stage==C3_ROUTE_AFTER_RESTORE) {
+  c3_sched_route_timer_evidence_t evidence={0};
+  /* The transaction has already verified the entire restored image. */
+  if(!s->retiring||!s->restore_attempted||!s->timers_staged||
+     current()!=s->transaction.config.original_table||
+     !timer_proof(s,false,&evidence)||
+     s->engine->hs_owner.ticket!=s->timer_tickets[0].ticket-1u||
+     s->engine->hus_owner.ticket!=s->timer_tickets[1].ticket-1u||
+     !c3_sched_timer_pair_complete(&s->staged_timers[0],&s->staged_timers[1],
+      s->timer_tickets,evidence.quiescence,true))return false;
+  s->engine->hs_owner=s->staged_timers[0];
+  s->engine->hus_owner=s->staged_timers[1];
+  s->hs_epoch=s->engine->hs_owner.epoch;
+  s->hus_epoch=s->engine->hus_owner.epoch;
+  s->timers_transferred=false;
+  s->activated=false;
+  return ready(s);
+ }
  if(stage==C3_ROUTE_BEFORE_READ)s->timers_staged=false;
  if(stage==C3_ROUTE_BEFORE_STORE) {
   c3_sched_route_timer_evidence_t evidence={0};
@@ -120,9 +205,21 @@ static bool native_read(void *p,uint32_t *table,c3_sched_route_image_t *image)
 static bool native_publish(void *p,uint32_t expected,uint32_t replacement)
 {
  c3_sched_route_handoff_native_t *s=p;
- if(!ready(s)||!s->timers_staged||s->store_attempted||expected!=s->transaction.config.original_table||
-    replacement!=s->transaction.config.replacement_table||current()!=expected)return false;
- s->store_attempted=true;
+ const c3_sched_route_handoff_config_t *c=&s->transaction.config;
+ if(!ready(s)||!s->timers_staged||current()!=expected)return false;
+ if(s->retiring) {
+  if(!s->activated||!s->timers_transferred||s->restore_attempted||
+     expected!=c->replacement_table||replacement!=c->original_table||
+     s->bootstrap->complete||s->bootstrap->release_completed!=C3_BOOTSTRAP_REMOVE||
+     !stock_image_matches(c))return false;
+  s->restore_attempted=true;
+ } else if(expected==c->replacement_table&&replacement==c->original_table) {
+  if(!abortable(s)||s->restore_attempted||!stock_image_matches(c))return false;
+  s->restore_attempted=true;
+ } else {
+  if(s->store_attempted||expected!=c->original_table||replacement!=c->replacement_table)return false;
+  s->store_attempted=true;
+ }
  __asm__ volatile("fence rw,rw":::"memory");
  *(uintptr_t *volatile *)&r_ip_funcs_p=(uintptr_t *)(uintptr_t)replacement;
  __asm__ volatile("fence rw,rw":::"memory");
@@ -164,16 +261,26 @@ bool c3_sched_route_handoff_native_prepare(c3_sched_route_handoff_native_t *s,
     s->bindings_prepare_started||s->bindings_prepare_completed)return false;
  c3_sched_route_handoff_config_t c={.baseline=baseline,.expected=expected,.replacement=replacement,
   .bundle=bundle,.original_table=original,.replacement_table=(uint32_t)(uintptr_t)bundle,
-  .generation=s->engine->bridge.events.generation,.driver={s,native_qualify,native_read,native_publish,native_activate}};
+  .generation=s->engine->bridge.events.generation,.preserve_rom_hook=s->bootstrap->preserve_rom_hook,
+  .driver={s,native_qualify,native_read,native_publish,native_activate}};
  /* image is first member, but validate the actual named member address too. */
- if(!regions(s,&c)||!c3_sched_entry_catalog_native_collect(&s->discovered))return false;
+ if(!regions(s,&c))return false;
+ if(c.preserve_rom_hook) {
+  if(!executable((uintptr_t)s->qualify_rom_hook)||
+     !c3_sched_entry_catalog_native_collect_rom(&s->discovered,expected))return false;
+ } else if(!c3_sched_entry_catalog_native_collect(&s->discovered))return false;
  for(unsigned i=0;i<C3_SCHED_ROUTE_IMAGE_REQUIRED;i++)
   if(s->discovered.core[i].target!=replacement->core[i].target||s->discovered.core[i].offset!=replacement->core[i].offset)return false;
  for(unsigned i=0;i<C3_SCHED_ENTRY_PROGRAMMER_COUNT;i++)
   if(s->discovered.programmer[i].target!=replacement->programmer[i].target||s->discovered.programmer[i].offset!=replacement->programmer[i].offset)return false;
  if(!c3_sched_route_handoff_prepare(&s->transaction,&c))return false;
  s->hs_epoch=s->engine->hs_owner.epoch;s->hus_epoch=s->engine->hus_owner.epoch;
- s->modules=(uintptr_t)*(uintptr_t *volatile *)&r_modules_funcs_p;s->prepared=true;return true;
+ s->modules=(uintptr_t)*(uintptr_t *volatile *)&r_modules_funcs_p;
+ s->prepared_providers=(c3_sched_route_native_providers_t){
+  .context=s->context,.bindings_context=s->bindings_context,.bootstrap=s->bootstrap,
+  .engine=s->engine,.qualify=s->qualify,.qualify_rom_hook=s->qualify_rom_hook,
+  .timer_evidence=s->timer_evidence,.prepare_bindings=s->prepare_bindings};
+ s->prepared=true;return true;
 }
 bool c3_sched_route_handoff_native_install(c3_sched_route_handoff_native_t *s)
 {
@@ -181,6 +288,9 @@ bool c3_sched_route_handoff_native_install(c3_sched_route_handoff_native_t *s)
  c3_sched_engine_t *engine=s->engine;
  unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);__asm__ volatile("":::"memory");
  c3_sched_route_result_t result=ready(s)?c3_sched_route_handoff_run(&s->transaction):C3_ROUTE_REFUSED;
+ if(result==C3_ROUTE_UNCONFIRMED&&abortable(s)&&
+    c3_sched_route_handoff_abort_install(&s->transaction)==C3_ROUTE_CONFIRMED)
+  result=C3_ROUTE_REFUSED;
  if(result==C3_ROUTE_UNCONFIRMED) {
   s->uncertain=true;engine->fault=true;engine->hs_owner.uncertain=true;engine->hus_owner.uncertain=true;
   __builtin_trap(); /* never resume or roll back an unconfirmed publication */
@@ -188,10 +298,46 @@ bool c3_sched_route_handoff_native_install(c3_sched_route_handoff_native_t *s)
  __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");
  return result==C3_ROUTE_CONFIRMED;
 }
+bool c3_sched_route_handoff_native_retire(c3_sched_route_handoff_native_t *s)
+{
+ if(!task()||!memory(s)||!s->prepared||!s->activated||s->retiring||
+    s->restore_attempted||s->transaction.state!=C3_ROUTE_INSTALLED)return false;
+ unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);__asm__ volatile("":::"memory");
+ s->retiring=true;
+ c3_sched_route_result_t result=ready(s)?
+  c3_sched_route_handoff_retire(&s->transaction,native_deactivate):C3_ROUTE_REFUSED;
+ if(result==C3_ROUTE_UNCONFIRMED) {
+  s->uncertain=true;s->engine->fault=true;
+  s->engine->hs_owner.uncertain=true;s->engine->hus_owner.uncertain=true;
+  __builtin_trap();
+ }
+ s->retiring=false;
+ __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");
+ return result==C3_ROUTE_CONFIRMED;
+}
+
+bool c3_sched_route_handoff_native_can_disable(c3_sched_route_handoff_native_t *s)
+{
+ if(!task()||!memory(s)||!(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    esp_bt_controller_get_status()!=ESP_BT_CONTROLLER_STATUS_ENABLED)return false;
+ unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+ __asm__ volatile("":::"memory");
+ bool ok=ready(s)&&!s->transaction.busy&&!s->retiring&&!s->activated&&!s->timers_transferred&&
+  s->transaction.state==C3_ROUTE_RETIRED&&s->restore_attempted&&
+  current()==s->transaction.config.original_table&&stock_image_matches(&s->transaction.config)&&
+  current()==s->transaction.config.original_table;
+ __asm__ volatile("":::"memory");
+ RV_SET_CSR(mstatus,saved&MSTATUS_MIE);
+ __asm__ volatile("":::"memory");
+ return ok;
+}
+
 #else
 bool c3_sched_route_handoff_native_prepare(c3_sched_route_handoff_native_t *s,
  const c3_sched_route_image_t *baseline,uint32_t original,const c3_sched_entry_catalog_t *expected,
  const c3_sched_entry_catalog_t *replacement,const c3_sched_route_bundle_t *bundle)
 {(void)s;(void)baseline;(void)original;(void)expected;(void)replacement;(void)bundle;return false;}
 bool c3_sched_route_handoff_native_install(c3_sched_route_handoff_native_t *s){(void)s;return false;}
+bool c3_sched_route_handoff_native_retire(c3_sched_route_handoff_native_t *s){(void)s;return false;}
+bool c3_sched_route_handoff_native_can_disable(c3_sched_route_handoff_native_t *s){(void)s;return false;}
 #endif

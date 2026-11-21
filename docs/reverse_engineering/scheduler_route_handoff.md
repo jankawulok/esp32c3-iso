@@ -289,3 +289,138 @@ matching idle binding, with MIE clear and the component still holding both
 timer epochs. An armed, busy or uncertain guard cannot be released. The
 caller must hold producer exclusion across release and stock-route readback.
 The released context remains pinned and cannot be rebound.
+
+### Reverse-order entry release
+
+The six remaining entry binders now provide an idle-only, one-shot release.
+A release requires the matching private singleton, component timer ownership,
+no modeled work, MIE clear and caller-held producer exclusion. Each binding
+stays allocated and cannot be rebound. A fully activated bootstrap releases
+runtime, programmer, init, alarm, plan, slice, insert and remove in that order.
+It records the last release attempted and completed so an interrupted sequence
+does not silently retry or authorize teardown. A partially activated bootstrap
+requires a separate recovery path.
+
+All seven changed C sources compiled for RV32 with the scheduler feature
+defines enabled. The bootstrap is still awaiting integration with native stock
+pointer restoration and timer ownership return. No hardware run in this pass.
+
+### Native retirement wiring
+
+The opt-in task entry now runs the retirement transaction under saved MIE
+and caller-held producer exclusion. It checks the inactive stock image
+before deactivation and again before the reverse pointer store. It samples
+both disabled timers, stages their ownership return on copies, and releases
+the entry bindings in reverse order. Only after the transaction verifies the
+published stock image does it take fresh timer evidence and commit the pair
+back to the native owner. The final stock-image readback precedes restoring
+MIE. Pre-mutation refusal leaves the installed route intact. Any unconfirmed
+result after deactivation begins retains storage and traps with MIE clear.
+
+The caller's lifecycle provider must qualify BEFORE_RETIRE and AFTER_RESTORE
+and hold the freeze across the entire task call. No player or stock deinit
+caller is connected. Partial activation recovery and C3 execution remain
+open.
+
+### Stock shutdown boundary
+
+**CONFIRMED** on the pinned archive and ESP-IDF controller source. Public
+disable first requests wakeup and waits for the controller to report active.
+Archive `btdm_controller_disable` queues an operation through platform +0x28
+and takes `g_rw_init_sem` through OSI +0x34 with timeout -1. Archive deinit
+queues another operation through the same platform slot and waits through
+the same semaphore interface. Neither routine is a producer freeze primitive
+for an interrupt-masked retirement transaction. Public deinit requires the
+INITED state, reached after public disable.
+
+The read-only pre-disable gate checks the native retirement receipt, restored
+timer ownership and the full live stock image while briefly masking MIE.
+It restores MIE before the caller enters stock disable. The caller must
+serialize controller lifecycle and route writers across this check and the
+subsequent disable call. The gate is not installed as a stock API wrapper.
+The independent producer-exclusion provider and partial activation recovery
+remain open. No target execution in this pass.
+
+### Controller-task exclusion candidates
+
+**CONFIRMED** on the pinned controller archive. The offload API exposes two
+slots. Register, post and process all reject indices above 1. SDK source
+assigns slot 0 to sleep/wakeup. The archive controller task registers
+`coex_schm_process` for slot 1 when its coexistence branch is taken. Posting
+uses message 13 and the controller task dispatches through platform +0x114.
+There is no spare supported offload slot for a retirement callback.
+
+**CONFIRMED**. Message 10 disables the controller interrupt through
+`r_intc_disable` at controller-task +0x1c8, calls `btdm_controller_on_reset`
+and invokes IP +0x124 with argument 2 before signaling completion. Running
+retirement after that reset would cross its captured generation and route
+ownership boundary. Message 8 calls `rw_stop` during deinit.
+
+**UNKNOWN**. A synchronous pre-reset interception could potentially provide
+controller-task serialization. It still needs evidence of a drained
+scheduler, disabled timers and sleep mirrors, and exclusion of ISR,
+coexistence and direct producers. No offload slot was overwritten and no
+reset hook was installed. The native transaction now also rechecks the
+controller ENABLED state at its readiness checks, so a lifecycle state
+change invalidates the transaction's receipts. ENABLED alone supplies no
+quiescence proof.
+
+### Pre-reset call-path audit
+
+**CONFIRMED** on the pinned archive. The reset helper has three named call
+relocations. Two are in `arch_main.o` itself, in controller messages 9
+(+0xc8) and 10 (+0x1d0). The third is in `llm_hci.o` in the HCI Reset
+handler (+0x06). The reset helper is also defined in `arch_main.o`, so GNU
+`--wrap`, which rewrites undefined references, cannot be assumed to catch
+the startup and disable calls. The archive audit now records these lifecycle
+relocations alongside scheduler routes.
+
+**CONFIRMED**. Message 9 calls reset before enabling interrupts. Message 10
+calls `r_intc_disable` first. That function dispatches OSI +0xd0 for up to two
+interrupt handles. The pinned SDK binds that slot to the wrapper for
+`esp_intr_disable`. The BLE hardware disable at IP +0x124 occurs only
+after the reset call in message 10. The pre-reset checkpoint therefore
+provides controller-task execution and masks selected interrupt handles,
+while pending timer/baseband work and direct producers still require
+independent proof. The HCI Reset path has no equivalent interrupt-disable
+step at the call site.
+
+**UNKNOWN**. A proven application-task retirement boundary may be simpler
+than intercepting all reset entrypoints. It still requires an awake
+controller, a drained host and controller, an independently confirmed
+producer freeze and raw timer/programmer readback. Keep the native route
+handoff gated. No firmware changes or target run for this audit.
+
+### Application-task retirement observations
+
+**CONFIRMED**. The SDK declares `btdm_power_state_active(void)` and uses it
+in stock disable. In the pinned archive its implementation reads
+`btdm_pwr_state` and returns whether the word is zero. Native route readiness
+now requires this awake receipt as well as ENABLED status. The receipt does
+not certify timer, IRQ or producer exclusion.
+
+The existing programmer finish-idle helper clears a prevent-sleep bit, so it
+is unsuitable for a read-only preflight. The new observe-empty helper uses
+the existing double-capture and capture-context checks, then requires a zero
+software queue count and exact engine/programmer agreement. It updates
+component capture bookkeeping only. Native retirement requires this observation before releasing bindings.
+The provider must still independently establish producer exclusion.
+
+Timer readback and staging of both return tickets now occur in the
+pre-retirement qualification. Missing readback, invalid quiescence evidence
+or an exhausted epoch rejects retirement before the first binding release.
+The release stage consumes the staged proof under the same freeze and
+checks ticket continuity. Ownership is still committed only after a full
+stock table readback and fresh timer evidence. The native source compiled
+for RV32 and the focused sanitizer transaction fixture passed.
+
+### Early install abort
+
+A one-shot abort can now restore the stock table after an unconfirmed
+installation, while the original freeze is still held. Native admission
+requires no timer owner transfer, no binding preparation or bootstrap
+attempt, awake controller state, verified replacement and stock images,
+and disabled-timer and lifecycle receipts before and after restoration.
+The completed abort permits the stock shutdown gate and refuses another
+install using the same transaction. Partial activation that changed
+ownership still traps. This path is compiled offline and has no C3 run.

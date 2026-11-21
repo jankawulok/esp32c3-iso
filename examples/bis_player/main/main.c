@@ -1039,6 +1039,13 @@ static c3_bis_timing_t rx_stream_timing;
 static c3_bis_dual_t rx_dual_router;
 static c3_bis_dual_pair_t rx_dual_pair;
 static uint32_t rx_dual_decode_errors;
+static struct {
+    int64_t pass_begin_us, last_poll_us;
+    unsigned polls, ready, max_gap_us, max_drain_us, max_decode_us;
+    unsigned first_reject_poll_age_us, first_reject_drain_us;
+    unsigned last_decode_us, first_reject_previous_decode_us;
+    bool rejected;
+} rx_dual_poll_timing;
 static void rx_decode_pair(const c3_bis_receiver_frame_t frame[2])
 {
     int64_t begin=esp_timer_get_time();
@@ -1056,6 +1063,18 @@ static void rx_decode_pair(const c3_bis_receiver_frame_t frame[2])
 }
 static void rx_dual_consume(void)
 {
+    int64_t poll_us=esp_timer_get_time();
+    if (rx_dual_poll_timing.last_poll_us) {
+        unsigned gap=(unsigned)(poll_us-rx_dual_poll_timing.last_poll_us);
+        if (gap>rx_dual_poll_timing.max_gap_us) rx_dual_poll_timing.max_gap_us=gap;
+    }
+    if (rx_dual_poll_timing.pass_begin_us) {
+        unsigned drain=(unsigned)(poll_us-rx_dual_poll_timing.pass_begin_us);
+        if (drain>rx_dual_poll_timing.max_drain_us) rx_dual_poll_timing.max_drain_us=drain;
+    }
+    rx_dual_poll_timing.last_poll_us=poll_us;
+    rx_dual_poll_timing.last_decode_us=0;
+    ++rx_dual_poll_timing.polls;
     /* One decode pair per packet-drain cycle. Catch-up must not monopolize
      * the radio owner for up to four expensive stereo decodes. */
     for(unsigned budget=0;budget<1u;budget++) {
@@ -1072,7 +1091,12 @@ static void rx_dual_consume(void)
         esp_err_t delivery_rc=c3_native_receiver_pair(&rx_dual_pair,&rx_stream_timing,frame);
         if(delivery_rc!=ESP_OK){receiver_native_result(delivery_rc);continue;}
 #endif
+        ++rx_dual_poll_timing.ready;
+        int64_t decode_begin_us=esp_timer_get_time();
         rx_decode_pair(frame);
+        unsigned decode=(unsigned)(esp_timer_get_time()-decode_begin_us);
+        rx_dual_poll_timing.last_decode_us=decode;
+        if (decode>rx_dual_poll_timing.max_decode_us) rx_dual_poll_timing.max_decode_us=decode;
     }
 }
 #endif
@@ -1449,6 +1473,15 @@ static void rx_payload_sink(const uint8_t *payload, unsigned length,
                 (uint64_t)anchor_coarse*625u+anchor_fine,(uint64_t)now_coarse*625u+now_fine,
                 c3_dtm_probe_current_copy(),payload,(uint8_t)length);
 #endif
+            if (!rx_dual_poll_timing.rejected && rx_dual_router.queue[routed_bis-1u].window_rejected) {
+                rx_dual_poll_timing.rejected=true;
+                int64_t now=esp_timer_get_time();
+                if (rx_dual_poll_timing.last_poll_us)
+                    rx_dual_poll_timing.first_reject_poll_age_us=(unsigned)(now-rx_dual_poll_timing.last_poll_us);
+                if (rx_dual_poll_timing.pass_begin_us)
+                    rx_dual_poll_timing.first_reject_drain_us=(unsigned)(now-rx_dual_poll_timing.pass_begin_us);
+                rx_dual_poll_timing.first_reject_previous_decode_us=rx_dual_poll_timing.last_decode_us;
+            }
         }
     }
     return;
@@ -1633,6 +1666,12 @@ static bool rx_progress_start(void)
         sizeof(rx_progress_stack),NULL,1u,rx_progress_stack,&rx_progress_tcb);
     return rx_progress_task!=NULL;
 }
+#if C3_SAMPLE_DECODE_WORKER
+/* Decoder owns codec state. The receiver reads only published counters. */
+static struct {
+    atomic_uint decoded, missing, errors, peak, pair_errors;
+} rx_worker_progress;
+#endif
 static void rx_progress_publish(void)
 {
     unsigned head=atomic_load_explicit(&rx_progress_head,memory_order_relaxed);
@@ -1643,12 +1682,24 @@ static void rx_progress_publish(void)
     memset(r,0,sizeof(*r));
     (void)c3_bis_sdu_task_observe(&r->delivery);
     c3_rx_param_probe_phase_stats(&r->phase);
-    r->events=c3_rx_param_probe_event_number();r->decoded=rx_lc3_decoder.decoded_frames;
+    r->events=c3_rx_param_probe_event_number();
+#if C3_SAMPLE_DECODE_WORKER
+    r->decoded=atomic_load_explicit(&rx_worker_progress.decoded,memory_order_relaxed);
+    r->missing=atomic_load_explicit(&rx_worker_progress.missing,memory_order_relaxed);
+    r->errors=atomic_load_explicit(&rx_worker_progress.errors,memory_order_relaxed);
+    r->peak=atomic_load_explicit(&rx_worker_progress.peak,memory_order_relaxed);
+#else
+    r->decoded=rx_lc3_decoder.decoded_frames;
     r->missing=rx_lc3_missing;r->errors=rx_lc3_decoder.decode_errors;r->peak=rx_lc3_peak;
+#endif
 #if C3_CIS_RE_DUAL_BIS_BACKEND
     for(unsigned i=0;i<2u;i++){r->dual_valid[i]=rx_dual_router.valid[i];r->dual_lost[i]=rx_dual_router.lost[i];r->dual_recovered[i]=rx_dual_router.recovered[i];r->dual_duplicates[i]=rx_dual_router.duplicates[i];}
     for(unsigned i=0;i<2u;i++){r->dual_late[i]=rx_dual_router.late[i];r->dual_stale[i]=rx_dual_router.stale[i];r->dual_rejected[i]=rx_dual_router.rejected[i];}
+#if C3_SAMPLE_DECODE_WORKER
+    r->dual_errors=atomic_load_explicit(&rx_worker_progress.pair_errors,memory_order_relaxed);
+#else
     r->dual_errors=rx_dual_decode_errors;
+#endif
 #endif
 #if C3_CIS_RE_RX_DUAL_BIS_FIRST_COPY && !C3_CIS_RE_DUAL_BIS_BACKEND
     r->left=rx_dual_left_packets;r->right=rx_dual_right_packets;r->pairs=rx_dual_pairs;r->bad=rx_dual_bad;
@@ -1677,6 +1728,9 @@ static void rx_loop_poll(void *context)
 static void rx_run_poll(void *context)
 {
     (void)context;
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    rx_dual_poll_timing.pass_begin_us=esp_timer_get_time();
+#endif
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
     c3_native_iso_probe_poll();
 #endif
@@ -2508,6 +2562,7 @@ static bool run_bis_handoff_test(void)
     rx_audio_channels = profile.channels;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
     rx_audio_channels=2u;rx_dual_decode_errors=0;
+    memset(&rx_dual_poll_timing,0,sizeof(rx_dual_poll_timing));
 #if !C3_BIS_COMPONENT_ENCODED
     if(!c3_bis_dual_init(&rx_dual_router,100u,C3_CIS_RE_SDU_DELAY_US))return false;
 #endif
@@ -2628,6 +2683,33 @@ static bool run_bis_handoff_test(void)
     if (rx_audio_channels==2u) {
         ESP_LOGI(TAG,"LC3 stereo pairs distinct=%" PRIu32 " errors=%" PRIu32,
             rx_stereo_distinct,rx_stereo_pair_errors);
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+        ESP_LOGI(TAG,"Stereo BIS poll count=%u ready=%u max_gap_us=%u max_drain_us=%u max_decode_us=%u"
+            " first_reject_poll_age_us=%u first_reject_drain_us=%u first_reject_previous_decode_us=%u",
+            rx_dual_poll_timing.polls,rx_dual_poll_timing.ready,rx_dual_poll_timing.max_gap_us,
+            rx_dual_poll_timing.max_drain_us,rx_dual_poll_timing.max_decode_us,
+            rx_dual_poll_timing.first_reject_poll_age_us,rx_dual_poll_timing.first_reject_drain_us,
+            rx_dual_poll_timing.first_reject_previous_decode_us);
+#endif
+        ESP_LOGI(TAG,"Stereo BIS queue rejected phase=%" PRIu32 "/%" PRIu32
+            " window=%" PRIu32 "/%" PRIu32 " slot=%" PRIu32 "/%" PRIu32,
+            rx_dual_router.queue[0].phase_rejected,rx_dual_router.queue[1].phase_rejected,
+            rx_dual_router.queue[0].window_rejected,rx_dual_router.queue[1].window_rejected,
+            rx_dual_router.queue[0].slot_rejected,rx_dual_router.queue[1].slot_rejected);
+        for (unsigned i=0;i<2u;++i) {
+            const c3_bis_sdu_queue_t *queue=&rx_dual_router.queue[i];
+            if (!queue->window_rejected) continue;
+            const c3_bis_sdu_window_receipt_t *receipts[]={
+                &queue->first_window_reject,&queue->worst_window_reject
+            };
+            for (unsigned j=0;j<2u;++j) {
+                const c3_bis_sdu_window_receipt_t *r=receipts[j];
+                ESP_LOGI(TAG,"Stereo BIS window bis=%u sample=%u offered=%u cursor=%u delta=%u copy=%u"
+                    " anchor_hus=%" PRIu64 " cursor_hus=%" PRIu64 " now_hus=%" PRIu64,
+                    i+1u,j,r->offered,r->cursor,(uint16_t)(r->offered-r->cursor),r->copy,
+                    r->anchor_hus,r->cursor_hus,r->now_hus);
+            }
+        }
         ESP_LOGI(TAG,"LC3 stereo right decoded=%" PRIu32 " concealed=%" PRIu32 " errors=%" PRIu32,
             rx_lc3_stereo.channel[1].decoded_frames,rx_lc3_stereo.channel[1].concealed_frames,
             rx_lc3_stereo.channel[1].decode_errors);
@@ -2761,13 +2843,25 @@ static bool receiver_backend_prepare(uint32_t session,void *context)
 #endif
 }
 #if C3_SAMPLE_STREAM_ADAPTER
-static int64_t receiver_stream_next_progress_us;
+static int64_t receiver_stream_next_progress_us, receiver_stream_last_poll_us;
+static uint32_t receiver_stream_poll_count, receiver_stream_max_gap_us;
+
 static void receiver_stream_decode(const c3_bis_receiver_frame_t *frames,uint8_t channels)
 {
 #if C3_CIS_RE_DUAL_BIS_BACKEND
-    if(channels==2u){rx_decode_pair(frames);return;}
+    if(channels==2u)rx_decode_pair(frames);
+    else
 #endif
     if(channels==1u)rx_decode_frame(frames);
+#if C3_SAMPLE_DECODE_WORKER
+    atomic_store_explicit(&rx_worker_progress.decoded,rx_lc3_decoder.decoded_frames,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.missing,rx_lc3_missing,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.errors,rx_lc3_decoder.decode_errors,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.peak,rx_lc3_peak,memory_order_relaxed);
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    atomic_store_explicit(&rx_worker_progress.pair_errors,rx_dual_decode_errors,memory_order_relaxed);
+#endif
+#endif
 }
 static esp_err_t receiver_stream_output(const c3_bis_profile_t *profile,uint8_t channels,void *context)
 {
@@ -2789,13 +2883,27 @@ static esp_err_t receiver_stream_output(const c3_bis_profile_t *profile,uint8_t 
     if(c3_bis_pcm_output_begin(profile->sample_rate_hz,rx_audio_channels)!=ESP_OK)return ESP_FAIL;
 #endif
 #if C3_SAMPLE_DECODE_WORKER
+    atomic_store_explicit(&rx_worker_progress.decoded,0,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.missing,0,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.errors,0,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.peak,0,memory_order_relaxed);
+    atomic_store_explicit(&rx_worker_progress.pair_errors,0,memory_order_relaxed);
     if(!sample_decode_begin(receiver_stream_decode))return ESP_ERR_INVALID_STATE;
 #endif
     /* From partial RX open onward, keep automatic advertising suppressed. */
     dtm_test_active=true;
     receiver_stream_next_progress_us=esp_timer_get_time()+2000000;
+    receiver_stream_last_poll_us=0;
+    receiver_stream_poll_count=receiver_stream_max_gap_us=0;
     return ESP_OK;
 }
+#if C3_SAMPLE_DECODE_WORKER
+static bool receiver_stream_can_deliver(void *context)
+{
+    (void)context;
+    return receiver_stream.encoded.channels!=2u || sample_decode_can_accept();
+}
+#endif
 static void receiver_stream_frames(const c3_bis_receiver_frame_t *frames,uint8_t channels,void *context)
 {
     (void)context;
@@ -2816,8 +2924,15 @@ static void receiver_stream_frames(const c3_bis_receiver_frame_t *frames,uint8_t
 static void receiver_stream_poll(void *context)
 {
     (void)context;
-    if(esp_timer_get_time()>=receiver_stream_next_progress_us) {
-        receiver_stream_next_progress_us=esp_timer_get_time()+2000000;
+    int64_t now=esp_timer_get_time();
+    if(receiver_stream_last_poll_us) {
+        uint32_t gap=(uint32_t)(now-receiver_stream_last_poll_us);
+        if(gap>receiver_stream_max_gap_us)receiver_stream_max_gap_us=gap;
+    }
+    receiver_stream_last_poll_us=now;
+    ++receiver_stream_poll_count;
+    if(now>=receiver_stream_next_progress_us) {
+        receiver_stream_next_progress_us=now+2000000;
         rx_progress_publish();
     }
 }
@@ -2827,6 +2942,15 @@ static bool receiver_stream_finish(bool radio_clean,void *context)
 {
     (void)context;
     if(!radio_clean)return false;
+    ESP_LOGI(TAG,"Stream receiver polls=%" PRIu32 " max_gap_us=%" PRIu32 " backpressure=%" PRIu32,
+        receiver_stream_poll_count,receiver_stream_max_gap_us,receiver_stream.delivery_backpressure);
+#if C3_CIS_RE_DUAL_BIS_BACKEND
+    ESP_LOGI(TAG,"Stream stereo valid=%" PRIu32 "/%" PRIu32 " lost=%" PRIu32 "/%" PRIu32
+        " window=%" PRIu32 "/%" PRIu32,
+        rx_dual_router.valid[0],rx_dual_router.valid[1],
+        rx_dual_router.lost[0],rx_dual_router.lost[1],
+        rx_dual_router.queue[0].window_rejected,rx_dual_router.queue[1].window_rejected);
+#endif
 #if C3_SAMPLE_DECODE_WORKER
     if(!sample_decode_finish())return false;
 #endif
@@ -2986,7 +3110,7 @@ static bool receiver_application_initialize(void *context)
 #if C3_CIS_RE_I2S_PLAYBACK
     vTaskPrioritySet(NULL,5);
 #if C3_SAMPLE_DECODE_WORKER
-    ESP_LOGI(TAG,"Playback priorities owner=5 decode=4 I2S=6 SDU=7; BLE controller unchanged");
+    ESP_LOGI(TAG,"Playback priorities owner=5 decode=%u I2S=6 SDU=7",SAMPLE_DECODE_TASK_PRIORITY);
 #else
     ESP_LOGI(TAG,"Playback priorities owner/decode=5 I2S=6 SDU=7; BLE controller unchanged");
 #endif
@@ -3033,13 +3157,14 @@ static bool receiver_service_entry(void *context)
 #endif
             .selection_timeout_ms=C3_CIS_RE_RX_SESSIONS==0?0u:10000u,.lead_hus=40000,
             .run_seconds=C3_CIS_RE_RX_RUN_SECONDS,.drain_period_ms=1,
-#if C3_SAMPLE_DECODE_WORKER
             .delivery_budget=1u, /* Return to packet draining between frame offers. */
-#endif
 #if C3_CIS_RE_DUAL_BIS_BACKEND
             .dual_storage=&rx_dual_router,
 #endif
             .prepare_output=receiver_stream_output,.finish_output=receiver_stream_finish,
+#if C3_SAMPLE_DECODE_WORKER
+            .can_deliver=receiver_stream_can_deliver,
+#endif
             .frames=receiver_stream_frames,.poll=receiver_stream_poll,.control=receiver_stream_control},
 #endif
         .complete=receiver_backend_complete,.path_status=receiver_application_path_status,

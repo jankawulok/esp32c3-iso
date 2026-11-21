@@ -19,7 +19,7 @@ typedef struct {
  uint8_t captured[32],verify[32],notified[28];
  c3_sched_plan_entry_operation_t operation;
  uint32_t coarse,fine;
- bool bound,entry_busy,uncertain;
+ bool bound,entry_busy,uncertain,retired;
 } c3_sched_plan_entry_native_t;
 /* Default-OFF TASK target discovery/binding. Actual entry is under the shared
  * owner's ISR or explicitly opted-in task exclusion. No table install, init or
@@ -31,4 +31,7 @@ typedef struct {
  * Removed last-conflict pointer is retained as opaque data, never lifetime proof.
  * OFF preserves caller state/output. */
 bool c3_sched_plan_entry_native_targets(c3_sched_plan_entry_native_targets_t *);
+/* Task-only, MIE clear, with independently frozen entry producers.
+ * Release an idle binding once. Storage stays pinned until stock readback. */
+bool c3_sched_plan_entry_native_release(c3_sched_plan_entry_native_t *);
 bool c3_sched_plan_entry_native_bind(c3_sched_plan_entry_native_t *,c3_sched_plan_entry_native_targets_t *);

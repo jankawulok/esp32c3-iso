@@ -5,6 +5,8 @@ bool c3_split_radio_reset(void);
 bool c3_split_radio_insert(uintptr_t parent,const c3_radio_job_spec_t specs[7]);
 bool c3_split_radio_running(uintptr_t parent);
 bool c3_split_radio_active(uintptr_t parent,uintptr_t active);
+/* Controller-serialized check before a deferred programmer submission. */
+bool c3_split_radio_dispatch_matches(uintptr_t parent,unsigned slot,uint32_t token);
 bool c3_split_radio_bind(uintptr_t parent,const c3_radio_jobs_t *pool);
 #if C3_CIS_RE_ISO_SCHED_DISPATCH
 #include "c3_radio_group.h"

@@ -23,3 +23,6 @@ bool c3_sched_timer_native_bind(const c3_sched_timer_native_t *,c3_sched_timer_s
  * calls. Register echo/read semantics and race coverage are UNQUALIFIED.
  * Equal samples are advisory only. Disabled/unstable/error preserves output. */
 bool c3_sched_timer_native_readback(void *,c3_sched_timer_readback_t *);
+
+/* Internal pinned MMIO sample. Caller holds an awake controller boundary. */
+c3_sched_timer_readback_t c3_sched_timer_sample_operands(void);

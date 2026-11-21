@@ -1,3 +1,6 @@
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_sched_runtime_native.h"
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_RX
 #include "c3_acl_controller_rx.h"
 #endif
@@ -31,6 +34,7 @@
 #include "c3_rx_completion_trace.h"
 #endif
 #if C3_CIS_RE_RX_JOB_CALLBACK
+#include "c3_sched_program_guard.h"
 #include "c3_radio_callback_probe.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
@@ -673,11 +677,19 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
         for (unsigned i=0;i<32;i++) trace->input[i]=((volatile uint8_t *)descriptor)[i];
         trace->channel_raw = *(volatile uint16_t *)(s_address + 22u);
     }
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+    const bool guarded = r_ip_funcs_p &&
+        c3_sched_program_guard_is_target(r_ip_funcs_p[0x6c8u / 4u]);
+    if (guarded && !job_prepared) {
+        ++s_unowned_program_blocked;
+        return 0u;
+    }
+#endif
     uintptr_t result;
 #if C3_CIS_RE_RX_JOB_CALLBACK
     if (job_prepared) {
         portENTER_CRITICAL_SAFE(&s_job_publish_mux);
-        if (!c3_radio_callback_probe_publication_begin()) {
+        if (!c3_radio_callback_probe_publication_begin(descriptor)) {
             portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
             ++s_unowned_program_blocked;
             return 0u;
@@ -702,14 +714,30 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
 #if C3_CIS_RE_RX_GROUP_PAIR
         uint8_t before_outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
 #endif
-        result = __real_r_sch_prog_push(descriptor);
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+        if (guarded) {
+            c3_sched_guard_push_result_t receipt =
+                c3_sched_program_guard_submit((void *)descriptor);
+            if (receipt != C3_SCHED_PUSH_CONFIRMED) {
+                c3_radio_callback_probe_commit(false, descriptor);
+                portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
+                ++s_unowned_program_blocked;
+                return 0u;
+            }
+            /* The guarded path uses queue advancement, not a machine return. */
+            result = 0;
+        } else
+#endif
+        {
+            result = __real_r_sch_prog_push(descriptor);
+        }
         uint8_t after = *(volatile uint8_t *)(sch_prog_env + 257u);
         s_last_job_published = after == ((before + 1u) & 15u);
 #if C3_CIS_RE_RX_GROUP_PAIR
         s_last_job_published = s_last_job_published &&
             *(volatile uint8_t *)(sch_prog_env + 258u) == (uint8_t)(before_outstanding + 1u);
 #endif
-        c3_radio_callback_probe_commit(s_last_job_published);
+        c3_radio_callback_probe_commit(s_last_job_published, descriptor);
         if (capture) {
             program_trace_t *trace = &s_program_trace[count];
             controller_time(&trace->time_after[0], &trace->time_after[1]);
@@ -765,7 +793,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
     #endif
     bool observe_queue = lld_test_env != 0 && c3_rx_param_probe_event_number() != 0u;
     uint8_t consumer_before = 0, producer_before = 0, count_before = 0, valid_before = 0;
-    uint32_t job_token = 0;
+    uint32_t job_token = 0, callback_before = 0;
     if (observe_queue) {
         consumer_before = *(volatile uint8_t *)(sch_prog_env + 256u);
         producer_before = *(volatile uint8_t *)(sch_prog_env + 257u);
@@ -774,7 +802,8 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
             valid_before = *(volatile uint8_t *)(sch_prog_env + 16u * consumer_before + 12u);
             if (valid_before) {
                 volatile uint32_t *entry = (volatile uint32_t *)(sch_prog_env + 16u * consumer_before);
-                job_token = c3_radio_callback_probe_queue_token(entry[1], entry[2]);
+                callback_before = entry[1];
+                job_token = c3_radio_callback_probe_queue_token(callback_before, entry[2]);
             }
         }
     }
@@ -886,7 +915,12 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     if(controller_rx_ticket)c3_acl_epoch_transition_begin();
 #endif
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    /* The replacement entry is void. The queue receipt, not a0, proves retirement. */
+    uintptr_t result=c3_sched_runtime_native_finish_dispatch(C3_FINISH_END) ? 0u : UINTPTR_MAX;
+#else
     uintptr_t result=__real_r_sch_prog_end_isr_hack(raw);
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     if(controller_rx_ticket)c3_acl_epoch_transition_end();
 #endif
@@ -907,8 +941,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
             if (job_token) ++s_queue_job_receipts;
             else {
                 ++s_queue_other_receipts;
-                s_queue_other_callback = *(volatile uint32_t *)(sch_prog_env +
-                    16u * consumer_before + 4u);
+                s_queue_other_callback = callback_before;
             }
         }
         else ++s_queue_retirement_unconfirmed;
@@ -923,7 +956,7 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
             completion.hw_next_after=*(volatile uint16_t *)(completion_hw_base+16u*((consumer_before+1u)&15u));
         }
 #endif
-        c3_radio_callback_probe_queue_retired(job_token, retired);
+        c3_radio_callback_probe_queue_retired(job_token, consumer_before, retired);
 #if C3_CIS_RE_RX_COMPLETION_TRACE
         if (completion_valid) {
             completion.flags |= (retired && job_token) ? 2u : 0u;
@@ -1028,7 +1061,13 @@ void IRAM_ATTR __wrap_r_sch_prog_et_state_reset(void)
             record[5]=c3_radio_callback_probe_queue_token(a[1],a[2]);
         }
     }
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    if (!c3_sched_runtime_native_reconcile()) {
+        __builtin_trap();
+    }
+#else
     __real_r_sch_prog_et_state_reset();
+#endif
     if(capture){
         record[6]=*(volatile uint8_t *)(sch_prog_env+256u) |
             ((uint32_t)*(volatile uint8_t *)(sch_prog_env+258u)<<8);
@@ -1112,7 +1151,12 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_skip_isr(uintptr_t raw)
                 ((uint32_t)*(volatile const uint16_t *)(hw+16u*next+12u)<<16);
         }
     }
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    /* The replacement entry is void. The queue receipt, not a0, proves retirement. */
+    uintptr_t result=c3_sched_runtime_native_finish_dispatch(C3_FINISH_SKIP) ? 0u : UINTPTR_MAX;
+#else
     uintptr_t result=__real_r_sch_prog_skip_isr(raw);
+#endif
     if(capture){
         uint32_t *r=record;r[7]=queue_shape();
         r[9]=*(volatile uint8_t *)(sch_prog_env+16u*head+12u) |
@@ -1124,7 +1168,7 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_skip_isr(uintptr_t raw)
             r[4] && r[5] && (r[4]&3u)==0u && (r[5]&3u)==1u && (r[4]>>2)==(r[5]>>2) &&
             ((r[6]>>3)&7u)==2u && ((r[6]>>19)&7u)==6u && r[8]==0x0101u &&
             r[7]==(head | (((head+1u)&15u)<<8) | (1u<<16)) && r[9]==1u;
-        if(tail_receipt) c3_radio_callback_probe_queue_retired(r[5],true);
+        if(tail_receipt) c3_radio_callback_probe_queue_retired(r[5],next,true);
 #endif
         if(n<8u){
             for(unsigned j=0;j<14u;++j)s_skip_trace[n][j]=record[j];
@@ -1643,6 +1687,17 @@ static uintptr_t IRAM_ATTR replacement_start(uintptr_t env)
     uintptr_t push = r_ip_funcs_p[1736u / 4u];
     uintptr_t callback = r_ip_funcs_p[516u / 4u];
     if (!mapper || !power || !coex || !push || !callback) return 0u;
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+    const bool guarded = c3_sched_program_guard_is_target(push);
+    if (guarded) {
+#if C3_CIS_RE_SPLIT_DEFERRED_PUBLISH && CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE
+        if (!c3_split_radio_running(env)) return 0u;
+#else
+        return 0u;
+#endif
+    }
+#endif
+
     uintptr_t base = map_offset(mapper, 0x400u);
     if (base < 0x3fc80000u || base > 0x3fce0000u - 90u || (base & 1u))
         return 0u;
@@ -1673,10 +1728,17 @@ static uintptr_t IRAM_ATTR replacement_start(uintptr_t env)
     program[3] = *(volatile uint32_t *)(env + 16u);
     raw[20] = *(volatile uint8_t *)(env + 22u);
     raw[23] = 0x0fu;
-    a0v = (uintptr_t)program;
-    __asm__ volatile("jalr ra, %1, 0" : "+r"(a0v) : "r"(push)
-        : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
-          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD && C3_CIS_RE_SPLIT_DEFERRED_PUBLISH && CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE
+    if (guarded) {
+        a0v = c3_rx_param_program_push((uintptr_t)program);
+    } else
+#endif
+    {
+        a0v = (uintptr_t)program;
+        __asm__ volatile("jalr ra, %1, 0" : "+r"(a0v) : "r"(push)
+            : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+              "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    }
     /* The component backend observes producer movement; do not label an
      * unpublished event active merely because the table call returned. */
 #if C3_CIS_RE_RX_JOB_CALLBACK
@@ -2001,6 +2063,18 @@ void c3_rx_param_probe_insert_log(void)
     }
 }
 #endif
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_sched_insert_native.h"
+#endif
+static uintptr_t IRAM_ATTR dispatch_observed_insert(uintptr_t candidate)
+{
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    return c3_sched_insert_native_dispatch((uint32_t)candidate);
+#else
+    return __real_r_sch_arb_insert(candidate);
+#endif
+}
+
 static uintptr_t IRAM_ATTR observed_insert(uintptr_t candidate)
 {
 #if C3_CIS_RE_RX_INSERT_PROBE
@@ -2019,14 +2093,14 @@ static uintptr_t IRAM_ATTR observed_insert(uintptr_t candidate)
         r->secondary=*(volatile uint32_t *)(sch_arb_env+16u);
         r->delay=rwip_prog_delay;
         controller_time(&r->before[0],&r->before[1]);
-        uintptr_t result=__real_r_sch_arb_insert(candidate);
+        uintptr_t result=dispatch_observed_insert(candidate);
         controller_time(&r->after[0],&r->after[1]);
         r->result=(uint32_t)result;
         atomic_fetch_or_explicit(&s_insert_trace_ready,1u<<index,memory_order_release);
         return result;
     }
 #endif
-    return __real_r_sch_arb_insert(candidate);
+    return dispatch_observed_insert(candidate);
 }
 
 static IRAM_ATTR uintptr_t c3_epoch_r_sch_arb_insert_body(uintptr_t candidate)

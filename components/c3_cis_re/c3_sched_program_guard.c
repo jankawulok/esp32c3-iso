@@ -95,6 +95,18 @@ static C3_SCHED_RT void push(void *descriptor)
  s->observed=true;s->pushes++;s->busy=false;return;
  failed:fault(s);
 }
+C3_SCHED_RT bool c3_sched_program_guard_is_target(uintptr_t target)
+{return target==(uintptr_t)push;}
+C3_SCHED_RT c3_sched_guard_push_result_t c3_sched_program_guard_submit(void *descriptor)
+{
+ c3_sched_program_guard_t *s=active;
+ if(!s)return C3_SCHED_PUSH_UNBOUND;
+ if(!params(s)||!s->bound||!s->armed||s->busy||s->observed)
+  return C3_SCHED_PUSH_REFUSED;
+ push(descriptor);
+ return active==s&&s->observed&&!s->uncertain?
+  C3_SCHED_PUSH_CONFIRMED:C3_SCHED_PUSH_REFUSED;
+}
 bool c3_sched_program_guard_native_bind(c3_sched_program_guard_t *s,uint32_t *target)
 {
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->armed||s->busy||s->retired||active||!range(target,4)||((uintptr_t)target&3u)||overlap(target,4,&active,sizeof active)||
@@ -141,6 +153,9 @@ C3_SCHED_RT bool c3_sched_program_guard_native_source(void *context,const c3_sch
  *backing=s->observed?s->backing:0;s->armed=false;return true;
 }
 #else
+C3_SCHED_RT bool c3_sched_program_guard_is_target(uintptr_t target){(void)target;return false;}
+C3_SCHED_RT c3_sched_guard_push_result_t c3_sched_program_guard_submit(void *descriptor)
+{(void)descriptor;return C3_SCHED_PUSH_UNBOUND;}
 bool c3_sched_program_guard_native_release(c3_sched_program_guard_t *s){(void)s;return false;}
 bool c3_sched_program_guard_native_bind(c3_sched_program_guard_t *s,uint32_t *target){(void)s;(void)target;return false;}
 bool c3_sched_program_guard_native_target(uint32_t *out){(void)out;return false;}

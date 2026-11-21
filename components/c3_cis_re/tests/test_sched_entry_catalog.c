@@ -21,6 +21,7 @@ int main(void)
  c.core_count=33;assert(!c3_sched_entry_catalog_complete(&c));c.core_count=34;
  c.programmer_count=3;assert(!c3_sched_entry_catalog_complete(&c));c.programmer_count=4;
  c3_sched_entry_catalog_t old=c;assert(!c3_sched_entry_catalog_native_collect(&c)&&!memcmp(&c,&old,sizeof c));
+ assert(!c3_sched_entry_catalog_native_collect_rom(&c,&old)&&!memcmp(&c,&old,sizeof c));
  uint32_t table[C3_SCHED_ROUTE_IMAGE_WORDS];
  for(unsigned i=0;i<C3_SCHED_ROUTE_IMAGE_WORDS;i++)table[i]=0x40000000u+4*i;
  assert(c3_sched_entry_catalog_decode(table,C3_SCHED_ROUTE_IMAGE_WORDS,&c));
@@ -36,5 +37,10 @@ int main(void)
  assert(!c3_sched_entry_bootstrap_preflight(&bootstrap,NULL,&c));
  assert(!c3_sched_entry_bootstrap_activate(&bootstrap,NULL,1));
  assert(!bootstrap.attempted&&!bootstrap.complete);
+ bootstrap.complete=true;
+ bootstrap.step_completed=C3_BOOTSTRAP_RUNTIME_ARM;
+ c3_sched_entry_bootstrap_t prior=bootstrap;
+ assert(!c3_sched_entry_bootstrap_release(&bootstrap,NULL,NULL));
+ assert(!memcmp(&bootstrap,&prior,sizeof bootstrap));
  puts("entry catalog: PASS (34 scheduler routes, four distinct prerequisites, TX preservation, native OFF)");return 0;
 }

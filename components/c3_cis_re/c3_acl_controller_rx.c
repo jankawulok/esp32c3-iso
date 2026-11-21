@@ -1,3 +1,7 @@
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_sched_program_guard.h"
+#include "c3_sched_remove_native.h"
+#endif
 #include "c3_acl_controller_rx.h"
 #include "c3_acl_epoch.h"
 #if C3_CIS_RE_SCHED_ROUTE_SNAPSHOT
@@ -332,11 +336,15 @@ static bool IRAM_ATTR release_held_tail(uintptr_t held)
     if(!held || word(sch_arb_env,8)!=held || Q8(258) || Q8(256)!=Q8(257) ||
        (*(volatile uint32_t *)0x60031000u&0x04000000u))return false;
     c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    uint32_t remove_rc=c3_sched_remove_native_dispatch((uint32_t)held,1u);
+#else
     register uintptr_t a0 __asm__("a0")=held;
     register uintptr_t a1 __asm__("a1")=1u;
     __asm__ volatile("call __real_r_sch_arb_remove":"+r"(a0),"+r"(a1)::
         "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
     uint32_t remove_rc=(uint32_t)a0; /* Save before any C call clobbers a0. */
+#endif
     c3_acl_epoch_transition_end();
     bool clean=!remove_rc && word(sch_arb_env,8)==0u && !Q8(258);
     if(!clean)atomic_store(&fault,true);
@@ -406,11 +414,16 @@ static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
     RX_CURRENT.receipt.remove_before=word(sch_arb_env,8);
 #endif
     c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    RX_CURRENT.removal=c3_sched_remove_native_dispatch((uint32_t)RX_CURRENT.object,1u);
+#else
     register uintptr_t a0 __asm__("a0")=RX_CURRENT.object;
     register uintptr_t a1 __asm__("a1")=1u;
     __asm__ volatile("call __real_r_sch_arb_remove":"+r"(a0),"+r"(a1)::
         "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
-    RX_CURRENT.removal=a0;c3_acl_epoch_transition_end();
+    RX_CURRENT.removal=a0;
+#endif
+    c3_acl_epoch_transition_end();
 #if C3_CIS_RE_ARBITER_RECEIPT_REPLAY
     RX_CURRENT.receipt.remove_after=word(sch_arb_env,8);
     RX_CURRENT.receipt.remove_rc=RX_CURRENT.removal;
@@ -454,8 +467,18 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     RX_CURRENT.receipt.expected_callback=program[0];RX_CURRENT.receipt.expected_token=program[4];
 #endif
     c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    const bool pushed = c3_sched_program_guard_submit(program) == C3_SCHED_PUSH_CONFIRMED;
+#else
     (void)__real_r_sch_prog_push((uintptr_t)program);
+#endif
     c3_acl_epoch_transition_end();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    if (!pushed) {
+        atomic_store(&fault,true);
+        return false;
+    }
+#endif
 #if C3_CIS_RE_ARBITER_RECEIPT_REPLAY
     RX_CURRENT.receipt.publish_after=(c3_queue_retirement_t){Q8(256),Q8(257),Q8(258),Q8(slot*16u+12u)};
     RX_CURRENT.receipt.published_callback=word(sch_prog_env+slot*16u,4);

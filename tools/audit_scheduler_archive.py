@@ -8,9 +8,15 @@ import re
 import subprocess
 
 
+LIFECYCLE_TARGETS = {
+    'btdm_controller_disable', 'btdm_controller_on_reset', 'r_intc_disable',
+    'r_intc_enable', 'rw_stop', 'r_ke_mem_init', 'r_rwble_hw_disable',
+}
+
+
 def inventory(disassembly):
     member = section = ''
-    references, indirect = [], []
+    references, lifecycle, indirect = [], [], []
     for line in disassembly.splitlines():
         m = re.match(r'([^ ]+):\s+file format', line)
         if m:
@@ -19,14 +25,19 @@ def inventory(disassembly):
         if m:
             section = m[1]
         m = re.search(r'\b(R_RISCV_\w+)\s+(\S+)', line)
-        if m and 'sch_' in m[2]:
-            references.append(dict(member=member, section=section,
-                                   relocation=m[1], target=m[2], raw=line.strip()))
+        if m and ('sch_' in m[2] or m[2] in LIFECYCLE_TARGETS):
+            record = dict(member=member, section=section, relocation=m[1],
+                          target=m[2], raw=line.strip())
+            if 'sch_' in m[2]:
+                references.append(record)
+            else:
+                lifecycle.append(record)
         # Local .L labels do not establish a calling function. Preserve section
         # plus instruction site instead of labeling them as function names.
         if re.match(r'\s*[0-9a-f]+:\s+[0-9a-f]+\s+(?:jalr|jr)\b', line):
             indirect.append(dict(member=member, section=section, raw=line.strip()))
-    return dict(scheduler_references=references, indirect_sites=indirect,
+    return dict(scheduler_references=references, lifecycle_references=lifecycle,
+                indirect_sites=indirect,
                 limits='Relocations and indirect instructions only. Not complete call graph, ROM coverage or verified hooks.')
 
 

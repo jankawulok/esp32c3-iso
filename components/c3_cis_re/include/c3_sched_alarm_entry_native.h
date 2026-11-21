@@ -12,7 +12,7 @@ typedef struct {
  c3_sched_alarm_entry_t service;
  c3_sched_alarm_entry_receipt_t receipt;
  uint8_t snapshot[12],verify[12];
- bool bound,entry_busy,uncertain;
+ bool bound,entry_busy,uncertain,retired;
 } c3_sched_alarm_entry_native_t;
 /* Default-OFF TASK discovery/binding, no table writes. IP+700 clear consumes
  * a0=node and returns0/2; +708 program consumes no input; +70c set consumes a0=node.
@@ -22,4 +22,7 @@ typedef struct {
  * All objects permanent/preallocated; no reset/unbind/forced reuse. OFF preserves
  * caller-owned output. Initialization704 and ISR710 are separate adapters. */
 bool c3_sched_alarm_entry_native_targets(c3_sched_alarm_entry_targets_t *);
+/* Task-only, MIE clear, with independently frozen entry producers.
+ * Release an idle binding once. Storage stays pinned until stock readback. */
+bool c3_sched_alarm_entry_native_release(c3_sched_alarm_entry_native_t *);
 bool c3_sched_alarm_entry_native_bind(c3_sched_alarm_entry_native_t *,c3_sched_alarm_entry_targets_t *);

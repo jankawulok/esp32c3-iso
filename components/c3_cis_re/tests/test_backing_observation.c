@@ -1,4 +1,5 @@
 #include "c3_backing_observation.h"
+#include "c3_radio_jobs.h"
 #include <assert.h>
 #include <stdio.h>
 static const uint8_t ids[7]={2,3,8,4,5,6,7};
@@ -22,6 +23,14 @@ int main(void)
 {
     c3_backing_observation_t a=fixture(),b=a;uint16_t mask=0;
     assert(c3_backing_observation_validate(&a,1,ids,7,&mask) && mask==0x1fc);
+    /* Only layout 2 matches the staged seven-record ACL-preserving order. */
+    for (unsigned layout = 1; layout <= 3; ++layout) {
+        uint8_t jobs[7];
+        for (unsigned i = 0; i < 7; ++i)
+            jobs[i] = c3_radio_jobs_dual_activity(layout, i);
+        assert(c3_backing_observation_validate(&a, 1, jobs, 7, &mask) ==
+               (layout == 2));
+    }
     b.before.event_counter=65535;b.after.event_counter=0;
     b.before.phy=3;b.after.phy=1;b.after.arbiter_active=123;
     assert(c3_backing_observation_same(&a,&b,1,ids,7));

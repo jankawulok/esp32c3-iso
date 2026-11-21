@@ -6,6 +6,18 @@
 #define JOB_IRAM
 #endif
 
+bool JOB_IRAM c3_radio_jobs_backing_available(const c3_radio_job_spec_t *specs,
+                                              unsigned count, const uint32_t busy[8])
+{
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t activity = specs[i].activity;
+        if (busy[activity >> 5] & (UINT32_C(1) << (activity & 31u))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static c3_radio_job_t *JOB_IRAM find_job(c3_radio_jobs_t *pool, uint32_t token)
 {
     if (!pool || !token) return 0;

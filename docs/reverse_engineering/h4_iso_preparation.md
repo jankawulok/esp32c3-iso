@@ -72,3 +72,22 @@ CONFIRMED from 20261001_h4_iso57_revisit.dis and radio60_revisit.dis:
   semantics.
 
 No H4 ledger flags, structure or register mapping is transplanted into C3.
+
+## Scan priority comparison
+
+The local ESP-IDF v6.1 H4 controller archives were checked with the RISC-V
+symbol reader. SHA-256: libble_app.a
+`1bd088076006b2bf85815dcb89f66c27ca326252895e3230a3232d75b4ec30f6`;
+libbtdm_common.a
+`d0ea44fc63940082ccadba3321b54096495ddd16eb9a3cccd7640fec0eaecd2e`.
+The symbol inventory exposes scan configuration helpers but no named
+scan-start, scan-cancel, arbiter-insert, or priority-table counterpart to
+the C3 names. This observation concerns names only. The H4 scan priority
+and preemption policy remain UNKNOWN. A future trace should anchor on the
+standard scan-enable command dispatch and follow the resulting activity
+record into the shared scheduler, then verify the competing ISO path.
+
+For C3 scheduling, treat discovery scans as gap work and preserve already
+admitted ACL and ISO deadlines. The observed C3 priorities of 5 for passive
+scan and 14 for recurring ACL are workload samples, not defaults to copy
+into the component or values attributable to H4.

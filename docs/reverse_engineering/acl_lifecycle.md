@@ -26,6 +26,16 @@ The run in `/root/debian_bt_logs/20260928T103153Z/` used the fixed-ring wrappers
 - `r_lld_con_tx_prog`: raw first argument/link slot `1`; raw returns included `0` and `1`.
 - No `r_lld_con_rx` record was visible in the captured serial output. RX callback chronology therefore remains UNKNOWN.
 
+The fixed-ring frame record now also captures the live `r_ip_funcs_p+0x860`
+target before forwarding statuses 0/1 to the stock `r_lld_con_frm_cbk`, and
+prints it from the trace task. This is read-only callback-path instrumentation;
+it does not alter the table or callback arguments. The source compiled with the
+existing ESP-IDF 6.1 RISC-V build flags and `CONFIG_C3_CIS_RE_ACL_TRACE=1`
+forced for that compile. It has **not** been flashed or observed on hardware.
+The next ACL trace should compare this runtime pointer with the startup
+snapshot and retain the raw statuses; static callback reachability alone does
+not establish target contents or runtime target stability.
+
 The initial low-volume run completed five reads; the later compact run below passed the full 60-second window. The task drains all four bounded rings each RTOS tick and emits the last raw record, a per-window count, and cumulative per-ring drops once per second. It delays one tick at 100 Hz. The trace currently covers selected LLD callback edges only; it does not trace `r_sch_arb_insert`, `r_sch_arb_remove`, `r_sch_prog_push`, scheduler programming ISR dispatch, or completion ordering. The initial logger failures and corrections are recorded in [findings.md](findings.md).
 
 The high-volume trace-on run `/root/debian_bt_logs/20260928T104039Z/` reported zero drops before the failure, then ended with host LE Connection Timeout (`0x08`) and a C3 boot. Its reset source is unknown. The trace-off control `/root/debian_bt_logs/20260928T104537Z/` passed nine reads over 60 seconds. After changing to one-second batched summaries and adding startup reset-reason logging, the compact trace-on run `/root/debian_bt_logs/20260928T105433Z/` also passed nine reads over 60 seconds. It logged event-start/frame records at about 20/40 per second with zero reported trace-ring drops, and TX-program records during setup. C3 disconnected with reason `531` after the host requested disconnect, resumed advertising, and did not reboot. Excessive UART logging is LIKELY to have contributed to the earlier failure, but its exact cause remains UNKNOWN.
@@ -140,6 +150,234 @@ This verifies that the HCI ACL ingress code, not application code, prepares the 
 - `ble_con_funcs_reset` explicitly installs several `_hack` and ECO functions into controller function-table slots, including `r_lld_con_sched_hack` in the `r_lld_con_sched` slot. This is a controller-initialization patch mechanism for these replacements. It does not prove that exported symbols ending `_hook` are application-safe registration points.
 - `ip_funcs.o` contains pointer-table relocations for several `_hook` functions, but no safe application-side registration or override path has been established. Do not replace these entries.
 
+## Live ROM hook target during a C3 ACL connection
+
+ESP-IDF v6.1, ESP32-C3 v0.4, trace image SHA-256
+`cd38ab4a58ece92da594a3319a0479562dd956866365c1aa53dfcee2ea452792`.
+The isolated `C3_SAMPLE_ACL_HOOK_TRACE` image advertised as `C3-ACL-Hook`;
+a local macOS CoreBluetooth central connected on handle 1 for about ten
+seconds. The fixed-ring wrapper sampled the live `r_ip_funcs_p+0x860` word
+before each ROM frame-callback invocation.
+
+Observed frames with `arg2=0` repeatedly had `hook=0x40001ce0` and the stock
+`r_lld_con_frm_cbk` returned `a0=1`, for example:
+
+```text
+frame_cb n=4 last=(00005536,00000001,00000000) hook=40001ce0 ->00000001
+frame_cb n=188 last=(000062dc,00000001,00000000) hook=40001ce0 ->00000001
+```
+
+An `arg2=2` frame had no hook sample and returned zero, consistent with the
+audited ROM dispatch selecting a different path. Status 1 was not observed.
+This confirms that, on this chip and image, the status-0 ROM callback dispatch
+through the live `0x40001ce0` target completes and propagates return value 1.
+The separate startup read still sees four zero bytes at that address. Therefore
+“zero bytes means the target cannot execute” is **DISPROVEN** for this observed
+path; why instruction execution and data reads differ is **UNKNOWN**. Do not
+replace the slot. The exact behavior for status 1 remains unqualified.
+
+The observer preserved callback arguments and return values but adds linker
+wrappers. Its rings reported trace drops during the connection (54 frame, 46
+HUS-timer, 5 programmer-RX, and one each for event, arbiter-insert and
+program-end); no reset or assertion occurred in the captured 35-second
+window. Counts are therefore lower bounds, while the displayed last-frame
+records directly establish the target and result. The run did not publish any
+custom scheduler table and does not qualify whole-scheduler takeover.
+
+### Loss-resistant status count during a longer ACL connection
+
+A follow-up diagnostic added atomic raw-status counters independent of the
+eight-record frame ring, then held a CoreBluetooth ACL connection for 30
+seconds. The flashed image SHA-256 was
+`1a8745f1398988091fc43560a8edf5009b8fae84b3b35210c2f5bfaf43b3e84f`.
+The app reported 2,462 callbacks with raw `arg2=0`, zero with raw `arg2=1`,
+and 2,479 with other raw values. The frame ring dropped 210 records, but this
+does not affect the independent status counters. Status 1 therefore remains
+**unobserved during this peripheral ACL scenario**; this finite run does not
+establish that the ROM's status-1 branch is unreachable in other roles or
+controller procedures. No crash, reset, or assert occurred. The C3 still runs
+the silent `C3-ACL-Hook` diagnostic image.
+
+### Identical route-table copy during a live ACL
+
+The diagnostic `C3_SAMPLE_SCHED_ACL_TABLE_COPY` copies the complete 633-word
+route image into static internal RAM after a successful ACL connection. It
+briefly masks local interrupts for the aligned route-pointer store, leaves the
+byte-identical copy published for 1.5 seconds, then briefly masks interrupts
+again to restore the stock pointer. Every function target remains unchanged.
+The frame observer records the table base and hook target it samples before
+forwarding to the stock ROM callback.
+
+ESP-IDF v6.1, C3 v0.4, app SHA-256
+`2b558027d3ce41c21b72efbd6fe2529611dac517d22f53c076b5dd37c3f03e13`, ELF
+SHA-256 `dee662cc01b1dd15f19b7f5cc36be6f18d6824ac05fc0572a94f8ab2342ec670`.
+The CoreBluetooth central connected on handle 1. The task logged
+`published=1`, then a live status-0 callback sampled copy base `0x3fc97f24`,
+hook `0x40001ce0`, and raw return `1`. It subsequently reported
+`stable=1 restored=1`; later callbacks sampled the original table at
+`0x3fc9f524`. The link stayed active until the central disconnected it (raw
+NimBLE reason 531). No crash, assert, or reboot occurred. The fixed trace rings
+still overflowed (116 frame and 116 HUS-timer records in the later window),
+but the loss-resistant callback counters and sampled copy base remained
+available.
+
+This confirms that a byte-identical route table can be published briefly
+during this live peripheral ACL scenario and that the observed ROM callback
+path sees the copied table. It does not test a changed route, concurrent
+producers writing the route table, changed callbacks, scheduler ownership,
+timer handoff, sleep/coexistence transitions, or safe retirement. It does not
+qualify full scheduler takeover.
+
+### One live ACL route changed to the ROM target and restored
+
+The first forwarding-route probe correctly refused to publish: because the
+example links `--wrap=r_sch_arb_insert`, the captured runtime table already
+held the IRAM observer at IP+0x6b0 (`0x40381fb6`), rather than the assumed
+ROM value. That attempt made no table change. The follow-up explicitly checks
+the observed wrapper address and the separately resolved `__real` ROM thunk
+(`0x40001500`). It copies the captured table, changes only IP+0x6b0 to the ROM
+thunk, publishes the copy, waits 1.5 seconds, then restores the stock pointer.
+
+ESP-IDF v6.1, C3 v0.4. A CoreBluetooth central connected on handle 1. The C3
+reported `ACL insert-bypass published=1` with route
+`0x40381fb6 -> 0x40001500`; a live status-0 callback sampled the copy base
+`0x3fc97f24`. It then reported `stable=1 restored=1`, and subsequent callbacks
+sampled the original base `0x3fc9f524`. ACL frame callbacks continued through
+the 1.5-second interval; the central later disconnected normally (raw NimBLE
+reason 531). No assert, reboot, or reset appeared. The image used for this
+run had app SHA-256
+`3975a5b4d9a37c88013c1f02512596f22b6ae6f0f0d59f17cd9209ce62d19916` and ELF
+SHA-256 `217cb6e3c4caf4f547065d511dd7963c9dc4133578fe92c195ce2d0d9537bf13`.
+
+This is evidence for a bounded single-route table change in this ACL case,
+not a replacement scheduler. The ROM insert function handled all insertions
+while the observer route was bypassed. The test does not establish exclusion
+of every controller producer, queue/timer ownership, changed-callback safety,
+sleep/coexistence behavior, or safe teardown after arbitrary controller
+state changes.
+
+### Component-owned forwarder entry during a live ACL
+
+The next diagnostic replaces the same IP+0x6b0 route in a copied table with
+`c3_acl_trace_insert_forwarder`, a distinct IRAM component function. It counts
+calls, forwards the raw candidate once to `__real_r_sch_arb_insert`, and
+returns the ROM result unchanged. It does not edit the candidate or decide
+whether the ROM admits it. The original table pointer is restored after
+1.5 seconds.
+
+ESP-IDF v6.1, C3 v0.4; app SHA-256
+`4fee5191b1648c645a144e97d1c82433342bde00963941e570932948736e3c1c`, ELF
+SHA-256 `9822de159b8ac75257950d4a9a55c2b7578ca6abcf01a2081b235c1f53bbe139`.
+The central connected on handle 1. The route update logged
+`0x40381fb6 -> 0x403820a4`, the custom-entry counter advanced by 133 during
+the window, and the task reported `stable=1 restored=1`. The frame observer
+sampled the copied table base during the change and the stock table base after
+restoration. The ACL remained active until the central disconnected; no reset,
+assert, or reboot occurred. The fixed trace ring dropped frame/HUS samples,
+but the forwarder call counter and table-base observations were independent of
+those rings.
+
+This confirms a component function can be installed as one live ACL scheduler
+route and forward real insert requests to the ROM target in this scenario.
+It does not show independent admission, queue ownership, conflict resolution,
+timer scheduling, programmer control, or operation during coexistence/sleep.
+The custom scheduler is still not replacing the native scheduler.
+
 ## Runtime trace still required
 
 Deliverable 2 remains partial. The Debian MT7925 provides a working central; read-only HUS timer and arbiter insertion observers plus selected LLD callbacks passed a 60-second ACL/GATT run after increasing the probe logger stack to 2048 bytes. The run completed nine GATT reads, kept handle/link ID `1`, observed advancing controller event/time, and had zero probe or event/frame/TX/RX/HUS/arbiter-insert ring drops. The logger reported 1328 free stack bytes after 50 records. Live arbiter insertion samples confirmed the recurring ACL object's raw timing, duration, option/priority values, callback addresses, and unchanged fields across insertion. Static disassembly establishes timer-to-arbiter dispatch wiring. A complete directly observed lifecycle still needs removal, scheduler programming ISR, RX dispatch, and event completion ordering in a correlated capture. No scheduler state has been modified; custom insertion remains gated on Phase 5 ABI/ownership work.
+
+### Live ACL empty-arbiter replay
+
+With ESP-IDF v6.1 (`fff9895c82d`) on C3 v0.4, the ACL diagnostic reused the
+bounded advertising insertion capture and replayed the receipts after restoring
+the original route table. App SHA-256:
+`6f1503defa1853e6786c695a728cc989f163ab77f66a2b1a7a08b97676b8ee80`.
+
+CONFIRMED: 133 calls reached the forwarder, publication and restoration
+passed, and the first eight samples matched on admission and coarse start
+time. The fixed capture limit omitted 125 calls. All eight captures started
+with empty arbiter roots and showed successful native publication.
+
+UNKNOWN: fine placement, native refusal, conflict and victim handling.
+The next capture must include nonempty roots and preserve enough evidence
+to identify a displaced event before any cancellation callback can reinsert it.
+
+The follow-up compared the full coarse/fine start and counted occupied root
+observations across the entire window, independently of the eight-record
+capture cap. ESP-IDF v6.1 (`fff9895c82d`), C3 v0.4, app SHA-256
+`03afdb2dbfeaeeb7c9cba27e81738a714c9eff15a326ef2bb72d869407d10c45`.
+CONFIRMED: eight matches, zero mismatches, and zero occupied-root samples
+across 133 calls. The route restored successfully.
+UNKNOWN: conflict and victim handling. The next experiment needs a second
+controller activity while the ACL is active and must confirm overlapping
+reservation geometry before counting a conflict.
+
+### ACL with concurrent passive scanning
+
+The diagnostic starts a 2.5-second stock NimBLE passive scan on connection
+with a 60 ms interval and a 30 ms window. ESP-IDF v6.1 (`fff9895c82d`),
+C3 v0.4, app SHA-256
+`2d286237d13de2484b1ebba632449f984aee54fe3c5dd412f7d57b719c39cf7d`.
+
+CONFIRMED: scan start returned zero, all 244 forwarder calls observed
+nonempty arbiter roots, and route restoration passed. The replay correctly
+skipped all eight retained samples because it supports only empty roots.
+The other 236 calls exceeded the fixed capture cap.
+
+UNKNOWN: which root was occupied and whether its reservation overlapped
+the candidate. Capture the root roles and pending/active timing before
+comparing a conflict decision. Occupancy alone is not a conflict receipt.
+
+The follow-up copies the pending head and dispatched node prefixes with
+local interrupts masked, and compares timing in the task after restoration.
+ESP-IDF v6.1 (`fff9895c82d`), C3 v0.4, app SHA-256
+`ea3ac7eb7652c5b83065d129b24e8aa2d397c07775cf627ef997dcdce972096e`.
+CONFIRMED: 245 calls, stable publication and restoration, and overlaps
+with the dispatched reservation in three of five comparable pairs.
+None of the three comparable pending heads overlapped. These counts cover
+candidate geometry at entry. UNKNOWN: adjusted geometry, decision parity,
+and any displaced entries further down the pending list. Capture post-call
+publication and a complete bounded pending list before replaying decisions.
+
+A subsequent capture walked up to four pending nodes before insertion and
+checked for candidate membership after ROM returned. Replay required complete
+input roots, successful return and positive publication. ESP-IDF v6.1
+(`fff9895c82d`), C3 v0.4, app SHA-256
+`8785b08a87f6fe7fe89efb751416441473afe1cf4f3df68064f05c3100e69115`.
+CONFIRMED: eight of eight retained admissions matched ROM on admission and
+coarse/fine placement, including three candidates whose initial timing
+overlapped the dispatched reservation. Of 245 calls, 237 exceeded the capture
+cap. The route restored, and ACL stayed up until central disconnect.
+UNKNOWN: refusal and victim transfer parity. The comparison does not check
+displacements or distinguish temporary displacement followed by reinsertion.
+
+Refusal replay now requires raw return 1, a complete post-call pending walk
+without the candidate, and a different dispatched pointer. Refusals are
+counted separately from admission and placement. ESP-IDF v6.1
+(`fff9895c82d`), C3 v0.4, app SHA-256
+`61b341ca3601c08d0bda676794fc99a4726e2f34be83041187a6f5f66af44349`.
+CONFIRMED: 244 calls, eight matching admissions, 236 uncaptured calls,
+and successful route restoration. UNKNOWN: refusal parity, because none of
+the retained samples qualified. Use separate capture capacity for refusal
+candidates so routine admissions cannot fill it.
+
+The follow-up reserves eight records each for return-zero and return-one
+calls. A separate raw return-one counter covers the whole forwarding window.
+ESP-IDF v6.1 (`fff9895c82d`), C3 v0.4, app SHA-256
+`0523691883529d17adf3393afd75b72560ae8c7e44a0ce6116b71e9e2b6a4529`.
+CONFIRMED: 245 calls, zero raw return-one results, eight matching retained
+admissions and successful restoration. The other 237 calls exceeded the
+retained admission capacity. UNKNOWN: refusal parity. A different workload
+or a bounded controlled overlap is needed to exercise rejection.
+
+The passive scan window was increased from 30 to 60 ms, matching its 60 ms
+interval. ESP-IDF v6.1 (`fff9895c82d`), C3 v0.4, app SHA-256
+`39110a9ec48dcecf0c736759edc150f7ed8682c682dc1a30f7ebcf3d99fbdd9e`.
+CONFIRMED: 286 insert calls, zero raw refusals, eight matched admissions,
+and four overlaps among six comparable dispatched reservations. The route
+restored and ACL ended at central disconnect. No assertion or reset appeared.
+UNKNOWN: refusal parity. The existing HUS fixture drives timer callbacks
+without inserting arbiter objects. A controlled refusal fixture needs an
+evidence-backed candidate, a known blocker, and verified removal before either
+object's dispatch deadline.

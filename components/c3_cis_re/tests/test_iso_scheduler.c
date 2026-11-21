@@ -45,6 +45,15 @@ int main(void)
     assert(c3_iso_scheduler_publish(&s,2,5) && !c3_iso_scheduler_activate(&s,2,5));
     assert(c3_iso_scheduler_retire(&s,2,4,true) && c3_iso_scheduler_retire(&s,2,5,true));
     assert(c3_iso_scheduler_load(&s,3,r,7,NULL,0,7000,2875));
+    assert(c3_iso_scheduler_publish(&s,3,1) && c3_iso_scheduler_dispatch(&s,3,1));
+    assert(c3_iso_scheduler_publish(&s,3,2) && c3_iso_scheduler_dispatch(&s,3,2));
+    assert(!c3_iso_scheduler_dispatch(&s,3,2));
+    assert(!c3_iso_scheduler_retire(&s,3,1,false));
+    assert(!c3_iso_scheduler_abandon(&s,3));
+    assert(!c3_iso_scheduler_load(&s,4,r,7,NULL,0,7000,2875));
+    assert(c3_iso_scheduler_retire(&s,3,2,true));
+    assert(s.entries[0].state==C3_ISO_JOB_DISPATCHED);
+    assert(c3_iso_scheduler_retire(&s,3,1,true));
     saved=s;r[1].token=r[0].token;
     assert(!c3_iso_scheduler_load(&s,4,r,7,NULL,0,7000,2875) && !memcmp(&s,&saved,sizeof s));
     requests(r,10000);r[1].start_hus=11000;

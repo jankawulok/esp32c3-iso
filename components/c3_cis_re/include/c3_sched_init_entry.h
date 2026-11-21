@@ -54,7 +54,7 @@ typedef struct {
  bool parameter_prepared;
  /* Separate capability; absent/unknown baseline hook never blocks4INIT paths. */
  bool insert_hook_enabled;
- bool bound,busy,uncertain;
+ bool bound,busy,uncertain,retired;
 } c3_sched_init_entry_native_t;
 /* Default OFF TASK-only target discovery/bind. Entry saves/restores MIE and
  * inherits shared owner's ISR/default or explicitly qualified task-excluded
@@ -68,4 +68,7 @@ typedef struct {
  * Unknown/partial native execution traps rather than inventing a return value.
  * No native routes installed, reset/wake hook supplied or firmware flashed. */
 bool c3_sched_init_entry_native_targets(c3_sched_init_entry_targets_t *);
+/* Task-only, MIE clear, with independently frozen entry producers.
+ * Release an idle binding once. Storage stays pinned until stock readback. */
+bool c3_sched_init_entry_native_release(c3_sched_init_entry_native_t *);
 bool c3_sched_init_entry_native_bind(c3_sched_init_entry_native_t *,c3_sched_init_entry_targets_t *);

@@ -30,7 +30,11 @@ typedef struct {
  uint32_t captures;
  bool bound,busy,uncertain;
 } c3_sched_program_capture_t;
-/* Default OFF, TASK preparation only. Uses exact SDK mapper symbol and pinned
+/* Read-only mapper preflight in a task with MIE clear. The caller proves
+ * controller exclusion and an awake/cache-on window. Returns zero on refusal.
+ * This checks the mapped span and mapper identity, without taking ownership. */
+uintptr_t c3_sched_program_capture_native_mapping(void);
+/* Default OFF, excluded TASK preparation with MIE clear. Uses exact SDK mapper symbol and pinned
  * PLF slot188; no arbitrary mapper/table/address adoption. Fresh zeroed DRAM
  * context; clock independently handed over. No route or native queue writes. */
 bool c3_sched_program_capture_native_prepare(c3_sched_program_capture_t *,
@@ -49,4 +53,9 @@ bool c3_sched_program_capture_native_frame(void *,c3_sched_program_snapshot_t *,
  * No hardware descriptor writes or speculative rollback. See finish contract. */
 struct c3_sched_finish_plan;
 bool c3_sched_program_capture_native_commit(c3_sched_program_capture_t *,const struct c3_sched_finish_plan *);
+/* Read-only retirement snapshot in an explicitly excluded task. Requires
+ * EXCLUDED_TASK_ENTRY, saved MIE clear, a verifier that proves this task's
+ * producer exclusion and a matching empty engine programmer. Changes
+ * component scratch only. Other read and write paths remain ISR-only. */
+bool c3_sched_program_capture_native_observe_empty(c3_sched_program_capture_t *);
 bool c3_sched_program_capture_native_idle(c3_sched_program_capture_t *);

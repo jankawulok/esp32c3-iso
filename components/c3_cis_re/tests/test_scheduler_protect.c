@@ -74,8 +74,8 @@ static void selections(void)
             assert(omitted==mask && first<3 && !(mask&(1u<<first)));
             for(unsigned i=0;i<first;++i)assert(mask&(1u<<i));
         } else assert(first==99 && omitted==99);
-        const c3_iso_job_state_t owned[]={C3_ISO_JOB_PUBLISHED,C3_ISO_JOB_ACTIVE,C3_ISO_JOB_UNCERTAIN};
-        for(unsigned i=0;i<7;++i)for(unsigned j=0;j<3;++j) {
+        const c3_iso_job_state_t owned[]={C3_ISO_JOB_PUBLISHED,C3_ISO_JOB_ACTIVE,C3_ISO_JOB_DISPATCHED,C3_ISO_JOB_UNCERTAIN};
+        for(unsigned i=0;i<7;++i)for(unsigned j=0;j<sizeof owned/sizeof owned[0];++j) {
             s=before;s.entries[i].state=owned[j];first=omitted=99;
             assert(!c3_iso_scheduler_split_selection(&s,9,&first,&omitted));
             assert(first==99 && omitted==99);

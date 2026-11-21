@@ -21,18 +21,34 @@ c3_bis_sdu_offer_t c3_bis_sdu_queue_offer(c3_bis_sdu_queue_t *q,
         return C3_BIS_SDU_REJECTED;
     uint16_t delta = q->active ? (uint16_t)(counter - q->next) : 0;
     if (delta >= 0x8000u) return C3_BIS_SDU_STALE;
-    if (delta >= C3_BIS_SDU_SLOTS) return C3_BIS_SDU_REJECTED;
+    if (delta >= C3_BIS_SDU_SLOTS) {
+        c3_bis_sdu_window_receipt_t receipt = {
+            .offered=counter,.cursor=q->next,.copy=subevent,
+            .anchor_hus=anchor,.cursor_hus=q->anchor_hus,.now_hus=now,
+        };
+        if (!q->window_rejected) q->first_window_reject=receipt;
+        if (!q->window_rejected ||
+            delta > (uint16_t)(q->worst_window_reject.offered-q->worst_window_reject.cursor))
+            q->worst_window_reject=receipt;
+        ++q->window_rejected;
+        return C3_BIS_SDU_REJECTED;
+    }
     uint64_t age = elapsed(now, anchor);
     bool late=age < C3_BIS_SDU_CLOCK_WRAP/2 && age >= q->delay_hus;
     if (q->active) {
         uint64_t predicted = (q->anchor_hus + delta * INTERVAL_HUS) % C3_BIS_SDU_CLOCK_WRAP;
         uint64_t phase = elapsed(anchor, predicted);
-        if (phase > 800u && phase < C3_BIS_SDU_CLOCK_WRAP-800u)
+        if (phase > 800u && phase < C3_BIS_SDU_CLOCK_WRAP-800u) {
+            ++q->phase_rejected;
             return C3_BIS_SDU_REJECTED;
+        }
     }
     c3_bis_sdu_slot_t *slot = &q->slots[counter % C3_BIS_SDU_SLOTS];
     if (slot->valid) {
-        if (slot->counter!=counter) return C3_BIS_SDU_REJECTED;
+        if (slot->counter!=counter) {
+            ++q->slot_rejected;
+            return C3_BIS_SDU_REJECTED;
+        }
         /* Existing usable copy remains queued; this late repeat cannot cause
          * a missed SDU. Keep it distinct from a late first arrival. */
         return late ? C3_BIS_SDU_LATE_DUPLICATE : C3_BIS_SDU_DUPLICATE;

@@ -1,5 +1,8 @@
 # Implementation plan: component-owned global BLE scheduler
 
+
+The active implementation sequence is in the [scheduler execution plan](scheduler_execution_plan.md). See the [LE Audio receiver roadmap](../le_audio_receiver_plan.md) for release gates. The sections below retain the implementation history and evidence.
+
 ## Frozen route-publication mechanism — 2026-11-16
 
 Implemented a full-image handoff transaction and default-OFF native task pointer

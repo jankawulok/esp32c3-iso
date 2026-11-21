@@ -30,6 +30,11 @@ bool c3_sched_runtime_native_prepare(c3_sched_runtime_native_t *);
  * routes before completing timer-owner transfer and preparing the runtime.
  * Discovery alone neither arms these thunks nor authorizes their installation.
  * END routes are IP+6c0/+904, SKIP+6d0; +6d4 is TX and must stay native. */
+/* Dispatch only through the installed replacement END or SKIP service. */
+bool c3_sched_runtime_native_finish_dispatch(c3_sched_finish_kind_t kind);
+/* Bounded recovery of already terminal, component-owned slots.
+ * Other hardware states require separate qualification. */
+bool c3_sched_runtime_native_reconcile(void);
 bool c3_sched_runtime_native_targets(c3_sched_runtime_native_targets_t *);
 /* Explicit TASK arm of one permanent/preallocated runtime and mailbox, returning
  * compatible no-input dispatch/end/skip thunks. This only publishes the private

@@ -106,7 +106,7 @@ cases = {
     "queue_retirement": ["tests/test_queue_retirement.c"],
     "et_identity": ["tests/test_et_identity.c"],
     "rx_backing_plan": ["tests/test_rx_backing_plan.c", "c3_rx_backing_plan.c"],
-    "backing_observation": ["tests/test_backing_observation.c", "c3_backing_observation.c", "c3_coex_identity.c", "c3_rx_record_re.c"],
+    "backing_observation": ["tests/test_backing_observation.c", "c3_backing_observation.c", "c3_coex_identity.c", "c3_rx_record_re.c", "c3_radio_jobs.c"],
     "acl_timing": ["tests/test_acl_timing.c", "c3_acl_timing.c"],
     "coex_calendar": ["tests/test_coex_calendar.c", "c3_coex_calendar.c", "c3_split_reservation.c"],
     "split_reservation": ["tests/test_split_reservation.c", "c3_split_reservation.c"],

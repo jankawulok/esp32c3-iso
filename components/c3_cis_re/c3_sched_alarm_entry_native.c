@@ -1,5 +1,6 @@
 #include "c3_sched_alarm_entry_native.h"
 #include "c3_sched_rt.h"
+#include "c3_sched_init_entry.h"
 #if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE
 #include "esp_attr.h"
 #include "esp_memory_utils.h"
@@ -83,7 +84,7 @@ bool c3_sched_alarm_entry_native_targets(c3_sched_alarm_entry_targets_t *out)
 }
 bool c3_sched_alarm_entry_native_bind(c3_sched_alarm_entry_native_t *s,c3_sched_alarm_entry_targets_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->entry_busy||!output(out)||
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->bound||s->retired||s->entry_busy||!output(out)||
     !c3_sched_remove_native_bound(s->owner))return false;
  const c3_sched_remove_native_t *o=s->owner;
  const void *p[]={s,s->hs,o,o->engine,o->clock,o->arbiter,o->arbiter_driver,o->aux,o->aux_driver,o->timer};
@@ -99,7 +100,21 @@ bool c3_sched_alarm_entry_native_bind(c3_sched_alarm_entry_native_t *s,c3_sched_
  }
  __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");return ok;
 }
+bool c3_sched_alarm_entry_native_release(c3_sched_alarm_entry_native_t *s)
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !params(s)||active!=s||!s->bound||s->retired||
+    s->entry_busy||s->service.busy||s->service.uncertain||
+    !c3_sched_init_entry_empty(s->owner->engine))return false;
+ active=NULL;
+ s->bound=false;
+ s->retired=true;
+ __asm__ volatile("fence rw,rw":::"memory");
+ return true;
+}
+
 #else
+bool c3_sched_alarm_entry_native_release(c3_sched_alarm_entry_native_t *s){(void)s;return false;}
 bool c3_sched_alarm_entry_native_targets(c3_sched_alarm_entry_targets_t *out){(void)out;return false;}
 bool c3_sched_alarm_entry_native_bind(c3_sched_alarm_entry_native_t *s,c3_sched_alarm_entry_targets_t *out){(void)s;(void)out;return false;}
 #endif

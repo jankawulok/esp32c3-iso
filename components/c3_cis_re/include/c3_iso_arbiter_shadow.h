@@ -160,6 +160,10 @@ typedef enum {C3_ISO_PREPARE_WAIT=0,C3_ISO_PREPARE_DUE,C3_ISO_PREPARE_LATE} c3_i
 /* Raw ROM head timing branches only: preparation target is anchor coarse minus
  * prog_delay, retaining fine. DUE does not authorize RF/publication or retire
  * an existing active/programmer context. No timer or list is changed. */
+/* Same preparation decision for a verified native coarse/fine pair.
+ * Avoids a 64-bit time conversion when called from controller context. */
+bool c3_iso_shadow_prepare_raw(uint32_t anchor_coarse,uint32_t anchor_fine,
+    uint32_t now_coarse,uint32_t now_fine,uint8_t prog_delay,c3_iso_shadow_prepare_t *);
 bool c3_iso_shadow_prepare_classify(const c3_iso_sched_request_t *,uint32_t now_coarse,
     uint32_t now_fine,uint8_t prog_delay,c3_iso_shadow_prepare_t *);
 

@@ -749,3 +749,45 @@ measurement. Cache remains15s and quota7, no native node reused. Next: reusable
 node lifetime and faster planning, source refresh, then existing SDU/ISO delivery
 and two-BIS opportunities. See [validation](../validation.md), “Seven real
 controller-boundary BIS events with sparse clock feedback”.
+
+The split adapter records a policy entry as dispatched when its verified
+native start callback runs. Dispatched entries may coexist until each
+reservation and programmer lease has an independent retirement receipt.
+The single-active path still excludes a second active event. Outstanding
+dispatched entries block batch reuse, abandon and conflicting protection
+updates. Host sanitizer fixtures passed for overlapping dispatch and
+out-of-order retirement.
+
+The bounded C3 v0.4/nRF two-BIS run passed 1002 groups, 6012 checked starts
+and releases, and 6019 native queue retirements. In 5010 starts a previous
+reservation still awaited release. Receiver cleanup was clean and the
+decoder reported zero errors. Native start dispatch and radio programming
+remained in use. No ACL was active.
+
+Deferred programmer publication now requires the exact dispatched split
+node, bound radio token and active native pointer. A stale or wrong-slot
+receipt refuses before the programmer push. Retirement validates policy
+identity before native removal. The C3 v0.4/nRF repeat passed 1002 groups,
+6012 checked starts and releases, 6019 native queue retirements and clean
+shutdown with the dispatch guard enabled.
+
+The split start callback now measures controller time relative to the
+native preparation target (accepted node coarse minus `rwip_prog_delay`,
+with the node fine value). The fixed counters and extrema are logged by
+the task. On C3 v0.4, the complete 10-second nRF two-BIS run recorded all
+6012 starts within the measurement range, at +16 to +55 HUS (+8 to
++27.5 microseconds). All 6012 starts retired and shutdown was clean.
+These samples timestamp native callback arrival with diagnostic overhead.
+They do not measure the subsequent radio-programming latency or bound
+jitter with active ACL.
+
+Optional `C3_CIS_RE_ISO_SUBMIT_TIMING` timestamps the programmer queue
+readback after each push and aggregates the lead to the job's scheduled
+start only after token-matched publication confirmation. First and deferred
+descriptors are included. Fixed per-slot counters record valid, invalid and
+late samples plus minimum and maximum lead in half-microseconds. The
+application task prints them after the run. The option defaults OFF.
+The capture checker can require these receipts with `--submit-timing`.
+This measures queue publication, with the baseband's internal fetch and RF
+start outside the measurement. The receipt is prepared for the first
+component-owned receive dispatch test.

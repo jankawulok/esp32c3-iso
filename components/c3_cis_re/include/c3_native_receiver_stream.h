@@ -19,6 +19,8 @@ typedef struct {
     esp_err_t (*prepare_output)(const c3_bis_profile_t *,uint8_t channels,void *);
     bool (*finish_output)(bool radio_clean,void *);
     void (*poll)(void *); /* Optional bounded owner-task service; no ISO re-dispatch. */
+    /* Optional nonblocking capacity check before consuming an encoded frame. */
+    bool (*can_deliver)(void *);
     void (*frames)(const c3_bis_receiver_frame_t *,uint8_t channels,void *);
     void (*control)(const c3_bis_packet_result_t *,uint16_t counter,void *);
     bool (*admit_map)(const c3_big_control_packet_t *,void *);
@@ -51,7 +53,7 @@ typedef struct {
     c3_bis_rx_stop_reason_t stop_reason;
     esp_err_t error;
     int64_t begin_us,last_audio_us;
-    uint32_t audio_packets,rejected_packets,delivered_sdus;
+    uint32_t audio_packets,rejected_packets,delivered_sdus,delivery_backpressure;
     bool active,clean;
 } c3_native_receiver_stream_t;
 /* Blocking ACQUIRING owner operation after discovery_begin. Acquires/adopts

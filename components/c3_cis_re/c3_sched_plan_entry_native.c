@@ -1,5 +1,6 @@
 #include "c3_sched_plan_entry_native.h"
 #include "c3_sched_rt.h"
+#include "c3_sched_init_entry.h"
 #if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_PLAN_ENTRY_NATIVE
 #include "esp_attr.h"
 #include "esp_memory_utils.h"
@@ -179,7 +180,7 @@ bool c3_sched_plan_entry_native_targets(c3_sched_plan_entry_native_targets_t *ou
 {if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!planner_native_output(out))return false;planner_native_targets(out);return true;}
 bool c3_sched_plan_entry_native_bind(c3_sched_plan_entry_native_t *s,c3_sched_plan_entry_native_targets_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!planner_native_params(s)||s->bound||s->entry_busy||!planner_native_output(out)||!c3_sched_remove_native_bound(s->owner))return false;
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!planner_native_params(s)||s->bound||s->retired||s->entry_busy||!planner_native_output(out)||!c3_sched_remove_native_bound(s->owner))return false;
  const c3_sched_remove_native_t *o=s->owner;
  const void *p[]={s,o,o->engine,o->clock,o->arbiter,o->arbiter_driver,o->aux,o->aux_driver,o->timer};
  size_t sizes[]={sizeof *s,sizeof *o,sizeof *o->engine,sizeof *o->clock,sizeof *o->arbiter,sizeof *o->arbiter_driver,sizeof *o->aux,sizeof *o->aux_driver,sizeof *o->timer};
@@ -193,7 +194,21 @@ bool c3_sched_plan_entry_native_bind(c3_sched_plan_entry_native_t *s,c3_sched_pl
  }
  __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");return ok;
 }
+bool c3_sched_plan_entry_native_release(c3_sched_plan_entry_native_t *s)
+{
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
+    !planner_native_params(s)||active!=s||!s->bound||s->retired||
+    s->entry_busy||s->service.busy||s->service.uncertain||
+    !c3_sched_init_entry_empty(s->owner->engine))return false;
+ active=NULL;
+ s->bound=false;
+ s->retired=true;
+ __asm__ volatile("fence rw,rw":::"memory");
+ return true;
+}
+
 #else
+bool c3_sched_plan_entry_native_release(c3_sched_plan_entry_native_t *s){(void)s;return false;}
 bool c3_sched_plan_entry_native_targets(c3_sched_plan_entry_native_targets_t *out){(void)out;return false;}
 bool c3_sched_plan_entry_native_bind(c3_sched_plan_entry_native_t *s,c3_sched_plan_entry_native_targets_t *out){(void)s;(void)out;return false;}
 #endif

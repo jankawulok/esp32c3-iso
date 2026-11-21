@@ -3,6 +3,7 @@
 #endif
 #include "c3_rx_ring_probe.h"
 #include "c3_split_radio.h"
+#include "c3_sched_program_guard.h"
 #include "c3_radio_callback_probe.h"
 #include "c3_radio_jobs.h"
 #include "c3_radio_group.h"
@@ -38,6 +39,13 @@ static DRAM_ATTR uint32_t s_owned_eof, s_requeued, s_terminal, s_completion_bad;
 static DRAM_ATTR c3_radio_packet_metadata_t s_metadata[C3_RADIO_JOB_CAPACITY];
 static DRAM_ATTR uint32_t s_metadata_reads, s_metadata_bad;
 static DRAM_ATTR uint32_t s_queue_retired, s_queue_bad;
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+static DRAM_ATTR uint32_t s_publication_slot_token[16];
+static DRAM_ATTR uint8_t s_publication_slot_activity[16];
+static DRAM_ATTR uint32_t s_publication_activity_busy[8];
+static DRAM_ATTR uint32_t s_publication_backing_refused;
+static DRAM_ATTR uint32_t s_publication_slots_retired;
+#endif
 #if C3_CIS_RE_RX_GROUP_PAIR
 static DRAM_ATTR c3_radio_group_t s_group;
 #define NATIVE_JOB_COUNT (C3_CIS_RE_DUAL_BIS_RECOVERY ? 7u : C3_CIS_RE_BIG_CONTROL_FOUR_JOBS ? 4u : C3_CIS_RE_RX_GROUP_TRIPLE ? 3u : 2u)
@@ -386,8 +394,14 @@ bool IRAM_ATTR c3_radio_callback_probe_prepare(uintptr_t descriptor, uint8_t cha
     }
 #if C3_CIS_RE_RX_GROUP_PAIR
 #if C3_CIS_RE_DUAL_BIS_RECOVERY
-    if(selected!=0u || activity!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,0u) || !c3_rx_param_probe_dual_specs(specs) ||
-       !c3_rx_param_probe_dual_backing(specs))return false;
+    if(selected!=0u || activity!=c3_radio_jobs_dual_activity(C3_CIS_RE_DUAL_RECORD_BASE,0u) || !c3_rx_param_probe_dual_specs(specs))return false;
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    if (!c3_radio_jobs_backing_available(specs, 7u, s_publication_activity_busy)) {
+        ++s_publication_backing_refused;
+        return false;
+    }
+#endif
+    if (!c3_rx_param_probe_dual_backing(specs)) return false;
 #else
     if (selected != 0u || activity != 1u ||
 #if C3_CIS_RE_RX_GROUP_TRIPLE
@@ -513,11 +527,20 @@ uint32_t IRAM_ATTR c3_radio_callback_probe_queue_token(uintptr_t callback, uintp
     return job->token == context && job->state == C3_RADIO_JOB_QUEUED ? (uint32_t)context : 0u;
 }
 
-void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confirmed)
+void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, unsigned slot, bool confirmed)
 {
     if (!token) return;
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    if (!confirmed || slot>=16u || s_publication_slot_token[slot]!=token ||
+        *(volatile const uint8_t *)(sch_prog_env+slot*16u+12u)) __builtin_trap();
+#else
+    (void)slot;
+#endif
 #if C3_CIS_RE_RX_GROUP_PAIR
     if (!c3_radio_group_retire(&s_group, &s_pool, token, confirmed)) {
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+        __builtin_trap();
+#endif
         ++s_queue_bad; ++s_group_bad; return;
     }
 #else
@@ -525,6 +548,12 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
         ++s_queue_bad;
         return;
     }
+#endif
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    unsigned activity=s_publication_slot_activity[slot];
+    s_publication_activity_busy[activity>>5]&=~(1u<<(activity&31u));
+    s_publication_slot_token[slot]=0;
+    ++s_publication_slots_retired;
 #endif
 #if C3_CIS_RE_SPLIT_RESERVATIONS
     if(c3_split_radio_running(s_object) && !c3_split_radio_retire(s_object,token)) {
@@ -606,32 +635,174 @@ void IRAM_ATTR c3_radio_callback_probe_queue_retired(uint32_t token, bool confir
     }
 }
 
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+typedef struct {
+    uint32_t samples, late, invalid;
+    int32_t min_hus, max_hus;
+} submit_timing_t;
+static DRAM_ATTR submit_timing_t s_submit_timing[7];
+
+static void IRAM_ATTR record_submit_timing(uint32_t token, uint32_t coarse, uint32_t fine)
+{
+    unsigned slot = token & C3_RADIO_TOKEN_MASK;
+    if (slot >= 7u) return;
+    submit_timing_t *timing = &s_submit_timing[slot];
+    const c3_radio_job_t *job = &s_pool.jobs[slot];
+    const uint32_t raw = (job->spec.coarse - coarse) & 0x0fffffffu;
+    const int32_t ticks = raw >= 0x08000000u ? (int32_t)raw - 0x10000000 : (int32_t)raw;
+    if (job->token != token || fine >= 625u || job->spec.fine >= 625u ||
+        coarse > 0x0fffffffu || job->spec.coarse > 0x0fffffffu ||
+        ticks < -32768 || ticks > 32768) {
+        ++timing->invalid;
+        return;
+    }
+    const int32_t lead = ticks * 625 + (int32_t)job->spec.fine - (int32_t)fine;
+    if (!timing->samples || lead < timing->min_hus) timing->min_hus = lead;
+    if (!timing->samples || lead > timing->max_hus) timing->max_hus = lead;
+    ++timing->samples;
+    if (lead < 0) ++timing->late;
+}
+#endif
+
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+static DRAM_ATTR uint32_t s_publication_identity_match,s_publication_identity_mismatch;
+static DRAM_ATTR uint32_t s_publication_hw_match,s_publication_hw_mismatch,s_publication_hw_unavailable;
+
+static bool IRAM_ATTR observe_publication_identity(unsigned slot,uint32_t token,const uint32_t *descriptor)
+{
+    volatile const uint32_t *entry=(volatile const uint32_t *)(sch_prog_env+slot*16u);
+    bool software_ok=entry[0]==descriptor[1] && entry[1]==descriptor[0] &&
+        entry[2]==token && descriptor[4]==token && ((entry[3]&0xffu)!=0u);
+    if(software_ok)
+        ++s_publication_identity_match;
+    else ++s_publication_identity_mismatch;
+
+    /* Offset zero uses EMI selector zero on the pinned ECO3 ROM. */
+    volatile const uint32_t *selector=(volatile const uint32_t *)0x60031204u;
+    uint32_t map=*selector;
+    uintptr_t base=0x3fc00000u+((map<<2)&0x000ffffcu);
+    if((map>>18)!=0u || base<0x3fc80000u || base>0x3fce0000u-256u) {
+        ++s_publication_hw_unavailable;
+        return false;
+    }
+    volatile const uint16_t *hardware=(volatile const uint16_t *)(base+slot*16u);
+    uint16_t low=hardware[1],high=hardware[2],fine=hardware[3],backing=hardware[4];
+    uint8_t activity=((const uint8_t *)descriptor)[24];
+    if(*selector!=map) {
+        ++s_publication_hw_unavailable;
+        return false;
+    }
+    if(((uint32_t)high<<16|low)==descriptor[1] && descriptor[2]<625u &&
+            fine==624u-descriptor[2] && backing==(0x400u+90u*activity)/2u)
+    {
+        ++s_publication_hw_match;
+        return software_ok;
+    }
+    ++s_publication_hw_mismatch;
+    return false;
+}
+#endif
+
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+static DRAM_ATTR uint32_t s_publication_committed_with_readback;
+static DRAM_ATTR uint32_t s_publication_admitted,s_publication_refused;
+
+static bool IRAM_ATTR publication_slot_available(c3_radio_queue_snapshot_t before,uint8_t activity)
+{
+    if(before.producer>=16u || before.outstanding>=16u ||
+       s_publication_slot_token[before.producer] ||
+       *(volatile const uint8_t *)(sch_prog_env+before.producer*16u+12u)) {
+        ++s_publication_refused;
+        return false;
+    }
+    if(s_publication_activity_busy[activity>>5]&(1u<<(activity&31u))) {
+        ++s_publication_backing_refused;
+        return false;
+    }
+    return true;
+}
+
+static void IRAM_ATTR require_publication_readback(c3_radio_queue_snapshot_t before,
+    c3_radio_queue_snapshot_t after,uint32_t token,const uint32_t *descriptor)
+{
+    /* The native push has already run. A failed receipt must stop before
+     * committing the job, retrying the push, or releasing its backing. */
+    if(before.producer>=16u || before.outstanding>=16u ||
+       after.producer!=((before.producer+1u)&15u) ||
+       after.outstanding!=before.outstanding+1u ||
+       s_publication_slot_token[before.producer] ||
+       !observe_publication_identity(before.producer,token,descriptor)) __builtin_trap();
+    unsigned activity=((const uint8_t *)descriptor)[24];
+    uint32_t bit=1u<<(activity&31u);
+    if(s_publication_activity_busy[activity>>5]&bit) __builtin_trap();
+    s_publication_activity_busy[activity>>5]|=bit;
+    s_publication_slot_activity[before.producer]=(uint8_t)activity;
+    s_publication_slot_token[before.producer]=token;
+}
+#endif
+
 static bool IRAM_ATTR publish_tail_job(unsigned job)
 {
 #if C3_CIS_RE_RX_GROUP_PAIR
     if(!job || job>=s_group.count)return false;
     uint32_t token = s_group.token[job];
     uint32_t *program=s_tail_program[job-1u];
-    if (!c3_radio_jobs_publication_begin(&s_pool, token)) { ++s_group_bad; return false; }
     c3_radio_queue_snapshot_t before = {
         *(volatile uint8_t *)(sch_prog_env + 257u),
         *(volatile uint8_t *)(sch_prog_env + 258u)};
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    if (!publication_slot_available(before,((const uint8_t *)program)[24])) { ++s_group_bad; return false; }
+#endif
+    if (!c3_radio_jobs_publication_begin(&s_pool, token)) { ++s_group_bad; return false; }
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    ++s_publication_admitted;
+#endif
 #if C3_CIS_RE_RX_SUBMIT_TRACE
     c3_rx_param_probe_submit_begin(program, token);
 #endif
-    register uintptr_t av0 __asm__("a0") = (uintptr_t)program;
-    __asm__ volatile("call __real_r_sch_prog_push" : "+r"(av0) : :
-        "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
-        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+    c3_sched_guard_push_result_t guard = c3_sched_program_guard_submit(program);
+    if (guard == C3_SCHED_PUSH_UNBOUND)
+#endif
+    {
+        register uintptr_t av0 __asm__("a0") = (uintptr_t)program;
+        __asm__ volatile("call __real_r_sch_prog_push" : "+r"(av0) : :
+                         "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+                         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    }
 #if C3_CIS_RE_RX_SUBMIT_TRACE
     c3_rx_param_probe_submit_end();
+#endif
+#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+    if (guard == C3_SCHED_PUSH_REFUSED) {
+        ++s_group_bad;
+        return false;
+    }
 #endif
     c3_radio_queue_snapshot_t after = {
         *(volatile uint8_t *)(sch_prog_env + 257u),
         *(volatile uint8_t *)(sch_prog_env + 258u)};
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+    uint32_t submitted_coarse, submitted_fine;
+    c3_rx_param_probe_time(&submitted_coarse, &submitted_fine);
+#endif
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    require_publication_readback(before,after,token,program);
+#endif
     if (!c3_radio_jobs_publication_confirm(&s_pool, token, before, after)) {
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+        __builtin_trap();
+#endif
         ++s_group_bad; return false;
     }
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    ++s_publication_committed_with_readback;
+#else
+    observe_publication_identity(before.producer,token,program);
+#endif
+    record_submit_timing(token, submitted_coarse, submitted_fine);
+#endif
 #else
     (void)job;
 #endif
@@ -654,6 +825,7 @@ bool IRAM_ATTR c3_radio_callback_probe_publish_slot(unsigned slot)
 {
     if(!c3_split_radio_running(s_object) || !parent_dispatch_matches(s_object) ||
        !slot || slot>=s_group.count || !s_group.reservation_owned || s_group.blocked ||
+       !c3_split_radio_dispatch_matches(s_object,slot,s_group.token[slot]) ||
        !publish_tail_job(slot))return false;
     /* A child start can precede the previous PDU EOF. Keep its deadline
      * metadata until queue retirement advances to this newly published tail. */
@@ -665,28 +837,58 @@ bool IRAM_ATTR c3_radio_callback_probe_publish_slot(unsigned slot)
 }
 #endif
 
-void IRAM_ATTR c3_radio_callback_probe_commit(bool published)
+void IRAM_ATTR c3_radio_callback_probe_commit(bool published, uintptr_t descriptor)
 {
+    (void)descriptor;
     /* Backend excludes callbacks across queue publication and this commit. */
 #if C3_CIS_RE_RX_GROUP_PAIR
     c3_radio_queue_snapshot_t after = {
         *(volatile uint8_t *)(sch_prog_env + 257u),
         *(volatile uint8_t *)(sch_prog_env + 258u)};
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+    uint32_t submitted_coarse, submitted_fine;
+    c3_rx_param_probe_time(&submitted_coarse, &submitted_fine);
+#endif
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    if(!published) __builtin_trap();
+    require_publication_readback(s_first_before,after,s_current_token,(const uint32_t *)descriptor);
+#endif
     if (!published || !c3_radio_jobs_publication_confirm(&s_pool, s_current_token,
                                                          s_first_before, after)) {
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+        __builtin_trap();
+#endif
         ++s_rejected; ++s_group_bad;
     }
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+    else {
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+        ++s_publication_committed_with_readback;
+#else
+        observe_publication_identity(s_first_before.producer,s_current_token,(const uint32_t *)descriptor);
+#endif
+        record_submit_timing(s_current_token, submitted_coarse, submitted_fine);
+    }
+#endif
 #else
     if (!published || !c3_radio_jobs_queued(&s_pool, s_current_token)) ++s_rejected;
 #endif
 }
 
-bool IRAM_ATTR c3_radio_callback_probe_publication_begin(void)
+bool IRAM_ATTR c3_radio_callback_probe_publication_begin(uintptr_t descriptor)
 {
+    (void)descriptor;
 #if C3_CIS_RE_RX_GROUP_PAIR
     s_first_before.producer = *(volatile uint8_t *)(sch_prog_env + 257u);
     s_first_before.outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
-    return c3_radio_jobs_publication_begin(&s_pool, s_current_token);
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    if(!publication_slot_available(s_first_before,((const uint8_t *)descriptor)[24])) return false;
+#endif
+    if(!c3_radio_jobs_publication_begin(&s_pool, s_current_token)) return false;
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    ++s_publication_admitted;
+#endif
+    return true;
 #else
     return true;
 #endif
@@ -699,15 +901,22 @@ void IRAM_ATTR c3_radio_callback_probe_claim(uint8_t cursor, uint8_t activity)
     else ++s_retire_bad;
 }
 
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_sched_remove_native.h"
+#endif
 static uintptr_t IRAM_ATTR c3_epoch_r_sch_arb_remove_body(uintptr_t object, uintptr_t mode)
 {
     bool observed = s_in_callback && object == (uintptr_t)lld_test_env && mode == 1u;
     uintptr_t active_before = observed ? *(volatile uint32_t *)(sch_arb_env + 8u) : 0u;
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    const uintptr_t av0 = c3_sched_remove_native_dispatch((uint32_t)object, (uint32_t)mode);
+#else
     register uintptr_t av0 __asm__("a0") = object;
     register uintptr_t av1 __asm__("a1") = mode;
     __asm__ volatile("call __real_r_sch_arb_remove" : "+r"(av0), "+r"(av1)
         : : "ra", "a2", "a3", "a4", "a5", "a6", "a7",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+#endif
     if (observed) {
         uintptr_t active_after = *(volatile uint32_t *)(sch_arb_env + 8u);
         /* Terminal native teardown retains its existing result observation;
@@ -794,6 +1003,35 @@ void c3_radio_callback_probe_control_log(void)
 #endif
 }
 
+void c3_radio_callback_probe_queue_log(void)
+{
+    ESP_LOGI("c3_radio_jobs", "matched queue retired=%" PRIu32 " bad=%" PRIu32,
+             s_queue_retired, s_queue_bad);
+#if C3_CIS_RE_ISO_SUBMIT_TIMING
+    ESP_LOGI("c3_iso_submit","publication match=%" PRIu32 " mismatch=%" PRIu32,
+        s_publication_identity_match,s_publication_identity_mismatch);
+#if C3_CIS_RE_ISO_PUBLICATION_GATE
+    ESP_LOGI("c3_iso_submit","gated publication committed=%" PRIu32 " slot_retired=%" PRIu32,
+        s_publication_committed_with_readback,s_publication_slots_retired);
+    ESP_LOGI("c3_iso_submit","publication admission accepted=%" PRIu32 " refused=%" PRIu32,
+        s_publication_admitted,s_publication_refused);
+    unsigned backing_held=0;
+    for(unsigned i=0;i<8u;++i) backing_held+=s_publication_activity_busy[i]!=0;
+    ESP_LOGI("c3_iso_submit","publication backing refused=%" PRIu32 " held_words=%u",
+        s_publication_backing_refused,backing_held);
+#endif
+    ESP_LOGI("c3_iso_submit","hardware publication match=%" PRIu32 " mismatch=%" PRIu32 " unavailable=%" PRIu32,
+        s_publication_hw_match,s_publication_hw_mismatch,s_publication_hw_unavailable);
+    for (unsigned slot = 0; slot < 7u; ++slot) {
+        const submit_timing_t *timing = &s_submit_timing[slot];
+        ESP_LOGI("c3_iso_submit", "slot=%u confirmed=%" PRIu32 " late=%" PRIu32
+                 " invalid=%" PRIu32 " lead_hus=%" PRId32 "/%" PRId32,
+                 slot, timing->samples, timing->late, timing->invalid,
+                 timing->min_hus, timing->max_hus);
+    }
+#endif
+}
+
 void c3_radio_callback_probe_log(void)
 {
     c3_radio_callback_probe_control_log();
@@ -821,8 +1059,7 @@ void c3_radio_callback_probe_log(void)
              s_metadata_reads, s_metadata_bad);
     ESP_LOGI("c3_radio_jobs", "arbiter dispatch cleared=%" PRIu32 " unconfirmed=%" PRIu32,
              s_remove_transition, s_remove_no_transition);
-    ESP_LOGI("c3_radio_jobs", "matched queue retired=%" PRIu32 " bad=%" PRIu32,
-             s_queue_retired, s_queue_bad);
+    c3_radio_callback_probe_queue_log();
 }
 
 #if C3_CIS_RE_SPLIT_RESERVATION_PROBE
