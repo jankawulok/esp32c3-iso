@@ -17,7 +17,7 @@ typedef struct {
     };
     uint8_t data[255];
 } pa_record_t;
-static pa_record_t pa_ring[8];
+static pa_record_t pa_ring[4];
 static atomic_uint pa_head,pa_tail,pa_dropped,pa_report_dropped,scan_report_dropped;
 static atomic_bool pa_report_gap;
 static atomic_uint public_post_failures;
@@ -124,15 +124,15 @@ esp_err_t c3_native_gap_queue_pa(const esp_ble_iso_gap_app_event_t *event)
         atomic_store_explicit(&pa_report_gap,true,memory_order_relaxed);
         return ESP_ERR_NO_MEM;
     }
-    if (event->type==ESP_BLE_ISO_GAP_EVENT_EXT_SCAN_RECV && head-tail>=6u) {
+    if (event->type==ESP_BLE_ISO_GAP_EVENT_EXT_SCAN_RECV && head-tail>=3u) {
         atomic_fetch_add_explicit(&scan_report_dropped,1u,memory_order_relaxed);
         return ESP_ERR_NO_MEM; /* Complete advertisements only: no chain to join. */
     }
-    if (head-tail>=8u) {
+    if (head-tail>=4u) {
         atomic_fetch_add_explicit(&pa_dropped,1u,memory_order_relaxed);
         return ESP_ERR_NO_MEM;
     }
-    pa_record_t *record=&pa_ring[head&7u];
+    pa_record_t *record=&pa_ring[head&3u];
     record->type=event->type;
     if (event->type==ESP_BLE_ISO_GAP_EVENT_PA_SYNC) record->sync=event->pa_sync;
     else if (event->type==ESP_BLE_ISO_GAP_EVENT_PA_SYNC_LOST) record->lost=event->pa_sync_lost;
@@ -158,7 +158,7 @@ esp_err_t c3_native_gap_drain(void)
     unsigned tail=atomic_load_explicit(&pa_tail,memory_order_relaxed);
     const unsigned head=atomic_load_explicit(&pa_head,memory_order_acquire);
     while (tail!=head) {
-        const pa_record_t *record=&pa_ring[tail&7u];
+        const pa_record_t *record=&pa_ring[tail&3u];
         esp_ble_iso_gap_app_event_t event={.type=record->type};
         if (record->type==ESP_BLE_ISO_GAP_EVENT_PA_SYNC) event.pa_sync=record->sync;
         else if (record->type==ESP_BLE_ISO_GAP_EVENT_PA_SYNC_LOST) event.pa_sync_lost=record->lost;

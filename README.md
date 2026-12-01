@@ -31,7 +31,7 @@ For a plain-language explanation of the stock/custom scheduling boundary, see
 
 ## Official ISO header coverage
 
-As of 2026-10-15, **8 of 21 functions are functional (~38%)** within the admitted receiver subset. All 21 symbols from the pinned ESP-IDF `esp_ble_iso_common_api.h` are defined. This percentage counts functions; it does not measure receiver completeness, Bluetooth qualification or interoperability.
+**14 of 21 functions are functional (~67%)** within the admitted receiver and CIS peripheral server subsets. All 21 symbols from the pinned ESP-IDF `esp_ble_iso_common_api.h` are defined. This percentage counts functions; it does not measure receiver completeness, Bluetooth qualification or interoperability.
 
 ### Functional receiver subset
 
@@ -42,11 +42,17 @@ As of 2026-10-15, **8 of 21 functions are functional (~38%)** within the admitte
 | `esp_ble_iso_big_register_cb` | BIG lifecycle callback registration |
 | `esp_ble_iso_big_sync` | One selected BIS or the admitted experimental BIS1/BIS2 pair |
 | `esp_ble_iso_big_terminate` | Receiver termination with deferred completion after cleanup |
-| `esp_ble_iso_chan_get_info` | Admitted receive-channel information |
-| `esp_ble_iso_setup_data_path` | Receive output path: HCI, transparent coding |
-| `esp_ble_iso_remove_data_path` | Receive output-path removal |
+| `esp_ble_iso_chan_get_info` | Admitted receive/CIS-peripheral channel information |
+| `esp_ble_iso_setup_data_path` | Receive output and CIS input path: HCI, transparent coding |
+| `esp_ble_iso_remove_data_path` | Data-path removal |
+| `esp_ble_iso_server_register` | CIS peripheral server registration (host lifecycle; RF ACK check pending) |
+| `esp_ble_iso_server_unregister` | CIS peripheral server unregistration while idle |
+| `esp_ble_iso_chan_disconnect` | Connected CIS channel local disconnection |
+| `esp_ble_iso_chan_send` | Queued CIS TX SDU submission on fixed input ring |
+| `esp_ble_iso_chan_send_ts` | Timestamped CIS TX SDU submission on fixed input ring |
+| `esp_ble_iso_chan_get_tx_sync` | Latest completed CIS TX anchor/offset/sequence query |
 
-Receive callbacks provide payloads, valid/lost status, sequence numbers and ISO timestamps. Timestamp accuracy inherits the estimated radio anchor and remains subject to hardware qualification. Reception currently admits unencrypted, unframed 2M/10 ms broadcasts with BN=1, PTO=0 and NSE=IRC=3; the functions do not imply support for arbitrary ISO configurations.
+Receive callbacks provide payloads, valid/lost status, sequence numbers and ISO timestamps. Timestamp accuracy inherits the estimated radio anchor and remains subject to hardware qualification. Reception currently admits unencrypted, unframed 2M/10 ms broadcasts with BN=1, PTO=0 and NSE=IRC=3; the functions do not imply support for arbitrary ISO configurations. CIS server and TX functions are verified at the host/API boundary; live silicon CIS RF ACK qualification remains pending.
 
 ### Defined but unsupported
 
@@ -54,12 +60,10 @@ These functions return explicit unsupported errors for otherwise accepted argume
 
 | Feature | Official functions |
 | --- | --- |
-| CIS server | `esp_ble_iso_server_register`, `esp_ble_iso_server_unregister` |
 | CIG management | `esp_ble_iso_cig_create`, `esp_ble_iso_cig_reconfigure`, `esp_ble_iso_cig_terminate` |
-| CIS channel lifecycle | `esp_ble_iso_chan_connect`, `esp_ble_iso_chan_disconnect` |
+| CIS central connect | `esp_ble_iso_chan_connect` |
 | Broadcast transmitter advertising | `esp_ble_iso_big_ext_adv_add`, `esp_ble_iso_big_ext_adv_delete` |
 | Broadcast creation | `esp_ble_iso_big_create` |
-| ISO transmission | `esp_ble_iso_chan_send`, `esp_ble_iso_chan_send_ts`, `esp_ble_iso_chan_get_tx_sync` |
 
 Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header. Reusing the official BAP sink also requires host-layer integration beyond these public functions; see the [BAP integration audit](docs/reverse_engineering/bap_sink_integration.md).
 

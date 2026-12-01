@@ -1,0 +1,6 @@
+version: "0.2.0"
+description: "Experimental ESP32-C3 BLE ISO (BIS/CIS) component implementing ESP-IDF esp_ble_iso_common_api.h"
+targets:
+  - esp32c3
+dependencies:
+  idf: ">=6.1.0"

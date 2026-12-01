@@ -1,5 +1,25 @@
 menu "C3 CIS reverse engineering"
 
+choice C3_CIS_RE_PROFILE
+    prompt "Component Integration Profile"
+    default C3_CIS_RE_PROFILE_CUSTOM
+    help
+        Preset profile for ESP32-C3 ISO integration. Keep CUSTOM to configure
+        individual CMake/Kconfig options directly.
+
+    config C3_CIS_RE_PROFILE_CUSTOM
+        bool "Custom / CMake-driven configuration"
+
+    config C3_CIS_RE_PROFILE_CONCURRENT_BIS
+        bool "Concurrent Stereo BIS + BLE (RT Scheduler)"
+
+    config C3_CIS_RE_PROFILE_LEAN_STANDALONE
+        bool "Lean Standalone BIS Player"
+
+    config C3_CIS_RE_PROFILE_EXPERIMENTAL_CIS
+        bool "Experimental CIS Peripheral Server"
+endchoice
+
 config C3_CIS_RE_LARGE_GATT_READ
     bool "Return a large test characteristic value to exercise ACL fragmentation"
     default n

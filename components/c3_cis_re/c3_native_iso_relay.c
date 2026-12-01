@@ -1,4 +1,5 @@
 #include "c3_native_iso_relay.h"
+#include "c3_native_iso_cis.h"
 #include "c3_native_receiver_stats.h"
 #include "c3_native_big_callbacks.h"
 #include "c3_bis_sequence.h"
@@ -247,7 +248,7 @@ esp_err_t c3_native_iso_relay_check_transport_size(const c3_biginfo_t *info,uint
     if(second_channel) {
         esp_ble_iso_chan_t *both[]={bound_channel,second_channel};
         esp_ble_iso_big_sync_param_t dual={.bis_channels=both,.num_bis=2,.bis_bitfield=3,.mse=3,.sync_timeout=100};
-        if(c3_native_iso_validate_big_sync(&dual)!=ESP_OK || info->num_bis!=2 || required!=100u)return ESP_ERR_NOT_SUPPORTED;
+        if(c3_native_iso_validate_big_sync(&dual)!=ESP_OK || info->num_bis!=2 || !required || required>C3_BIS_SDU_BYTES)return ESP_ERR_NOT_SUPPORTED;
         const esp_ble_iso_chan_io_qos_t *other=second_channel->qos->rx;
         if((other->sdu && other->sdu<required)||(other->max_pdu && other->max_pdu<required))return ESP_ERR_NOT_SUPPORTED;
     }
@@ -335,6 +336,7 @@ esp_err_t esp_ble_iso_chan_get_info(esp_ble_iso_chan_t *chan,esp_ble_iso_info_t 
 {
     if (!chan || !out) return ESP_ERR_INVALID_ARG;
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
+    if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_get_info(chan,out);
     portENTER_CRITICAL(&info_lock);
     bool available=info_valid && (chan==info_channel || chan==second_info_channel);
     if (available) *out=chan==second_info_channel?second_info:published_info;
@@ -465,6 +467,7 @@ esp_err_t esp_ble_iso_setup_data_path(const esp_ble_iso_chan_t *chan,uint8_t dir
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
     if (!chan || !path || (dir!=ESP_BLE_ISO_DATA_PATH_DIR_INPUT &&
         dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT)) return ESP_ERR_INVALID_ARG;
+    if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_setup_data_path(chan,dir,path);
     if (dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT || path->pid!=ESP_BLE_ISO_DATA_PATH_HCI ||
         path->format!=ESP_BLE_ISO_CODING_FORMAT_TRANSPARENT || path->cid || path->vid ||
         path->delay || path->cc_len) return ESP_ERR_NOT_SUPPORTED;
@@ -482,6 +485,7 @@ esp_err_t esp_ble_iso_remove_data_path(const esp_ble_iso_chan_t *chan,uint8_t di
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
     if (!chan || (dir!=ESP_BLE_ISO_DATA_PATH_DIR_INPUT &&
         dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT)) return ESP_ERR_INVALID_ARG;
+    if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_remove_data_path(chan,dir);
     if (dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT) return ESP_ERR_NOT_SUPPORTED;
     if (!is_owner()) return path_request(chan,false);
     portENTER_CRITICAL(&info_lock);
