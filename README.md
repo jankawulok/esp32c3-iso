@@ -36,7 +36,7 @@ Rather than rewriting the entire Bluetooth controller or RF calibration stack, `
    - Fixed-storage scheduler engine, HS/HUS timer owners, and atomic `r_ip_funcs_p` route-table handoff designed to replace global native arbitration safely for concurrent ACL + BIS + CIS.
    - Already passed live ESP32-C3 silicon ACL + GATT takeover verification (`examples/scheduler_baseline`); full integration into `auracast_speaker` / `c3_native_receiver_owner` remains the next hardware integration phase.
 
-See [Architecture Deep-Dive](docs/architecture.md) and [How the Scheduler Works](docs/scheduler_explained.md) for module-by-module details.
+See [Architecture Deep-Dive](docs/architecture.md), [**Replacement Scheduler (`c3_sched_*`)**](docs/scheduler.md), and [Stock-Arbiter BIS Overlay](docs/scheduler_explained.md) for module-by-module details and diagrams.
 
 ### 10 ms Over-the-Air BIS Pipeline
 
@@ -195,7 +195,8 @@ None — all 21 official functions from the pinned `esp_ble_iso_common_api.h` he
 
 - [**Documentation Map (`docs/README.md`)**](docs/README.md) — Categorized index of guides, validation receipts, and reverse-engineering records
 - [**Architecture Deep-Dive (`docs/architecture.md`)**](docs/architecture.md) — State machines, owner/stream contracts, and Stock Overlay vs Replacement Scheduler
-- [**How the Scheduler Works (`docs/scheduler_explained.md`)**](docs/scheduler_explained.md) — Plain-language walk-through of ROM arbiter vs custom scheduling
+- [**Replacement Global Scheduler (`docs/scheduler.md`)**](docs/scheduler.md) — Vector architecture, 9-step atomic `r_ip_funcs_p` takeover, and live C3 ACL+GATT silicon results
+- [**Stock-Arbiter BIS Overlay (`docs/scheduler_explained.md`)**](docs/scheduler_explained.md) — Plain-language walk-through of the default BIS overlay vs native arbiter
 - [**API & Integration (`docs/integration.md`)**](docs/integration.md) — CMake flags, `esp_ble_iso_*` / `esp_ble_audio_*` usage, and coexistence profiles
 - [**Speaker Discovery & GATT (`docs/speaker_discovery.md`)**](docs/speaker_discovery.md) — Phone discovery, BASS/VCS/PACS status, and ACL handoff behavior
 - [**Status (`docs/status.md`)**](docs/status.md) & [**Validation Log (`docs/validation.md`)**](docs/validation.md) — Chronological hardware receipts and open gates

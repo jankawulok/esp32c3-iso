@@ -1,4 +1,10 @@
-# How the C3 ISO scheduler works
+# How the Stock-Arbiter BIS Overlay Works
+
+> [!NOTE]
+> **Looking for the new Nov 2026 replacement global scheduler (`c3_sched_*`)?**
+> See [**Replacement Global Scheduler (`c3_sched_*`)**](scheduler.md) (with vector architecture, 9-step `r_ip_funcs_p` atomic takeover, and live ESP32-C3 v0.4 ACL+GATT silicon results).
+>
+> This page explains the **Qualified BIS Overlay** (`Mode A`, default in `examples/auracast_speaker`, `examples/iso_receiver`, and `examples/bis_player`), which keeps the stock ROM arbiter intact while scheduling BIS receive opportunities.
 
 ## Simple explanation
 

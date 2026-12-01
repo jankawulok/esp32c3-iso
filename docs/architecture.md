@@ -52,7 +52,7 @@ Developed in [`c3_sched_engine.c`](../components/c3_cis_re/) and verified in [`e
 - Passed live ESP32-C3 v0.4 ACL + GATT takeover (`2` connections, `31` reads, `30` writes, `0` faults).
 - Not yet wired into `auracast_speaker` or `c3_native_receiver_owner`; enabling concurrent ACL+BIS playback through this unified engine is ongoing integration work.
 
-See [`scheduler_explained.md`](scheduler_explained.md) for a visual comparison of how the stock ROM arbiter interacts with `r_ip_funcs_p`.
+See [**Replacement Global Scheduler (`scheduler.md`)**](scheduler.md) for the vector architecture, 9-step atomic `r_ip_funcs_p` takeover diagram, and silicon receipts, or [`scheduler_explained.md`](scheduler_explained.md) for the stock-arbiter BIS overlay (`Mode A`).
 
 ---
 

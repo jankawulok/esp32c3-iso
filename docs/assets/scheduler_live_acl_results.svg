@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 500" width="1120" height="500">
+  <!-- Canvas -->
+  <rect x="2" y="2" width="1116" height="496" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="700">
+    ESP32-C3 v0.4 Silicon, Static ELF &amp; Host Verification Receipts
+  </text>
+  <text x="28" y="54" fill="#8b949e" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5">
+    Live ACL + GATT Takeover (2026-11-24, examples/scheduler_baseline) • Static IRAM/Direct-Call Audits • Host Fuzzing
+  </text>
+
+  <!-- TOP KPI ROW (4 Cards) -->
+  <rect x="28" y="72" width="254" height="84" rx="10" fill="#102119" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="46" y="106" fill="#56d364" font-family="ui-monospace, monospace" font-size="26" font-weight="700">293 / 293</text>
+  <text x="46" y="128" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">100% Queue Retirement Match</text>
+  <text x="46" y="145" fill="#8b949e" font-family="ui-monospace, monospace" font-size="10.5">pushes = starts = finishes = frames</text>
+
+  <rect x="298" y="72" width="254" height="84" rx="10" fill="#111d2e" stroke="#58a6ff" stroke-width="1.5"/>
+  <text x="316" y="106" fill="#79c0ff" font-family="ui-monospace, monospace" font-size="26" font-weight="700">586 Passes</text>
+  <text x="316" y="128" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">Live BLE ACL + GATT Traffic</text>
+  <text x="316" y="145" fill="#8b949e" font-family="ui-monospace, monospace" font-size="10.5">2 connects • 31 reads • 30 writes</text>
+
+  <rect x="568" y="72" width="254" height="84" rx="10" fill="#102119" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="586" y="106" fill="#56d364" font-family="ui-monospace, monospace" font-size="26" font-weight="700">0 Faults</text>
+  <text x="586" y="128" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">Exact Clean Restore (step=9/9)</text>
+  <text x="586" y="145" fill="#8b949e" font-family="ui-monospace, monospace" font-size="10.5">restored_exact=1 • stack_hwm=1384B</text>
+
+  <rect x="838" y="72" width="254" height="84" rx="10" fill="#1b152a" stroke="#a371f7" stroke-width="1.5"/>
+  <text x="856" y="106" fill="#d2a8ff" font-family="ui-monospace, monospace" font-size="26" font-weight="700">276 IRAM Fns</text>
+  <text x="856" y="128" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">83,134 B RT Closure PASS</text>
+  <text x="856" y="145" fill="#8b949e" font-family="ui-monospace, monospace" font-size="10.5">39 RT roots • 0 unapproved calls</text>
+
+  <!-- BOTTOM-LEFT: Horizontal Bar Chart of Live ACL + GATT Counters -->
+  <rect x="28" y="174" width="540" height="304" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <text x="46" y="198" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700">
+    Live ESP32-C3 v0.4 ACL + GATT Takeover Counters (Mac bleak Central)
+  </text>
+
+  <!-- Bar scale: max=586 -> bar width=300 px (x starts at 212) -->
+  <text x="46" y="232" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">runtime_passes</text>
+  <rect x="212" y="220" width="300" height="16" rx="4" fill="#58a6ff"/>
+  <text x="520" y="232" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">586</text>
+
+  <text x="46" y="260" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">removes</text>
+  <rect x="212" y="248" width="151" height="16" rx="4" fill="#a371f7"/>
+  <text x="371" y="260" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">295</text>
+
+  <text x="46" y="288" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">push / start / fin / frm</text>
+  <rect x="212" y="276" width="150" height="16" rx="4" fill="#3fb950"/>
+  <text x="370" y="288" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">293 (exact 4-way match)</text>
+
+  <text x="46" y="316" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">con_inserts</text>
+  <rect x="212" y="304" width="134" height="16" rx="4" fill="#38bdf8"/>
+  <text x="354" y="316" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">261</text>
+
+  <text x="46" y="344" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">adv_inserts</text>
+  <rect x="212" y="332" width="18" height="16" rx="4" fill="#38bdf8"/>
+  <text x="238" y="344" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">32</text>
+
+  <text x="46" y="372" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">gatt_reads / writes</text>
+  <rect x="212" y="360" width="31" height="16" rx="4" fill="#d29922"/>
+  <text x="251" y="372" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">31 reads / 30 writes</text>
+
+  <text x="46" y="400" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">slice / plan completed</text>
+  <rect x="212" y="388" width="14" height="16" rx="4" fill="#d29922"/>
+  <text x="234" y="400" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">18 slice / 7 plan</text>
+
+  <text x="46" y="428" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="11.5">ACL connects / param upd</text>
+  <rect x="212" y="416" width="6" height="16" rx="3" fill="#f78166"/>
+  <text x="226" y="428" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">2 sessions / 1 param upd (itvl 9-&gt;36)</text>
+
+  <text x="46" y="460" fill="#8b949e" font-family="ui-sans-serif, sans-serif" font-size="11">
+    Hardware: ESP32-C3 v0.4 • Zero panics, traps, IWDT timeouts, or resets • stack_hwm=1384 B
+  </text>
+
+  <!-- BOTTOM-RIGHT: Multi-Layer Verification Matrix -->
+  <rect x="584" y="174" width="508" height="304" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <text x="602" y="198" fill="#f0f6fc" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700">
+    Multi-Layer Static, Silicon &amp; Host Verification Matrix
+  </text>
+
+  <!-- Row 1: No-Radio Silicon -->
+  <rect x="602" y="214" width="472" height="54" rx="6" fill="#112119" stroke="#2ea043" stroke-width="1.1"/>
+  <text x="614" y="233" fill="#7ee787" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700">PASS • Silicon No-Radio Takeover (2026-11-21)</text>
+  <text x="614" y="253" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="10.5">cb_in_isr=1, delta_hs=2, fault=0, owners=1:3/1:3, restored_exact=1</text>
+
+  <!-- Row 2: Direct-Call Audit -->
+  <rect x="602" y="278" width="472" height="54" rx="6" fill="#111d2e" stroke="#388bfd" stroke-width="1.1"/>
+  <text x="614" y="297" fill="#79c0ff" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700">PASS • ELF Direct-Transfer Audit (audit_scheduler_direct_calls.py)</text>
+  <text x="614" y="317" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="10.5">0 unapproved app transfers, 1 approved (r_sch_prog_push), 39 ROM</text>
+
+  <!-- Row 3: RT IRAM Closure -->
+  <rect x="602" y="342" width="472" height="54" rx="6" fill="#1b152a" stroke="#8957e5" stroke-width="1.1"/>
+  <text x="614" y="361" fill="#d2a8ff" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700">PASS • 39-Root RT IRAM Closure (check_scheduler_rt_closure.py)</text>
+  <text x="614" y="381" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="10.5">276 ELF functions (83,134 B), 0 flash leaks, 0 udivdi3/umoddi3</text>
+
+  <!-- Row 4: Host Differential & Fuzz -->
+  <rect x="602" y="406" width="472" height="54" rx="6" fill="#211a10" stroke="#d29922" stroke-width="1.1"/>
+  <text x="614" y="425" fill="#fbbf24" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700">PASS • Host ASan / UBSan Differential Suites (tools/check_receiver_host.py)</text>
+  <text x="614" y="445" fill="#c9d1d9" font-family="ui-monospace, monospace" font-size="10.5">420k conflict, 65,536 kick pairs, 40k dispatch, 10k arbiter txns</text>
+</svg>

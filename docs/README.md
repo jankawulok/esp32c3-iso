@@ -9,7 +9,8 @@ A categorized guide to architecture notes, build instructions, validation receip
 | Document | Description |
 | --- | --- |
 | [**Architecture Deep-Dive**](architecture.md) | 5-layer overview, ACL/BIS handoff state machine, Stock Overlay vs Replacement Scheduler, and audio pipeline |
-| [**How the Scheduler Works**](scheduler_explained.md) | Plain-language explanation of ROM arbiter callbacks, `r_ip_funcs_p`, and coexistence limits |
+| [**Replacement Global Scheduler (`c3_sched_*`)**](scheduler.md) | Vector architecture, 38-route `r_ip_funcs_p` atomic takeover, separated leases, and live ACL+GATT silicon results |
+| [**Stock-Arbiter BIS Overlay**](scheduler_explained.md) | Plain-language explanation of the default ROM arbiter BIS overlay and coexistence limits |
 | [**API & Integration Guide**](integration.md) | CMake flags, `esp_ble_iso_common_api.h` / `esp_ble_audio_*` integration, and two-BIS stereo setup |
 | [**Speaker Discovery & GATT**](speaker_discovery.md) | LE Audio Extended Advertising, `CAS`/`TMAS`/`PACS`/`BASS`/`VCS`/`DIS`, `esp-emu` test status, and ACL handoff limits |
 | [**LE Audio Receiver Plan**](le_audio_receiver_plan.md) | Qualification roadmap from exclusive BIS to concurrent ACL+BIS and CIS |
