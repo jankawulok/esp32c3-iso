@@ -19,7 +19,7 @@
 #include "c3_iso_arbiter_shadow.h"
 #include "c3_sched_native_event.h"
 #include "c3_sched_timer_native.h"
-#if C3_SAMPLE_SCHED_LIVE_ACL
+#if C3_SAMPLE_SCHED_LIVE_ACL || C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #endif
@@ -1256,7 +1256,7 @@ extern uintptr_t *r_ip_funcs_p;
 
 static DRAM_ATTR c3_sched_owner_t sched_owner;
 
-#if C3_SAMPLE_SCHED_LIVE_NO_RADIO || C3_SAMPLE_SCHED_LIVE_ACL
+#if C3_SAMPLE_SCHED_LIVE_NO_RADIO || C3_SAMPLE_SCHED_LIVE_ACL || C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL
 static void log_owner_receipt(const char *sample, const c3_sched_owner_idle_receipt_t *r)
 {
     ESP_LOGI(TAG, "%s awake=%d mie_clear=%d captured=%d irq=%08lx/%08lx queue=%u/%u/%u "
@@ -1269,7 +1269,7 @@ static void log_owner_receipt(const char *sample, const c3_sched_owner_idle_rece
 }
 #endif
 
-#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO && !C3_SAMPLE_SCHED_LIVE_ACL
+#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO && !C3_SAMPLE_SCHED_LIVE_ACL && !C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL
 static bool IRAM_ATTR refusal_diag_verify_timer_window(void *context, bool replacement_live,
                                                        c3_sched_timer_quiescence_t proof[2])
 {
@@ -1856,6 +1856,315 @@ static bool probe_installer_live_acl(const c3_sched_route_capture_t *baseline)
     return overall_pass;
 }
 #endif
+
+#if C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL
+static c3_sched_route_capture_t le_audio_sync_routes, le_audio_after_routes;
+static c3_sched_owner_idle_receipt_t le_audio_sync_receipt, le_audio_after_receipt;
+static StaticSemaphore_t le_audio_sync_sem_buf;
+static SemaphoreHandle_t le_audio_sync_sem;
+
+static volatile uint32_t le_audio_ext_disc_reports, le_audio_pa_syncs, le_audio_pa_reports;
+static volatile uint32_t le_audio_connects, le_audio_disconnects;
+static volatile bool le_audio_connected, le_audio_pa_cand_ready;
+static volatile bool le_audio_pa_sync_requested, le_audio_pa_synced;
+static volatile uint16_t le_audio_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static volatile uint16_t le_audio_pa_sync_handle = BLE_HS_CONN_HANDLE_NONE;
+static ble_addr_t le_audio_pa_addr;
+static uint8_t le_audio_pa_sid;
+
+static void le_audio_ctrl_sync_cb(void)
+{
+    if (le_audio_sync_sem) {
+        xSemaphoreGive(le_audio_sync_sem);
+    }
+}
+
+static void le_audio_ctrl_host_task(void *arg)
+{
+    (void)arg;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+static int le_audio_ctrl_gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    switch (event->type) {
+    case BLE_GAP_EVENT_EXT_DISC:
+        le_audio_ext_disc_reports++;
+        if (event->ext_disc.periodic_adv_itvl != 0u) {
+            portENTER_CRITICAL(&probe_mux);
+            if (!le_audio_pa_cand_ready && !le_audio_pa_sync_requested && !le_audio_pa_synced) {
+                le_audio_pa_addr = event->ext_disc.addr;
+                le_audio_pa_sid = event->ext_disc.sid;
+                le_audio_pa_cand_ready = true;
+            }
+            portEXIT_CRITICAL(&probe_mux);
+        }
+        break;
+    case BLE_GAP_EVENT_PERIODIC_SYNC:
+        portENTER_CRITICAL(&probe_mux);
+        le_audio_pa_sync_requested = false;
+        if (event->periodic_sync.status == 0) {
+            le_audio_pa_sync_handle = event->periodic_sync.sync_handle;
+            le_audio_pa_synced = true;
+            le_audio_pa_syncs++;
+        } else {
+            le_audio_pa_cand_ready = false;
+        }
+        portEXIT_CRITICAL(&probe_mux);
+        break;
+    case BLE_GAP_EVENT_PERIODIC_REPORT:
+        le_audio_pa_reports++;
+        break;
+    case BLE_GAP_EVENT_PERIODIC_SYNC_LOST:
+        portENTER_CRITICAL(&probe_mux);
+        le_audio_pa_synced = false;
+        le_audio_pa_sync_requested = false;
+        le_audio_pa_cand_ready = false;
+        le_audio_pa_sync_handle = BLE_HS_CONN_HANDLE_NONE;
+        portEXIT_CRITICAL(&probe_mux);
+        break;
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            le_audio_connects++;
+            le_audio_conn_handle = event->connect.conn_handle;
+            le_audio_connected = true;
+        }
+        break;
+    case BLE_GAP_EVENT_DISCONNECT:
+        le_audio_disconnects++;
+        le_audio_connected = false;
+        le_audio_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static int le_audio_start_ext_adv(const ble_addr_t *rnd_addr)
+{
+    static const uint8_t adv_name[] = "C3-Sched-LEAudio";
+    const struct ble_gap_ext_adv_params params = {
+        .connectable = 1,
+        .scannable = 0,
+        .legacy_pdu = 0,
+        .own_addr_type = BLE_OWN_ADDR_RANDOM,
+        .primary_phy = BLE_HCI_LE_PHY_1M,
+        .secondary_phy = BLE_HCI_LE_PHY_1M,
+        .sid = 1u,
+        .itvl_min = 0x0050,
+        .itvl_max = 0x0070,
+    };
+    int rc = ble_gap_ext_adv_configure(0u, &params, NULL, le_audio_ctrl_gap_event, NULL);
+    if (rc != 0) {
+        return rc;
+    }
+    rc = ble_gap_ext_adv_set_addr(0u, rnd_addr);
+    if (rc != 0) {
+        return rc;
+    }
+    uint8_t ad[3u + 2u + sizeof(adv_name) - 1u];
+    const uint8_t name_len = (uint8_t)(sizeof(adv_name) - 1u);
+    ad[0] = 2u;
+    ad[1] = BLE_HS_ADV_TYPE_FLAGS;
+    ad[2] = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    ad[3] = (uint8_t)(1u + name_len);
+    ad[4] = BLE_HS_ADV_TYPE_COMP_NAME;
+    memcpy(&ad[5], adv_name, name_len);
+    struct os_mbuf *om = os_msys_get_pkthdr((uint16_t)sizeof(ad), 0u);
+    if (!om) {
+        return BLE_HS_ENOMEM;
+    }
+    if (os_mbuf_append(om, ad, (uint16_t)sizeof(ad)) != 0) {
+        os_mbuf_free_chain(om);
+        return BLE_HS_ENOMEM;
+    }
+    rc = ble_gap_ext_adv_set_data(0u, om);
+    if (rc != 0) {
+        return rc;
+    }
+    return ble_gap_ext_adv_start(0u, 0, 0);
+}
+
+static bool probe_installer_live_le_audio_ctrl(const c3_sched_route_capture_t *baseline)
+{
+    le_audio_ext_disc_reports = 0u;
+    le_audio_pa_syncs = 0u;
+    le_audio_pa_reports = 0u;
+    le_audio_connects = 0u;
+    le_audio_disconnects = 0u;
+    le_audio_connected = false;
+    le_audio_pa_cand_ready = false;
+    le_audio_pa_sync_requested = false;
+    le_audio_pa_synced = false;
+    le_audio_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    le_audio_pa_sync_handle = BLE_HS_CONN_HANDLE_NONE;
+
+    le_audio_sync_sem = xSemaphoreCreateBinaryStatic(&le_audio_sync_sem_buf);
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    if (ble_svc_gap_device_name_set("C3-Sched-LEAudio") != 0) {
+        return false;
+    }
+
+    ble_hs_cfg.sync_cb = le_audio_ctrl_sync_cb;
+    nimble_port_freertos_init(le_audio_ctrl_host_task);
+    const bool synced = xSemaphoreTake(le_audio_sync_sem, pdMS_TO_TICKS(5000)) == pdTRUE;
+    ble_addr_t rnd_addr = {0};
+    const bool rnd_ok = synced &&
+        ble_hs_id_gen_rnd(0, &rnd_addr) == 0 &&
+        ble_hs_id_set_rnd(rnd_addr.val) == 0;
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    bool post_sync_idle = false;
+    for (unsigned attempt = 0; rnd_ok && attempt < 20u; ++attempt) {
+        post_sync_idle = c3_sched_owner_capture_idle(&le_audio_sync_routes, &le_audio_sync_receipt, false);
+        if (post_sync_idle) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    const bool sync_routes_match = rnd_ok && post_sync_idle && baseline &&
+        le_audio_sync_routes.ip_table == baseline->ip_table &&
+        memcmp(le_audio_sync_routes.image.words, baseline->image.words,
+               sizeof baseline->image.words) == 0;
+
+    c3_sched_owner_config_t cfg;
+    c3_sched_owner_config_default(&cfg, C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL);
+    const bool prepared = sync_routes_match &&
+        c3_sched_owner_prepare(&sched_owner, &le_audio_sync_routes, &cfg);
+    const bool installed = prepared && c3_sched_owner_install(&sched_owner);
+
+    int ext_adv_rc = -1, ext_scan_rc = -1;
+    if (installed && sched_owner.live_table_verified) {
+        ext_adv_rc = le_audio_start_ext_adv(&rnd_addr);
+        const struct ble_gap_ext_disc_params scan_params = {
+            .itvl = 0x0060,
+            .window = 0x0020,
+            .passive = 1,
+        };
+        ext_scan_rc = ble_gap_ext_disc(BLE_OWN_ADDR_RANDOM, 0, 0, 0,
+                                       BLE_HCI_SCAN_FILT_NO_WL, 0,
+                                       &scan_params, NULL,
+                                       le_audio_ctrl_gap_event, NULL);
+        ESP_LOGI(TAG, "live LE Audio ctrl started ext_adv_rc=%d ext_scan_rc=%d",
+                 ext_adv_rc, ext_scan_rc);
+
+        for (unsigned tick = 0; tick < 200u; ++tick) {
+            ble_addr_t pa_addr = {0};
+            uint8_t pa_sid = 0u;
+            bool start_sync = false;
+            portENTER_CRITICAL(&probe_mux);
+            if (le_audio_pa_cand_ready && !le_audio_pa_sync_requested && !le_audio_pa_synced) {
+                pa_addr = le_audio_pa_addr;
+                pa_sid = le_audio_pa_sid;
+                le_audio_pa_sync_requested = true;
+                start_sync = true;
+            }
+            portEXIT_CRITICAL(&probe_mux);
+            if (start_sync) {
+                const struct ble_gap_periodic_sync_params sync_params = {
+                    .skip = 0,
+                    .sync_timeout = 200,
+                    .reports_disabled = 0,
+                };
+                const int sync_rc = ble_gap_periodic_adv_sync_create(
+                    &pa_addr, pa_sid, &sync_params, le_audio_ctrl_gap_event, NULL);
+                if (sync_rc != 0) {
+                    portENTER_CRITICAL(&probe_mux);
+                    le_audio_pa_sync_requested = false;
+                    le_audio_pa_cand_ready = false;
+                    portEXIT_CRITICAL(&probe_mux);
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+
+        if (le_audio_pa_sync_requested && !le_audio_pa_synced) {
+            (void)ble_gap_periodic_adv_sync_create_cancel();
+        }
+        if (le_audio_pa_synced && le_audio_pa_sync_handle != BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_periodic_adv_sync_terminate(le_audio_pa_sync_handle);
+        }
+        if (ble_gap_disc_active()) {
+            (void)ble_gap_disc_cancel();
+        }
+        if (ble_gap_ext_adv_active(0u)) {
+            (void)ble_gap_ext_adv_stop(0u);
+        }
+        (void)ble_gap_ext_adv_remove(0u);
+        if (le_audio_connected && le_audio_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_terminate(le_audio_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            for (unsigned wait = 0; wait < 100u && le_audio_connected; ++wait) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+        }
+    }
+
+    bool pre_retire_idle = false;
+    for (unsigned wait = 0; installed && wait < 100u; ++wait) {
+        if (c3_sched_init_entry_empty(&sched_owner.engine) &&
+            c3_sched_owner_capture_idle(&le_audio_after_routes, &le_audio_after_receipt, true)) {
+            pre_retire_idle = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    c3_sched_owner_stats_t stats = {0};
+    const bool retired = installed && c3_sched_owner_retire(&sched_owner, &stats);
+    const bool post_idle = retired &&
+        c3_sched_owner_capture_idle(&le_audio_after_routes, &le_audio_after_receipt, true) &&
+        le_audio_after_routes.ip_table == le_audio_sync_routes.ip_table &&
+        memcmp(le_audio_after_routes.image.words, le_audio_sync_routes.image.words,
+               sizeof le_audio_sync_routes.image.words) == 0;
+    if (retired) {
+        log_owner_receipt("after_le_audio_ctrl_retire", &le_audio_after_receipt);
+    }
+
+    const bool overall_pass = synced && post_sync_idle && sync_routes_match &&
+        prepared && installed && sched_owner.live_table_verified &&
+        ext_adv_rc == 0 && ext_scan_rc == 0 &&
+        stats.adv_inserts > 0u && stats.aux_adv_inserts > 0u && stats.scan_inserts > 0u &&
+        stats.removes > 0u && stats.pushes > 0u && stats.starts > 0u &&
+        stats.finish_completed > 0u && stats.frame_returns > 0u && !stats.fault &&
+        pre_retire_idle && stats.hs_disabled && stats.hus_disabled &&
+        stats.queue_ok && stats.queue[2] == 0u &&
+        retired && stats.can_disable && stats.restored_exact && post_idle;
+
+    ESP_LOGI(TAG,
+             "live LE Audio ctrl takeover pass=%d synced=%d sync_idle=%d prepared=%d installed=%d live_ok=%d "
+             "ext_adv_rc=%d ext_scan_rc=%d disc_reports=%lu pa_syncs=%lu pa_reports=%lu connects=%lu disconnects=%lu "
+             "adv_inserts=%lu aux_adv_inserts=%lu scan_inserts=%lu sync_inserts=%lu con_inserts=%lu "
+             "removes=%lu pushes=%lu starts=%lu cancels=%lu alarms=%lu finish_completed=%lu frame_returns=%lu "
+             "slice_completed=%lu plan_completed=%lu runtime_passes=%lu cb_returns=%lu fault=%d "
+             "pre_retire_idle=%d hs_disabled=%d hus_disabled=%d queue=%u/%u/%u retired=%d "
+             "can_disable=%d restored_exact=%d owners=%d:%lu/%d:%lu post_idle=%d step=%u/%u rel=%u/%u stack_hwm=%u",
+             overall_pass, synced, post_sync_idle, prepared, installed, sched_owner.live_table_verified,
+             ext_adv_rc, ext_scan_rc, (unsigned long)le_audio_ext_disc_reports,
+             (unsigned long)le_audio_pa_syncs, (unsigned long)le_audio_pa_reports,
+             (unsigned long)le_audio_connects, (unsigned long)le_audio_disconnects,
+             (unsigned long)stats.adv_inserts, (unsigned long)stats.aux_adv_inserts,
+             (unsigned long)stats.scan_inserts, (unsigned long)stats.sync_inserts,
+             (unsigned long)stats.con_inserts, (unsigned long)stats.removes,
+             (unsigned long)stats.pushes, (unsigned long)stats.starts,
+             (unsigned long)stats.cancels, (unsigned long)stats.alarms,
+             (unsigned long)stats.finish_completed, (unsigned long)stats.frame_returns,
+             (unsigned long)stats.slice_completed, (unsigned long)stats.plan_completed,
+             (unsigned long)stats.runtime_passes, (unsigned long)stats.cb_returns,
+             stats.fault, pre_retire_idle, stats.hs_disabled, stats.hus_disabled,
+             stats.queue[0], stats.queue[1], stats.queue[2], retired,
+             stats.can_disable, stats.restored_exact,
+             (int)stats.hs_owner, (unsigned long)stats.hs_epoch,
+             (int)stats.hus_owner, (unsigned long)stats.hus_epoch,
+             post_idle, stats.step_started, stats.step_completed,
+             stats.release_started, stats.release_completed,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    return overall_pass;
+}
+#endif
 #endif
 
 void app_main(void)
@@ -1884,6 +2193,11 @@ void app_main(void)
     }
 #elif C3_SAMPLE_SCHED_LIVE_ACL
     if (!first_idle || !last_idle || !stable || !probe_installer_live_acl(&last_routes)) {
+        return;
+    }
+    return;
+#elif C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL
+    if (!first_idle || !last_idle || !stable || !probe_installer_live_le_audio_ctrl(&last_routes)) {
         return;
     }
     return;

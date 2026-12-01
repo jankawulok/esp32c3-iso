@@ -25,6 +25,7 @@ bool c3_sched_owner_config_valid(const c3_sched_owner_config_t *cfg)
     }
     if (cfg->profile != C3_SCHED_OWNER_PROFILE_CUSTOM &&
         cfg->profile != C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL &&
+        cfg->profile != C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL &&
         cfg->profile != C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE) {
         return false;
     }
@@ -41,6 +42,9 @@ static void owner_fill_stats(const c3_sched_owner_t *owner, c3_sched_owner_stats
     *out = owner->last_stats;
     out->state = owner->state;
     out->adv_inserts = owner->adv_inserts;
+    out->aux_adv_inserts = owner->aux_adv_inserts;
+    out->scan_inserts = owner->scan_inserts;
+    out->sync_inserts = owner->sync_inserts;
     out->con_inserts = owner->con_inserts;
     out->removes = owner->remove_entry.service.completed;
     out->pushes = owner->program_guard.pushes;
@@ -104,9 +108,11 @@ extern uintptr_t *r_ip_funcs_p;
 extern bool btdm_power_state_active(void);
 extern uint8_t rwip_prog_delay, rwip_param[];
 extern void r_sch_plan_set_hack(void);
-extern uintptr_t lld_adv_env[], lld_con_env[];
+extern uintptr_t lld_adv_env[], lld_con_env[], lld_sync_env[];
+extern uint8_t *lld_scan_env;
 extern uint8_t *p_llm_env;
 extern void r_lld_adv_evt_canceled_cbk_hack(void);
+extern void r_lld_scan_evt_start_cbk_eco(void);
 extern void r_lld_con_evt_start_cbk_eco(void);
 extern void r_lld_con_evt_canceled_cbk_eco(void);
 
@@ -577,6 +583,47 @@ static bool IRAM_ATTR owner_acl_is_con_env(uintptr_t node)
     return false;
 }
 
+static bool IRAM_ATTR owner_is_adv_aux_env(uintptr_t node)
+{
+    if (!owner_dram_range(node, 36u)) {
+        return false;
+    }
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        const uintptr_t env = ((const volatile uintptr_t *)lld_adv_env)[i];
+        /* Aux event node is embedded at +52 (+0x34) inside lld_adv_env[i]. */
+        if (env && node == env + 52u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool IRAM_ATTR owner_is_scan_env(uintptr_t node)
+{
+    if (!owner_dram_range(node, 36u)) {
+        return false;
+    }
+    const uintptr_t scan_env = (uintptr_t)(*(uint8_t *const volatile *)&lld_scan_env);
+    if (!owner_dram_range(scan_env, 8u)) {
+        return false;
+    }
+    const volatile uintptr_t *params = (const volatile uintptr_t *)scan_env;
+    return params[0] == node || params[1] == node;
+}
+
+static bool IRAM_ATTR owner_is_sync_env(uintptr_t node)
+{
+    if (!owner_dram_range(node, 36u)) {
+        return false;
+    }
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (((const volatile uintptr_t *)lld_sync_env)[i] == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int IRAM_ATTR owner_acl_plan_elt_index(uintptr_t ptr)
 {
     if (!owner_dram_range(ptr, 14u)) {
@@ -591,11 +638,21 @@ static int IRAM_ATTR owner_acl_plan_elt_index(uintptr_t ptr)
         return -1;
     }
     for (int i = 0; i < (int)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
-        if (ptr == table + (uintptr_t)i * 68u + 14u) {
+        if (ptr == table + (uintptr_t)i * 68u + 12u) {
             return i;
         }
     }
     return -1;
+}
+
+static c3_sched_arb_hook_t IRAM_ATTR owner_rom_rev3_hook(void)
+{
+    return (c3_sched_arb_hook_t){
+        .profile = C3_ARB_PROFILE_ROM_REV3,
+        .verified = true,
+        .observed_hook = 0x40001ce0u,
+        .verified_default_hook = 0x40001ce0u,
+    };
 }
 
 static bool IRAM_ATTR owner_acl_insert_source(void *ctx, const c3_sched_engine_t *e, uintptr_t node,
@@ -611,19 +668,60 @@ static bool IRAM_ATTR owner_acl_insert_source(void *ctx, const c3_sched_engine_t
     if (owner_acl_is_adv_env(node) &&
         start_cbk == owner->adv_start_cbk &&
         cancel_cbk == owner->adv_cancel_cbk) {
+        *fam = C3_SCHED_ADV;
         owner->adv_inserts++;
     } else if (owner_acl_is_con_env(node) &&
                start_cbk == owner->con_start_cbk &&
                cancel_cbk == owner->con_cancel_cbk) {
+        *fam = C3_SCHED_ACL;
         owner->con_inserts++;
     } else {
         return false;
     }
-    *fam = C3_SCHED_ACL;
-    *hook = (c3_sched_arb_hook_t){
-        .profile = C3_ARB_PROFILE_ROM_REV3,
-        .verified = true,
-    };
+    *hook = owner_rom_rev3_hook();
+    return true;
+}
+
+static bool IRAM_ATTR owner_le_audio_insert_source(void *ctx, const c3_sched_engine_t *e,
+                                                   uintptr_t node, const uint8_t raw[36],
+                                                   c3_sched_family_t *fam,
+                                                   c3_sched_arb_hook_t *hook)
+{
+    c3_sched_owner_t *owner = (c3_sched_owner_t *)ctx;
+    if (!c3_sched_owner_rt_ready(owner) || e != &owner->engine || !raw || !fam || !hook) {
+        return false;
+    }
+    const uint32_t start_cbk = owner_u32_le(raw + 24);
+    const uint32_t cancel_cbk = owner_u32_le(raw + 32);
+    if (owner_acl_is_adv_env(node) &&
+        start_cbk == owner->adv_start_cbk &&
+        cancel_cbk == owner->adv_cancel_cbk) {
+        *fam = C3_SCHED_ADV;
+        owner->adv_inserts++;
+    } else if (owner_is_adv_aux_env(node) &&
+               start_cbk == owner->adv_aux_start_cbk &&
+               cancel_cbk == owner->adv_aux_cancel_cbk) {
+        *fam = C3_SCHED_ADV;
+        owner->aux_adv_inserts++;
+    } else if (owner_is_scan_env(node) &&
+               start_cbk == owner->scan_start_cbk &&
+               cancel_cbk == owner->scan_cancel_cbk) {
+        *fam = C3_SCHED_SCAN;
+        owner->scan_inserts++;
+    } else if (owner_is_sync_env(node) &&
+               start_cbk == owner->sync_start_cbk &&
+               cancel_cbk == owner->sync_cancel_cbk) {
+        *fam = C3_SCHED_PERIODIC_SYNC;
+        owner->sync_inserts++;
+    } else if (owner_acl_is_con_env(node) &&
+               start_cbk == owner->con_start_cbk &&
+               cancel_cbk == owner->con_cancel_cbk) {
+        *fam = C3_SCHED_ACL;
+        owner->con_inserts++;
+    } else {
+        return false;
+    }
+    *hook = owner_rom_rev3_hook();
     return true;
 }
 
@@ -645,6 +743,31 @@ static bool IRAM_ATTR owner_acl_verify_callback(void *ctx, const c3_sched_callba
     return false;
 }
 
+static bool IRAM_ATTR owner_le_audio_verify_callback(void *ctx,
+                                                     const c3_sched_callback_request_t *r)
+{
+    const c3_sched_owner_t *owner = active_owner;
+    if (!c3_sched_owner_rt_ready(owner) || ctx != &owner->program_guard ||
+        !xPortInIsrContext() || !r) {
+        return false;
+    }
+    if (r->domain == C3_NATIVE_CALLBACK_START) {
+        return (owner_acl_is_adv_env(r->argument_raw) && r->target_raw == owner->adv_start_cbk) ||
+               (owner_is_adv_aux_env(r->argument_raw) && r->target_raw == owner->adv_aux_start_cbk) ||
+               (owner_is_scan_env(r->argument_raw) && r->target_raw == owner->scan_start_cbk) ||
+               (owner_is_sync_env(r->argument_raw) && r->target_raw == owner->sync_start_cbk) ||
+               (owner_acl_is_con_env(r->argument_raw) && r->target_raw == owner->con_start_cbk);
+    }
+    if (r->domain == C3_NATIVE_CALLBACK_CANCEL) {
+        return (owner_acl_is_adv_env(r->argument_raw) && r->target_raw == owner->adv_cancel_cbk) ||
+               (owner_is_adv_aux_env(r->argument_raw) && r->target_raw == owner->adv_aux_cancel_cbk) ||
+               (owner_is_scan_env(r->argument_raw) && r->target_raw == owner->scan_cancel_cbk) ||
+               (owner_is_sync_env(r->argument_raw) && r->target_raw == owner->sync_cancel_cbk) ||
+               (owner_acl_is_con_env(r->argument_raw) && r->target_raw == owner->con_cancel_cbk);
+    }
+    return false;
+}
+
 static bool IRAM_ATTR owner_acl_verify_frame(void *ctx, const c3_sched_frame_request_t *r)
 {
     const c3_sched_owner_t *owner = (const c3_sched_owner_t *)ctx;
@@ -658,6 +781,36 @@ static bool IRAM_ATTR owner_acl_verify_frame(void *ctx, const c3_sched_frame_req
     }
     if (r->target_raw == owner->con_frm_cbk) {
         return owner_dram_range(((const volatile uintptr_t *)lld_con_env)[idx], 36u);
+    }
+    return false;
+}
+
+static bool IRAM_ATTR owner_le_audio_verify_frame(void *ctx, const c3_sched_frame_request_t *r)
+{
+    const c3_sched_owner_t *owner = (const c3_sched_owner_t *)ctx;
+    if (!c3_sched_owner_rt_ready(owner) || !xPortInIsrContext() || !r) {
+        return false;
+    }
+    if (r->target_raw == owner->scan_frm_cbk) {
+        if (r->token_raw > 1u) {
+            return false;
+        }
+        const uintptr_t scan_env = (uintptr_t)(*(uint8_t *const volatile *)&lld_scan_env);
+        return owner_dram_range(scan_env, 8u) &&
+            owner_dram_range(((const volatile uintptr_t *)scan_env)[r->token_raw], 36u);
+    }
+    if (r->token_raw >= (uint32_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF) {
+        return false;
+    }
+    const uintptr_t idx = r->token_raw;
+    if (r->target_raw == owner->adv_frm_cbk) {
+        return owner_dram_range(((const volatile uintptr_t *)lld_adv_env)[idx], 36u);
+    }
+    if (r->target_raw == owner->con_frm_cbk) {
+        return owner_dram_range(((const volatile uintptr_t *)lld_con_env)[idx], 36u);
+    }
+    if (r->target_raw == owner->sync_frm_cbk) {
+        return owner_dram_range(((const volatile uintptr_t *)lld_sync_env)[idx], 36u);
     }
     return false;
 }
@@ -773,9 +926,13 @@ bool c3_sched_owner_capture_idle(c3_sched_route_capture_t *out_routes,
         c3_sched_alarm_native_readback(NULL, &hs) &&
         c3_sched_timer_native_readback(NULL, &hus);
     if (check_lld_envs) {
+        if (*(uint8_t *const volatile *)&lld_scan_env != NULL) {
+            envs_empty = false;
+        }
         for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
             if (((const volatile uintptr_t *)lld_adv_env)[i] != 0u ||
-                ((const volatile uintptr_t *)lld_con_env)[i] != 0u) {
+                ((const volatile uintptr_t *)lld_con_env)[i] != 0u ||
+                ((const volatile uintptr_t *)lld_sync_env)[i] != 0u) {
                 envs_empty = false;
             }
         }
@@ -941,7 +1098,8 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
     owner->remove_entry.prog_delay = prog_delay;
     owner->runtime.prog_delay = prog_delay;
 
-    if (cfg->profile == C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL) {
+    if (cfg->profile == C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL ||
+        cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL) {
         const uint32_t adv_cancel_expected = (uint32_t)(uintptr_t)r_lld_adv_evt_canceled_cbk_hack;
         const uint32_t con_start_expected = (uint32_t)(uintptr_t)r_lld_con_evt_start_cbk_eco;
         const uint32_t con_cancel_expected = (uint32_t)(uintptr_t)r_lld_con_evt_canceled_cbk_eco;
@@ -962,7 +1120,6 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
             return false;
         }
         owner->insert_entry.context = owner;
-        owner->insert_entry.source = owner_acl_insert_source;
         owner->slice_entry.context = owner;
         owner->slice_entry.verify_context = owner_acl_verify_slice;
         owner->plan_entry.context = owner;
@@ -970,9 +1127,37 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
         owner->plan_entry.notification = owner_acl_plan_notify;
         owner->alarm_entry.source = owner_deny_alarm_source;
         owner->init_entry.lifecycle = owner_deny_init_lifecycle;
-        owner->callbacks.verify_context = owner_acl_verify_callback;
         owner->frame.context = owner;
-        owner->frame.verify_context = owner_acl_verify_frame;
+
+        if (cfg->profile == C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL) {
+            owner->insert_entry.source = owner_acl_insert_source;
+            owner->callbacks.verify_context = owner_acl_verify_callback;
+            owner->frame.verify_context = owner_acl_verify_frame;
+            return true;
+        }
+
+        const uint32_t scan_start_expected = (uint32_t)(uintptr_t)r_lld_scan_evt_start_cbk_eco;
+        owner->adv_aux_start_cbk = owner->baseline_copy.image.words[0x18cu / sizeof(uint32_t)];
+        owner->adv_aux_cancel_cbk = owner->baseline_copy.image.words[0x188u / sizeof(uint32_t)];
+        owner->scan_start_cbk = owner->baseline_copy.image.words[0x3ecu / sizeof(uint32_t)];
+        owner->scan_cancel_cbk = owner->baseline_copy.image.words[0x3e8u / sizeof(uint32_t)];
+        owner->scan_frm_cbk = owner->baseline_copy.image.words[0x3f0u / sizeof(uint32_t)];
+        owner->sync_start_cbk = owner->baseline_copy.image.words[0x144u / sizeof(uint32_t)];
+        owner->sync_cancel_cbk = owner->baseline_copy.image.words[0x140u / sizeof(uint32_t)];
+        owner->sync_frm_cbk = owner->baseline_copy.image.words[0x148u / sizeof(uint32_t)];
+        if (owner->adv_aux_start_cbk != 0x40001000u ||
+            owner->adv_aux_cancel_cbk != 0x40000ffcu ||
+            owner->scan_start_cbk != scan_start_expected ||
+            owner->scan_cancel_cbk != 0x40001260u ||
+            owner->scan_frm_cbk != 0x40001268u ||
+            owner->sync_start_cbk != 0x400012d4u ||
+            owner->sync_cancel_cbk != 0x400012d0u ||
+            owner->sync_frm_cbk != 0x400012d8u) {
+            return false;
+        }
+        owner->insert_entry.source = owner_le_audio_insert_source;
+        owner->callbacks.verify_context = owner_le_audio_verify_callback;
+        owner->frame.verify_context = owner_le_audio_verify_frame;
         return true;
     }
 

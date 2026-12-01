@@ -71,7 +71,7 @@ Rather than binary-patching ROM code, `c3_sched_route_handoff` swaps the global 
 | **Programmer Lifecycle** | [`c3_sched_program_observe.c`](../components/c3_cis_re/c3_sched_program_observe.c), `c3_sched_program_guard.c`, `c3_sched_program_finish.c`, `c3_sched_frame.c` | Tracks FIFO producer/consumer indices across the 1 approved `r_sch_prog_push` (`0x40001540`) call, `frame_return`, and `finish` |
 | **Dual Timer Owners** | [`c3_sched_timer_owner.c`](../components/c3_cis_re/c3_sched_timer_owner.c), `c3_sched_alarm.c`, `c3_sched_alarm_native.c`, `c3_sched_timer_native.c`, `c3_sched_timer_readback.c` | Independent HS (half-slot) and HUS (half-µs) hardware timer ownership, sleep mirrors, and transfer-ticket verification |
 | **Route Table & Handoff** | [`c3_sched_route_handoff.c`](../components/c3_cis_re/c3_sched_route_handoff.c), `c3_sched_route_bundle.c`, `c3_sched_entry_catalog.c`, `c3_sched_bootstrap_services.c` | 633-word validation, 38-route catalog bundling, MIE-masked atomic `r_ip_funcs_p` swap, and ordered service binding |
-| **Reusable Component Owner** | [`c3_sched_owner.c`](../components/c3_cis_re/c3_sched_owner.c), [`c3_sched_owner.h`](../components/c3_cis_re/include/c3_sched_owner.h), [`scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) | Fixed-DRAM lifecycle wrapper (`prepare`, `install`, `retire`, `capture_idle`), built-in `ACL_PERIPHERAL` / `PREFLIGHT_REFUSE` / `CUSTOM` profiles, and opt-in CMake preset |
+| **Reusable Component Owner** | [`c3_sched_owner.c`](../components/c3_cis_re/c3_sched_owner.c), [`c3_sched_owner.h`](../components/c3_cis_re/include/c3_sched_owner.h), [`scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) | Fixed-DRAM lifecycle wrapper (`prepare`, `install`, `retire`, `capture_idle`), built-in `ACL_PERIPHERAL` / `LE_AUDIO_CONTROL` / `PREFLIGHT_REFUSE` / `CUSTOM` profiles, and opt-in CMake preset |
 
 *(Deep binary provenance for each slot is archived in [`docs/reverse_engineering/scheduler_engine.md`](reverse_engineering/scheduler_engine.md) and [`docs/reverse_engineering/scheduler_route_handoff.md`](reverse_engineering/scheduler_route_handoff.md). For the separate optional 4-channel hardware RMT timing/watchdog/profiling peripheral suite used in mixed-stream experiments, see [`docs/rmt_hardware.md`](rmt_hardware.md).)*
 
@@ -99,20 +99,28 @@ Summary from [`docs/validation.md`](validation.md):
 
 ## 6. Building & Running `examples/scheduler_baseline`
 
-`examples/scheduler_baseline` uses [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) (`C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL`, `C3_SCHED_OWNER_PROFILE_CUSTOM`, or `C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE`) and requires controller modem sleep disabled (`sdkconfig.defaults` + `sdkconfig.defaults.exclusion`). Components using `c3_cis_re` directly can include [`components/c3_cis_re/cmake/scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) to enable the `c3_sched_*` flags cleanly. With the pinned ESP-IDF v6.1 environment sourced:
+`examples/scheduler_baseline` uses [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) (`C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL`, `C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL`, `C3_SCHED_OWNER_PROFILE_CUSTOM`, or `C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE`) and requires controller modem sleep disabled (`sdkconfig.defaults` + `sdkconfig.defaults.exclusion`). Always pass a per-variant `-DSDKCONFIG=/tmp/...` so reused defaults (such as `CONFIG_BT_NIMBLE_EXT_SCAN=y` in `sdkconfig.defaults.le_audio_ctrl`) do not leak across builds. Components using `c3_cis_re` directly can include [`components/c3_cis_re/cmake/scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) to enable the `c3_sched_*` flags cleanly. With the pinned ESP-IDF v6.1 environment sourced:
 
 ```sh
 # 1. Installer preflight & pre-store refusal verification
 idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-preflight \
+  -DSDKCONFIG=/tmp/c3-sched-preflight.sdkconfig \
   -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON build
 
 # 2. Live no-radio HS timer & atomic route-table takeover
 idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-noradio \
+  -DSDKCONFIG=/tmp/c3-sched-noradio.sdkconfig \
   -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_NO_RADIO=ON build
 
 # 3. Full live BLE Advertising + Peripheral ACL + GATT takeover
 idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-acl \
+  -DSDKCONFIG=/tmp/c3-sched-acl.sdkconfig \
   -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_ACL=ON build
+
+# 4. LE Audio Control Producers (ExtAdv primary/aux + ExtScan + PA Sync + Peripheral ACL)
+idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-le-audio-ctrl \
+  -DSDKCONFIG=/tmp/c3-sched-le-audio-ctrl.sdkconfig \
+  -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL=ON build
 ```
 
 ---
@@ -123,4 +131,5 @@ idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-acl \
 | --- | --- | --- |
 | **Table handoff & exact teardown** | Yes — 9-step atomic `r_ip_funcs_p` transaction verified on C3 v0.4 silicon | Add modem-sleep / wake handover hooks (`CONFIG_BT_CTRL_MODEM_SLEEP=n` currently required) |
 | **Advertising, ACL & GATT** | Yes — 2 sessions, 31 GATT reads, 30 writes, param updates, 0 faults | Qualify multi-link / scan+ACL stress scenarios and close remaining indirect call-site checks |
+| **ExtAdv (Primary + Aux), ExtScan & PA Sync (`LE_AUDIO_CONTROL`)** | Built, host-tested (`check_receiver_host.py`), and audited for direct calls + IRAM closure on C3 ELF (`c3_scheduler_baseline.elf`); scan/deadline arbitration fixed in `c3_sched_insert_service.c` | Run live ESP32-C3 v0.4 silicon soak (`C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL=ON`) alongside an active PA source and central |
 | **Concurrent ACL + BIS Audio** | Not wired yet (`auracast_speaker` uses Mode A `acl_idle` handoff today) | Connect `c3_native_receiver_owner` BIS admission/RX descriptors into `c3_sched_engine` and qualify long-run dual-activity timing on C3 silicon |

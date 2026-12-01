@@ -1011,9 +1011,49 @@ static void insert_service_tests(void)
  assert(c3_sched_insert_service_run(&f.service,(c3_sched_family_t)0,f.cookie,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_REFUSED&&!f.base.guards);
 }
 
+static void insert_service_scan_policy_tests(void)
+{
+ insert_fixture_t f;uint32_t out=99;
+ /* 1. Scan admitted cleanly in free airtime */
+ insert_init(&f);put(f.candidate+4,32);f.candidate[22]=1;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x8100,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(f.service.admitted.id&&f.base.x.e.bridge.calendar.count==1&&!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
+
+ /* 2. Higher-priority scan overlapping pending ADV refuses cleanly (out==1), ADV untouched, no fault */
+ insert_init(&f);
+ {uint8_t adv[36];memcpy(adv,f.candidate,36);put(adv+4,32);adv[22]=1;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_ADV,0x7000,adv,36,0,0,2,&k));}
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x8101,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==1);
+ assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==1&&f.base.x.e.records[0].admission.producer_cookie==0x7000);
+ assert(get(f.candidate+4)==32&&!f.writes&&!strcmp(f.trace,"P"));
+
+ /* 3. Deadline ACL event reclaims conflicting higher-priority pending scan */
+ insert_init(&f);
+ {uint8_t scan[36];memcpy(scan,f.candidate,36);put(scan+4,32);scan[22]=255;scan[21]=0;scan[20]=0x21;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_SCAN,0x8102,scan,36,0,0,2,&k));}
+ put(f.candidate+4,32);f.candidate[22]=5;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_ACL,f.cookie,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(f.service.translated.policy.displaced_mask==1u&&f.service.retry.count==1u&&f.sw==1u);
+ assert(f.base.x.e.bridge.calendar.count==1&&f.base.x.e.bridge.calendar.cancel_count==1);
+ assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
+
+ /* 4. Deadline ACL event overlapping active (event_live) scan refuses cleanly without faulting */
+ insert_init(&f);
+ {uint8_t scan[36];memcpy(scan,f.candidate,36);put(scan+4,16);scan[22]=1;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_SCAN,0x8103,scan,36,0,0,2,&k));}
+ f.base.x.c=14;f.base.x.mode=2;
+ assert(c3_sched_engine_event_step(&f.base.x.e,&f.base.x.driver,2)==C3_ENGINE_STARTED);
+ assert(f.base.x.e.bridge.calendar.event_live);
+ put(f.candidate+4,16);put(f.candidate+12,100);f.candidate[22]=255;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_ACL,f.cookie,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==1);
+ assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e)&&!f.writes);
+}
+
 int main(void)
 {
  insert_service_tests();
+ insert_service_scan_policy_tests();
  remove_service_tests();
  frame_successor();
  frame_driver_tests();

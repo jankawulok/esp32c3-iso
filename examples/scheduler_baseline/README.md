@@ -250,6 +250,25 @@ it passed with
 `live ACL takeover pass=1 ... connects=2 disconnects=2 gatt_reads=31 gatt_writes=30 param_upd_req=1 param_updates=1 upd_status=0 conn_itvl=9 adv_inserts=32 con_inserts=261 removes=295 pushes=293 starts=293 cancels=0 alarms=0 finish_completed=293 frame_returns=293 slice_completed=18 plan_completed=7 runtime_passes=586 cb_returns=293 fault=0 pre_retire_idle=1 hs_disabled=1 hus_disabled=1 queue=5/5/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1384`
 and returned cleanly from `app_main()`. BIG/BIS/ISO streams are not enabled in this mode.
 
+### Live LE Audio control producers test (Milestone 1b)
+
+Build with `-DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL=ON`
+and a clean `-DSDKCONFIG` path (which automatically includes `sdkconfig.defaults.exclusion`
+and `sdkconfig.defaults.le_audio_ctrl` with `CONFIG_BT_NIMBLE_EXT_ADV=y`,
+`CONFIG_BT_NIMBLE_EXT_SCAN=y`, and `CONFIG_BT_NIMBLE_ENABLE_PERIODIC_SYNC=y`).
+It installs `C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL`, runs connectable non-legacy
+Extended Advertising (`C3-Sched-LEAudio`, exercising both primary `lld_adv_env[i]`
+and secondary `lld_adv_env[i] + 52` aux nodes) plus passive Extended Scanning
+(`lld_scan_env->params[0..1]`), opportunistically creates Periodic Advertising
+Sync (`lld_sync_env[i]`) if a periodic advertiser is seen (and accepts ACL
+connections if a central connects), waits for controller queues and all LLD
+environments to drain cleanly, and retires back to stock ownership.
+
+Host tests (`tools/check_receiver_host.py`), clean C3 build (`ELF 2600f29f...`),
+direct-call audit, and RT IRAM closure audit (`156` ELF functions / `48,860` B,
+`0` flash leaks) PASS; physical ESP32-C3 v0.4 live execution is pending hardware
+flash.
+
 # ACL callback target probe
 
 To capture the live IP+0x860 target during a normal ACL connection (separate

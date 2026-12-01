@@ -14,6 +14,10 @@ static C3_SCHED_RT bool ready(const c3_sched_insert_service_t *s)
 {return ready_light(s)&&c3_sched_engine_valid(s->engine);}
 static C3_SCHED_RT bool current(c3_sched_insert_service_t *s)
 {return s->driver.guard(s->driver.context)&&ready_light(s)&&!s->uncertain&&s->engine->bridge.calendar.revision==s->revision;}
+static C3_SCHED_RT const c3_sched_event_t *find_event(const c3_sched_bridge_t *b,uint32_t id)
+{for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++)if(b->events.events[i].used&&b->events.events[i].key.id==id)return &b->events.events[i];return NULL;}
+static C3_SCHED_RT bool scan_interval_clear(const c3_iso_sched_request_t *scan,const c3_iso_sched_request_t *reserved)
+{c3_iso_native_relation_t rel;return c3_iso_scheduler_native_conflict(scan,reserved,&rel)&&(rel==C3_ISO_REL_BEFORE||rel==C3_ISO_REL_AFTER);}
 static C3_SCHED_RT c3_sched_insert_service_result_t fault(c3_sched_insert_service_t *s)
 {s->uncertain=true;s->busy=false;s->engine->fault=true;s->engine->hs_owner.uncertain=true;s->engine->hus_owner.uncertain=true;return C3_INSERT_SERVICE_FAULT;}
 bool c3_sched_insert_service_init(c3_sched_insert_service_t *s,c3_sched_engine_t *e,const c3_sched_insert_driver_t *d,uint8_t delay)
@@ -43,10 +47,55 @@ C3_SCHED_RT c3_sched_insert_service_result_t c3_sched_insert_service_run(c3_sche
  if(!current(s)||!s->driver.publish(s->driver.context)||!current(s))goto failed;
  uint32_t nc=UINT32_MAX,nf=UINT32_MAX;
  if(!s->driver.now(s->driver.context,&nc,&nf)||nc>0x0fffffffu||nf>=625||!current(s))goto failed;
- const c3_iso_shadow_calendar_t *c=&s->engine->bridge.calendar;
- for(unsigned i=0;i<c->count;i++)s->pending[i]=c->pending[i].request;
+ const c3_sched_bridge_t *b=&s->engine->bridge;
+ const c3_iso_shadow_calendar_t *c=&b->calendar;
+ const bool deadline_event=family==C3_SCHED_ACL||family==C3_SCHED_BIS||
+  family==C3_SCHED_BIG_CONTROL||family==C3_SCHED_CIS;
+ unsigned pend_count=0;
+ uint8_t orig_idx[C3_ISO_SCHED_CAPACITY];
+ uint32_t reclaimed_mask=0u;
+ for(unsigned i=0;i<c->count;i++) {
+  if(deadline_event) {
+   const c3_sched_event_t *entry=find_event(b,c->pending[i].id);
+   if(!entry)goto failed;
+   c3_iso_native_relation_t relation;
+   if(entry->family==C3_SCHED_SCAN) {
+    if(!c3_iso_scheduler_native_conflict(&s->decoded.timing,&c->pending[i].request,&relation))goto failed;
+    if(relation!=C3_ISO_REL_BEFORE&&relation!=C3_ISO_REL_AFTER){reclaimed_mask|=(1u<<i);continue;}
+   }
+  }
+  orig_idx[pend_count]=(uint8_t)i;
+  s->pending[pend_count++]=c->pending[i].request;
+ }
  const c3_iso_sched_request_t *active=c->event_live&&c->arbiter_owned?&c->active.request:NULL;
- if(c3_sched_arb_native_insert(s->prefix,36,active,s->pending,c->count,nc,nf,s->prog_delay,&s->hook,&s->translated)!=C3_ARB_TRANSLATE_OK)goto failed;
+ if(c3_sched_arb_native_insert(s->prefix,36,active,s->pending,pend_count,nc,nf,s->prog_delay,&s->hook,&s->translated)!=C3_ARB_TRANSLATE_OK)goto failed;
+ if(s->translated.raw_status==0) {
+  bool policy_refuse=false;
+  if(family==C3_SCHED_SCAN) {
+   if(s->translated.policy.displaced_mask)policy_refuse=true;
+   for(unsigned i=0;!policy_refuse&&i<c->count;i++)if(!scan_interval_clear(&s->translated.policy.adjusted,&c->pending[i].request))policy_refuse=true;
+   if(!policy_refuse&&c->event_live&&!scan_interval_clear(&s->translated.policy.adjusted,&c->active.request))policy_refuse=true;
+   for(unsigned i=0;!policy_refuse&&i<b->retained_count;i++)if(!scan_interval_clear(&s->translated.policy.adjusted,&b->retained_programs[i].request))policy_refuse=true;
+  } else if(deadline_event) {
+   if(c->event_live) {
+    const c3_sched_event_t *active_ev=find_event(b,c->active.id);
+    if(!active_ev)goto failed;
+    if(active_ev->family==C3_SCHED_SCAN&&!scan_interval_clear(&s->translated.policy.adjusted,&active_ev->timing))policy_refuse=true;
+   }
+   for(unsigned i=0;!policy_refuse&&i<b->retained_count;i++) {
+    const c3_sched_event_t *ret_ev=find_event(b,b->retained_programs[i].id);
+    if(!ret_ev)goto failed;
+    if(ret_ev->family==C3_SCHED_SCAN&&!scan_interval_clear(&s->translated.policy.adjusted,&ret_ev->timing))policy_refuse=true;
+   }
+  }
+  if(policy_refuse){s->translated.raw_status=1u;s->translated.coarse_changed=false;}
+  else if(reclaimed_mask) {
+   uint32_t mapped=reclaimed_mask;
+   for(unsigned i=0;i<pend_count;i++)if(s->translated.policy.displaced_mask&(1u<<i))mapped|=(1u<<orig_idx[i]);
+   s->translated.policy.displaced_mask=mapped;
+   s->translated.blockers|=C3_ARB_NATIVE_NEEDS_RETRY_ADAPTER;
+  }
+ }
  if(s->translated.raw_status==1) {
   if(s->translated.coarse_changed&&(!s->driver.write_candidate(s->driver.context,cookie,s->prefix,s->translated.staged_prefix)||!current(s)))goto failed;
  } else {

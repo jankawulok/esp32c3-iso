@@ -60,8 +60,14 @@ static bool mock_retire(c3_sched_owner_t *owner, c3_sched_owner_stats_t *stats, 
 {
     mock_host_ctx_t *m = (mock_host_ctx_t *)ctx;
     m->retire_calls++;
-    stats->adv_inserts = 32u;
-    stats->con_inserts = 261u;
+    if (!stats->adv_inserts && !stats->aux_adv_inserts &&
+        !stats->scan_inserts && !stats->sync_inserts && !stats->con_inserts) {
+        stats->adv_inserts = 32u;
+        stats->aux_adv_inserts = 16u;
+        stats->scan_inserts = 48u;
+        stats->sync_inserts = 12u;
+        stats->con_inserts = 261u;
+    }
     stats->pushes = 293u;
     stats->starts = 293u;
     stats->finish_completed = 293u;
@@ -129,6 +135,14 @@ static void test_config_validation(void)
 
     cfg.plan_step_budget = 0u;
     assert(!c3_sched_owner_config_valid(&cfg));
+
+    c3_sched_owner_config_default(&cfg, C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL);
+    assert(c3_sched_owner_config_valid(&cfg));
+    assert(cfg.generation == 1u);
+    assert(cfg.slice_rows == C3_SCHED_SLICE_ROWS);
+    assert(cfg.slice_limit_hus == 22500u);
+    assert(cfg.plan_step_budget == 64u);
+    assert(cfg.allow_task_excluded);
 
     c3_sched_owner_config_default(&cfg, (c3_sched_owner_profile_t)99);
     assert(!c3_sched_owner_config_valid(&cfg));
@@ -284,12 +298,63 @@ static void test_post_store_fault_latches_fail_closed(void)
     assert(!c3_sched_owner_prepare_host(&owner2, &baseline, &cfg, &ops));
 }
 
+static void test_le_audio_control_profile_lifecycle(void)
+{
+    c3_sched_owner_host_reset_active();
+
+    c3_sched_route_capture_t baseline;
+    make_baseline(&baseline);
+
+    c3_sched_owner_t owner = {0};
+    c3_sched_owner_config_t cfg;
+    c3_sched_owner_config_default(&cfg, C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL);
+
+    mock_host_ctx_t mock = {
+        .install_ok = true,
+        .store_attempted = true,
+        .retire_ok = true,
+        .restored_exact = true,
+        .can_disable = true,
+    };
+    const c3_sched_owner_host_ops_t ops = {
+        .ctx = &mock,
+        .prepare = mock_prepare,
+        .install = mock_install,
+        .retire = mock_retire,
+        .can_disable = mock_can_disable,
+    };
+
+    assert(c3_sched_owner_prepare_host(&owner, &baseline, &cfg, &ops));
+    assert(c3_sched_owner_install_host(&owner, &ops));
+
+    /* Verify live LE Audio counters propagate from owner fields to get_stats() and retire(). */
+    owner.adv_inserts = 11u;
+    owner.aux_adv_inserts = 22u;
+    owner.scan_inserts = 33u;
+    owner.sync_inserts = 44u;
+    owner.con_inserts = 55u;
+
+    c3_sched_owner_stats_t stats = {0};
+    assert(c3_sched_owner_get_stats(&owner, &stats));
+    assert(stats.adv_inserts == 11u && stats.aux_adv_inserts == 22u &&
+           stats.scan_inserts == 33u && stats.sync_inserts == 44u &&
+           stats.con_inserts == 55u);
+
+    assert(c3_sched_owner_retire_host(&owner, &stats, &ops));
+    assert(owner.state == C3_SCHED_OWNER_RETIRED);
+    assert(stats.adv_inserts == 11u && stats.aux_adv_inserts == 22u &&
+           stats.scan_inserts == 33u && stats.sync_inserts == 44u &&
+           stats.con_inserts == 55u);
+    assert(c3_sched_owner_can_disable_host(&owner, &ops));
+}
+
 int main(void)
 {
     test_config_validation();
     test_acl_lifecycle_and_exclusion();
     test_preflight_refusal_releases_lock();
     test_post_store_fault_latches_fail_closed();
+    test_le_audio_control_profile_lifecycle();
     printf("test_sched_owner PASS\n");
     return 0;
 }

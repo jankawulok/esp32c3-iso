@@ -22,6 +22,7 @@ typedef enum {
 typedef enum {
     C3_SCHED_OWNER_PROFILE_CUSTOM = 0,
     C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL,
+    C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL,
     C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE,
 } c3_sched_owner_profile_t;
 
@@ -78,6 +79,9 @@ typedef struct {
 typedef struct {
     c3_sched_owner_state_t state;
     uint32_t adv_inserts;
+    uint32_t aux_adv_inserts;
+    uint32_t scan_inserts;
+    uint32_t sync_inserts;
     uint32_t con_inserts;
     uint32_t removes;
     uint32_t pushes;
@@ -157,11 +161,22 @@ typedef struct {
     uint32_t adv_start_cbk;
     uint32_t adv_cancel_cbk;
     uint32_t adv_frm_cbk;
+    uint32_t adv_aux_start_cbk;
+    uint32_t adv_aux_cancel_cbk;
+    uint32_t scan_start_cbk;
+    uint32_t scan_cancel_cbk;
+    uint32_t scan_frm_cbk;
+    uint32_t sync_start_cbk;
+    uint32_t sync_cancel_cbk;
+    uint32_t sync_frm_cbk;
     uint32_t con_start_cbk;
     uint32_t con_cancel_cbk;
     uint32_t con_frm_cbk;
     uint32_t con_move_cbk;
     volatile uint32_t adv_inserts;
+    volatile uint32_t aux_adv_inserts;
+    volatile uint32_t scan_inserts;
+    volatile uint32_t sync_inserts;
     volatile uint32_t con_inserts;
 } c3_sched_owner_t;
 
