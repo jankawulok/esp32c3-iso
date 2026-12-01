@@ -8,7 +8,7 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "ble_peripheral.c" "le_audio_gatt.c" "le_audio_gatt_core.c" "audio_output.c"
+    SRCS "main.c" "speaker_control.c" "audio_output.c"
     INCLUDE_DIRS "."
     REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash
 )

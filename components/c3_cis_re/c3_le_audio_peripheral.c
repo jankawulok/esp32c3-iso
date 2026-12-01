@@ -1,4 +1,5 @@
-#include "ble_peripheral.h"
+#include "c3_le_audio_peripheral.h"
+
 #include "esp_log.h"
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
@@ -6,7 +7,6 @@
 #include "host/ble_store.h"
 #include "host/util/util.h"
 #include "os/os_mbuf.h"
-#include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include <stdatomic.h>
@@ -14,11 +14,12 @@
 
 void ble_store_config_init(void);
 
-static const char *TAG = "ble_peripheral";
+static const char *TAG = "c3_le_audio_periph";
 
 #define ADV_INSTANCE 0u
 
-static ble_peripheral_cb_t s_cb;
+static c3_le_audio_peripheral_config_t s_cfg;
+static char s_device_name[32] = "ESP32-C3 Auracast";
 static atomic_bool s_adv_resume = true;
 static atomic_uint_fast16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
@@ -31,32 +32,32 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (event->connect.status == 0) {
             uint16_t ch = event->connect.conn_handle;
             atomic_store(&s_conn_handle, ch);
-            le_audio_gatt_on_connect(ch);
+            c3_le_audio_gatt_on_connect(ch);
             ESP_LOGI(TAG, "ACL connected handle=%u", (unsigned)ch);
             int sec_rc = ble_gap_security_initiate(ch);
             if (sec_rc != 0 && sec_rc != BLE_HS_EALREADY) {
                 ESP_LOGW(TAG, "security_initiate rc=%d", sec_rc);
             }
-            if (s_cb.on_acl_connected) {
-                s_cb.on_acl_connected(ch);
+            if (s_cfg.on_acl_connected) {
+                s_cfg.on_acl_connected(ch);
             }
         } else {
             ESP_LOGW(TAG, "ACL connect failed status=%d", event->connect.status);
             if (atomic_load(&s_adv_resume)) {
-                (void)ble_peripheral_start_adv();
+                (void)c3_le_audio_peripheral_start_adv();
             }
         }
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "ACL disconnected reason=0x%02x", event->disconnect.reason);
-        le_audio_gatt_on_disconnect(event->disconnect.conn.conn_handle);
+        c3_le_audio_gatt_on_disconnect(event->disconnect.conn.conn_handle);
         atomic_store(&s_conn_handle, BLE_HS_CONN_HANDLE_NONE);
-        if (s_cb.on_acl_disconnected) {
-            s_cb.on_acl_disconnected();
+        if (s_cfg.on_acl_disconnected) {
+            s_cfg.on_acl_disconnected();
         }
         if (atomic_load(&s_adv_resume)) {
-            (void)ble_peripheral_start_adv();
+            (void)c3_le_audio_peripheral_start_adv();
         }
         return 0;
 
@@ -65,7 +66,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_SUBSCRIBE:
-        le_audio_gatt_on_subscribe(event);
+        c3_le_audio_gatt_on_subscribe(event);
         return 0;
 
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
@@ -87,19 +88,21 @@ static size_t build_ext_adv_payload(uint8_t *buf, size_t cap)
         /* Flags: General Discoverable + BR/EDR Not Supported */
         0x02, 0x01, 0x06,
         /* Appearance: Standalone Speaker (0x0841 LE) */
-        0x03, 0x19, (uint8_t)(LE_AUDIO_APPEARANCE_SPEAKER & 0xFFu),
-        (uint8_t)(LE_AUDIO_APPEARANCE_SPEAKER >> 8),
+        0x03, 0x19, (uint8_t)(C3_LE_AUDIO_APPEARANCE_SPEAKER & 0xFFu),
+        (uint8_t)(C3_LE_AUDIO_APPEARANCE_SPEAKER >> 8),
         /* Incomplete List of 16-bit Service UUIDs: CAS, BASS, PACS, VCS, TMAS */
         0x0B, 0x02,
-        (uint8_t)(LE_AUDIO_UUID_CAS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_CAS >> 8),
-        (uint8_t)(LE_AUDIO_UUID_BASS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_BASS >> 8),
-        (uint8_t)(LE_AUDIO_UUID_PACS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_PACS >> 8),
-        (uint8_t)(LE_AUDIO_UUID_VCS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_VCS >> 8),
-        (uint8_t)(LE_AUDIO_UUID_TMAS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_TMAS >> 8),
+        (uint8_t)(C3_LE_AUDIO_UUID_CAS & 0xFFu), (uint8_t)(C3_LE_AUDIO_UUID_CAS >> 8),
+        (uint8_t)(C3_LE_AUDIO_UUID_BASS & 0xFFu), (uint8_t)(C3_LE_AUDIO_UUID_BASS >> 8),
+        (uint8_t)(C3_LE_AUDIO_UUID_PACS & 0xFFu), (uint8_t)(C3_LE_AUDIO_UUID_PACS >> 8),
+        (uint8_t)(C3_LE_AUDIO_UUID_VCS & 0xFFu), (uint8_t)(C3_LE_AUDIO_UUID_VCS >> 8),
+        (uint8_t)(C3_LE_AUDIO_UUID_TMAS & 0xFFu), (uint8_t)(C3_LE_AUDIO_UUID_TMAS >> 8),
         /* Service Data 16-bit: CAP General Announcement (CAS 0x1853, 0x00) */
-        0x04, 0x16, (uint8_t)(LE_AUDIO_UUID_CAS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_CAS >> 8), 0x00,
-        /* Service Data 16-bit: BASS (0x184F) */
-        0x03, 0x16, (uint8_t)(LE_AUDIO_UUID_BASS & 0xFFu), (uint8_t)(LE_AUDIO_UUID_BASS >> 8),
+        0x04, 0x16, (uint8_t)(C3_LE_AUDIO_UUID_CAS & 0xFFu),
+        (uint8_t)(C3_LE_AUDIO_UUID_CAS >> 8), 0x00,
+        /* Service Data 16-bit: BAP Unicast/Scan Delegator (BASS 0x184F) */
+        0x03, 0x16, (uint8_t)(C3_LE_AUDIO_UUID_BASS & 0xFFu),
+        (uint8_t)(C3_LE_AUDIO_UUID_BASS >> 8),
     };
     if (cap < sizeof(header) + 2u) {
         return 0u;
@@ -107,28 +110,35 @@ static size_t build_ext_adv_payload(uint8_t *buf, size_t cap)
     memcpy(buf, header, sizeof(header));
     size_t pos = sizeof(header);
 
-    const char *name = CONFIG_AURACAST_SPEAKER_DEVICE_NAME;
-    size_t name_len = strlen(name);
+    size_t name_len = strlen(s_device_name);
     if (name_len > 29u) {
         name_len = 29u;
     }
     if (name_len > 0u && pos + 2u + name_len <= cap) {
         buf[pos++] = (uint8_t)(1u + name_len);
         buf[pos++] = 0x09u; /* Complete Local Name */
-        memcpy(buf + pos, name, name_len);
+        memcpy(buf + pos, s_device_name, name_len);
         pos += name_len;
     }
     return pos;
 }
 
-int ble_peripheral_init(const ble_peripheral_cb_t *cb, uint8_t initial_volume)
+int c3_le_audio_peripheral_init(const c3_le_audio_peripheral_config_t *config)
 {
-    s_cb = cb ? *cb : (ble_peripheral_cb_t){0};
+    s_cfg = config ? *config : (c3_le_audio_peripheral_config_t){0};
+    if (s_cfg.device_name && s_cfg.device_name[0] != '\0') {
+        size_t len = strlen(s_cfg.device_name);
+        if (len >= sizeof(s_device_name)) {
+            len = sizeof(s_device_name) - 1u;
+        }
+        memcpy(s_device_name, s_cfg.device_name, len);
+        s_device_name[len] = '\0';
+    }
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
-    (void)ble_svc_gap_device_name_set(CONFIG_AURACAST_SPEAKER_DEVICE_NAME);
-    (void)ble_svc_gap_device_appearance_set(LE_AUDIO_APPEARANCE_SPEAKER);
+    (void)ble_svc_gap_device_name_set(s_device_name);
+    (void)ble_svc_gap_device_appearance_set(C3_LE_AUDIO_APPEARANCE_SPEAKER);
 
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_sc = 1;
@@ -137,16 +147,16 @@ int ble_peripheral_init(const ble_peripheral_cb_t *cb, uint8_t initial_volume)
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 
-    int rc = le_audio_gatt_init(&s_cb.gatt, initial_volume);
+    int rc = c3_le_audio_gatt_init(&s_cfg.gatt, s_cfg.initial_volume, s_cfg.initial_muted);
     if (rc != 0) {
-        ESP_LOGE(TAG, "le_audio_gatt_init failed rc=%d", rc);
+        ESP_LOGE(TAG, "gatt_init failed rc=%d", rc);
         return rc;
     }
     ble_store_config_init();
     return 0;
 }
 
-void ble_peripheral_on_host_sync(void)
+void c3_le_audio_peripheral_on_host_sync(void)
 {
     int rc = ble_hs_util_ensure_addr(0);
     if (rc == 0) {
@@ -156,13 +166,13 @@ void ble_peripheral_on_host_sync(void)
         s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
     }
     if (atomic_load(&s_adv_resume)) {
-        (void)ble_peripheral_start_adv();
+        (void)c3_le_audio_peripheral_start_adv();
     }
 }
 
-int ble_peripheral_start_adv(void)
+int c3_le_audio_peripheral_start_adv(void)
 {
-    if (ble_peripheral_is_connected()) {
+    if (c3_le_audio_peripheral_is_connected()) {
         return 0;
     }
     if (ble_gap_ext_adv_active(ADV_INSTANCE)) {
@@ -187,7 +197,7 @@ int ble_peripheral_start_adv(void)
         return rc;
     }
 
-    uint8_t payload[96];
+    uint8_t payload[112];
     size_t len = build_ext_adv_payload(payload, sizeof(payload));
     struct os_mbuf *om = os_msys_get_pkthdr((uint16_t)len, 0);
     if (!om) {
@@ -207,12 +217,11 @@ int ble_peripheral_start_adv(void)
         ESP_LOGE(TAG, "ext_adv_start rc=%d", rc);
         return rc;
     }
-    ESP_LOGI(TAG, "LE Audio extended advertising started (%s)",
-             CONFIG_AURACAST_SPEAKER_DEVICE_NAME);
+    ESP_LOGI(TAG, "LE Audio extended advertising started (%s)", s_device_name);
     return 0;
 }
 
-void ble_peripheral_stop_adv(void)
+void c3_le_audio_peripheral_stop_adv(void)
 {
     if (ble_gap_ext_adv_active(ADV_INSTANCE)) {
         (void)ble_gap_ext_adv_stop(ADV_INSTANCE);
@@ -220,17 +229,17 @@ void ble_peripheral_stop_adv(void)
     (void)ble_gap_ext_adv_remove(ADV_INSTANCE);
 }
 
-void ble_peripheral_set_adv_resume(bool enabled)
+void c3_le_audio_peripheral_set_adv_resume(bool enabled)
 {
     atomic_store(&s_adv_resume, enabled);
 }
 
-bool ble_peripheral_is_connected(void)
+bool c3_le_audio_peripheral_is_connected(void)
 {
     return atomic_load(&s_conn_handle) != BLE_HS_CONN_HANDLE_NONE;
 }
 
-int ble_peripheral_request_disconnect(void)
+int c3_le_audio_peripheral_request_disconnect(void)
 {
     uint16_t ch = (uint16_t)atomic_load(&s_conn_handle);
     if (ch == BLE_HS_CONN_HANDLE_NONE) {

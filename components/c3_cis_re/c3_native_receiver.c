@@ -300,9 +300,11 @@ esp_err_t c3_native_receiver_prepare_candidate(const c3_biginfo_t *info,
     if(!c3_bis_rx_candidate_select(&selected_candidate,index) ||
        !c3_bis_plan_reselect(info,&selected_plan,index))return ESP_ERR_NOT_SUPPORTED;
 #if C3_CIS_RE_DUAL_BIS_BACKEND
-    c3_bis_profile_t dual[2];
-    if(index!=1u || !c3_bis_profile_dual_select(info,&selected_candidate,C3_BIS_SDU_BYTES,dual))
-        return ESP_ERR_NOT_SUPPORTED;
+    if(c3_native_iso_relay_channel_count()==2u) {
+        c3_bis_profile_t dual[2];
+        if(index!=1u || !c3_bis_profile_dual_select(info,&selected_candidate,C3_BIS_SDU_BYTES,dual))
+            return ESP_ERR_NOT_SUPPORTED;
+    }
 #endif
     c3_bis_profile_t profile;
     esp_err_t rc=c3_native_receiver_prepare_profile(info,&selected_plan,&selected_candidate.base,&profile,result);

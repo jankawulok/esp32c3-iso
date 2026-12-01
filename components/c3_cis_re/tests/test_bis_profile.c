@@ -19,6 +19,8 @@ int main(void)
     info.max_sdu=154;assert(!c3_bis_profile_select(&info,&base,200,&out));
     info.max_sdu=200;info.framed=1;assert(!c3_bis_profile_select(&info,&base,200,&out));
     info.framed=0;base.sample_rate_hz=44100;assert(!c3_bis_profile_select(&info,&base,200,&out));
+    base.sample_rate_hz=32000;base.frame_bytes=80;
+    assert(c3_bis_profile_select(&info,&base,80,&out) && out.pcm_samples==320);
     base.sample_rate_hz=24000;base.frame_bytes=60;
     assert(c3_bis_profile_select(&info,&base,60,&out) && out.pcm_samples==240);
     base.channel_allocation=3;

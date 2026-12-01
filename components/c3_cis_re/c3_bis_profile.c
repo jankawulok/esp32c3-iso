@@ -15,6 +15,7 @@ bool c3_bis_profile_select(const c3_biginfo_t *info,
     /* Same qualified per-channel profiles as c3_base_select, one block per SDU. */
     bool codec=(base->sample_rate_hz==16000u && base->frame_bytes==40u) ||
         (base->sample_rate_hz==24000u && base->frame_bytes==60u) ||
+        (base->sample_rate_hz==32000u && base->frame_bytes==80u) ||
         (base->sample_rate_hz==48000u && (base->frame_bytes==100u ||
             base->frame_bytes==120u || base->frame_bytes==155u));
     c3_bis_timing_t timing;

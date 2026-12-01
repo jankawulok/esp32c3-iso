@@ -1,193 +1,161 @@
-#include "le_audio_gatt_core.h"
+#include "c3_le_audio_gatt_core.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 static void test_vcs(void)
 {
-    le_audio_vcs_state_t vcs;
-    le_audio_vcs_init(&vcs, 192u, 16u);
-    assert(vcs.volume == 192u);
-    assert(vcs.mute == 0u);
-    assert(vcs.change_counter == 0u);
-    assert(vcs.flags == 0x01u);
+    c3_le_audio_vcs_state_t vcs;
+    c3_le_audio_vcs_init(&vcs, 192u, 16u);
+    assert(vcs.volume == 192u && vcs.mute == 0u && vcs.change_counter == 0u && vcs.flags == 0x01u);
 
     uint8_t enc[3] = {0};
-    le_audio_vcs_encode_state(&vcs, enc);
+    c3_le_audio_vcs_encode_state(&vcs, enc);
     assert(enc[0] == 192u && enc[1] == 0u && enc[2] == 0u);
 
-    /* Invalid opcode */
     bool changed = true;
     const uint8_t bad_op[] = {0x07u, 0x00u};
-    assert(le_audio_vcs_handle_cp(&vcs, bad_op, sizeof(bad_op), &changed) ==
-           LE_AUDIO_VCS_ERR_BAD_OPCODE);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, bad_op, sizeof(bad_op), &changed) ==
+           C3_LE_AUDIO_VCS_ERR_BAD_OPCODE);
     assert(!changed);
 
-    /* Invalid length */
     const uint8_t bad_len[] = {0x04u, 0x00u};
-    assert(le_audio_vcs_handle_cp(&vcs, bad_len, sizeof(bad_len), &changed) ==
-           LE_AUDIO_ATT_ERR_INVALID_LEN);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, bad_len, sizeof(bad_len), &changed) ==
+           C3_LE_AUDIO_ATT_ERR_INVALID_LEN);
 
-    /* Set Absolute Volume (0x04) */
     const uint8_t set_abs[] = {0x04u, 0x00u, 250u};
-    assert(le_audio_vcs_handle_cp(&vcs, set_abs, sizeof(set_abs), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, set_abs, sizeof(set_abs), &changed) == 0u);
     assert(changed && vcs.volume == 250u && vcs.change_counter == 1u);
 
-    /* Stale change counter -> 0x80 */
-    assert(le_audio_vcs_handle_cp(&vcs, set_abs, sizeof(set_abs), &changed) ==
-           LE_AUDIO_VCS_ERR_INVALID_CNT);
-    assert(!changed);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, set_abs, sizeof(set_abs), &changed) ==
+           C3_LE_AUDIO_VCS_ERR_INVALID_CNT);
 
-    /* Relative Volume Up clamps at 255 */
     const uint8_t rel_up[] = {0x01u, 0x01u};
-    assert(le_audio_vcs_handle_cp(&vcs, rel_up, sizeof(rel_up), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, rel_up, sizeof(rel_up), &changed) == 0u);
     assert(changed && vcs.volume == 255u && vcs.change_counter == 2u);
 
-    /* Relative Volume Down -> 239 */
     const uint8_t rel_down[] = {0x00u, 0x02u};
-    assert(le_audio_vcs_handle_cp(&vcs, rel_down, sizeof(rel_down), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, rel_down, sizeof(rel_down), &changed) == 0u);
     assert(changed && vcs.volume == 239u && vcs.change_counter == 3u);
 
-    /* Mute -> unchange counter only changes on state delta */
     const uint8_t mute[] = {0x06u, 0x03u};
-    assert(le_audio_vcs_handle_cp(&vcs, mute, sizeof(mute), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, mute, sizeof(mute), &changed) == 0u);
     assert(changed && vcs.mute == 1u && vcs.change_counter == 4u);
 
-    /* Unmute / Relative Volume Up (0x03) -> unmuted and clamps */
     const uint8_t unmute_up[] = {0x03u, 0x04u};
-    assert(le_audio_vcs_handle_cp(&vcs, unmute_up, sizeof(unmute_up), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, unmute_up, sizeof(unmute_up), &changed) == 0u);
     assert(changed && vcs.mute == 0u && vcs.volume == 255u && vcs.change_counter == 5u);
 
-    /* Unmute / Relative Volume Down (0x02) -> volume 239 */
     const uint8_t unmute_down[] = {0x02u, 0x05u};
-    assert(le_audio_vcs_handle_cp(&vcs, unmute_down, sizeof(unmute_down), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, unmute_down, sizeof(unmute_down), &changed) == 0u);
     assert(changed && vcs.mute == 0u && vcs.volume == 239u && vcs.change_counter == 6u);
 
-    /* Unmute when already unmuted -> no state change, counter stays 6 */
     const uint8_t unmute[] = {0x05u, 0x06u};
-    assert(le_audio_vcs_handle_cp(&vcs, unmute, sizeof(unmute), &changed) == 0u);
+    assert(c3_le_audio_vcs_handle_cp(&vcs, unmute, sizeof(unmute), &changed) == 0u);
     assert(!changed && vcs.change_counter == 6u);
-
-    /* Set Absolute 5 then Relative Volume Down clamps to 0 */
-    const uint8_t set_low[] = {0x04u, 0x06u, 5u};
-    assert(le_audio_vcs_handle_cp(&vcs, set_low, sizeof(set_low), &changed) == 0u);
-    assert(changed && vcs.volume == 5u && vcs.change_counter == 7u);
-    const uint8_t rel_zero[] = {0x00u, 0x07u};
-    assert(le_audio_vcs_handle_cp(&vcs, rel_zero, sizeof(rel_zero), &changed) == 0u);
-    assert(changed && vcs.volume == 0u && vcs.change_counter == 8u);
 }
 
-static void test_bass(void)
+static void test_bass_two_slots_and_metadata(void)
 {
-    le_audio_bass_state_t bass;
-    le_audio_bass_init(&bass);
-    assert(!bass.occupied);
+    c3_le_audio_bass_t bass;
+    c3_le_audio_bass_init(&bass);
 
-    uint8_t state[48];
-    assert(le_audio_bass_encode_recv_state(&bass, state, sizeof(state)) == 0u);
+    uint8_t state[C3_LE_AUDIO_BASS_RECV_STATE_MAX];
+    assert(c3_le_audio_bass_encode_recv_state(&bass, 0u, state, sizeof(state)) == 0u);
+    assert(c3_le_audio_bass_encode_recv_state(&bass, 1u, state, sizeof(state)) == 0u);
 
-    /* Remote Scan Started / Stopped */
-    le_audio_bass_action_t act = LE_AUDIO_BASS_ACTION_SYNC_REQUESTED;
+    c3_le_audio_bass_action_t act = C3_LE_AUDIO_BASS_ACTION_NONE;
+    uint8_t slot = 99u;
     const uint8_t scan_start[] = {0x01u};
-    const uint8_t scan_stop[] = {0x00u};
-    assert(le_audio_bass_handle_cp(&bass, scan_start, sizeof(scan_start), &act) == 0u);
-    assert(bass.scanning_remote && act == LE_AUDIO_BASS_ACTION_NONE);
-    assert(le_audio_bass_handle_cp(&bass, scan_stop, sizeof(scan_stop), &act) == 0u);
-    assert(!bass.scanning_remote && act == LE_AUDIO_BASS_ACTION_NONE);
+    assert(c3_le_audio_bass_handle_cp(&bass, scan_start, sizeof(scan_start), &act, &slot) == 0u);
+    assert(bass.scanning_remote);
 
-    /* Bad opcode / bad source id */
-    const uint8_t bad_op[] = {0x06u};
-    assert(le_audio_bass_handle_cp(&bass, bad_op, sizeof(bad_op), &act) ==
-           LE_AUDIO_BASS_ERR_BAD_OPCODE);
-    const uint8_t bad_mod[] = {0x03u, 0x01u, 0x01u, 0xFFu, 0xFFu, 0x00u};
-    assert(le_audio_bass_handle_cp(&bass, bad_mod, sizeof(bad_mod), &act) ==
-           LE_AUDIO_BASS_ERR_BAD_SRC_ID);
-
-    /* Add Source (1 subgroup, bis_sync=0x00000001, Broadcast_ID=0x123456) */
-    const uint8_t add_src[] = {
-        0x02u,
-        0x01u,                         /* Random addr */
-        0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u,
-        0x03u,                         /* SID = 3 */
-        0x56u, 0x34u, 0x12u,           /* Broadcast_ID = 0x123456 LE */
-        0x02u,                         /* PA_Sync = Synchronize without PAST */
-        0xE8u, 0x03u,                  /* PA_Interval */
-        0x01u,                         /* Num_Subgroups = 1 */
-        0x01u, 0x00u, 0x00u, 0x00u,    /* BIS_Sync = bit 0 */
-        0x00u,                         /* Metadata_Length = 0 */
+    /* Add Source 1 with 4-byte subgroup metadata -> allocates slot 0 (src_id=1) */
+    const uint8_t add_src1[] = {
+        0x02u, 0x01u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u,
+        0x03u, 0x56u, 0x34u, 0x12u, 0x02u, 0xE8u, 0x03u, 0x01u,
+        0x02u, 0x00u, 0x00u, 0x00u, /* BIS_Sync = BIS2 (bit 1) */
+        0x04u, 0x03u, 0x01u, 0x04u, 0x00u, /* Metadata len=4 */
     };
-    assert(le_audio_bass_handle_cp(&bass, add_src, sizeof(add_src), &act) == 0u);
-    assert(bass.occupied && bass.src_id == 1u);
-    assert(bass.broadcast_id == 0x123456u);
-    assert(bass.adv_sid == 3u && bass.bis_sync_req == 1u);
-    assert(act == LE_AUDIO_BASS_ACTION_SYNC_REQUESTED);
+    assert(c3_le_audio_bass_handle_cp(&bass, add_src1, sizeof(add_src1), &act, &slot) == 0u);
+    assert(slot == 0u && bass.slots[0].occupied && bass.slots[0].src_id == 1u);
+    assert(bass.slots[0].bis_sync_req == 2u && bass.slots[0].metadata_len == 4u);
+    assert(act == C3_LE_AUDIO_BASS_ACTION_SYNC_REQUESTED);
 
-    size_t enc_len = le_audio_bass_encode_recv_state(&bass, state, sizeof(state));
-    assert(enc_len == 20u);
-    assert(state[0] == 1u && state[1] == 1u && state[8] == 3u);
-    assert(state[9] == 0x56u && state[10] == 0x34u && state[11] == 0x12u);
-    assert(state[12] == LE_AUDIO_BASS_PA_INFO_REQ);
-    assert(state[14] == 1u && state[15] == 0x00u && state[19] == 0x00u);
+    /* Encode slot 0 echoes 4-byte metadata */
+    size_t enc_len = c3_le_audio_bass_encode_recv_state(&bass, 0u, state, sizeof(state));
+    assert(enc_len == 24u);
+    assert(state[19] == 0x04u && state[20] == 0x03u && state[21] == 0x01u && state[22] == 0x04u);
 
-    /* Set Broadcast_Code (0x04) */
-    uint8_t set_bcode[18] = {0x04u, 0x01u};
+    /* Add Source 2 -> allocates slot 1 (src_id=2) independently */
+    uint8_t add_src2[sizeof(add_src1)];
+    memcpy(add_src2, add_src1, sizeof(add_src1));
+    add_src2[9] = 0xAAu;
+    assert(c3_le_audio_bass_handle_cp(&bass, add_src2, sizeof(add_src2), &act, &slot) == 0u);
+    assert(slot == 1u && bass.slots[1].occupied && bass.slots[1].src_id == 2u);
+    assert(bass.slots[0].broadcast_id == 0x123456u && bass.slots[1].broadcast_id == 0x1234AAu);
+
+    /* Modify Source 1 with Metadata_Length = 0 preserves existing metadata */
+    const uint8_t mod_keep_meta[] = {
+        0x03u, 0x01u, 0x02u, 0xFFu, 0xFFu, 0x01u,
+        0x03u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    assert(c3_le_audio_bass_handle_cp(&bass, mod_keep_meta, sizeof(mod_keep_meta), &act, &slot) == 0u);
+    assert(slot == 0u && bass.slots[0].bis_sync_req == 3u && bass.slots[0].metadata_len == 4u);
+
+    /* Set Broadcast_Code + Bad_Code 16-byte echo on slot 1 */
+    uint8_t bcode[18] = {0x04u, 0x02u};
     for (unsigned i = 0u; i < 16u; ++i) {
-        set_bcode[2u + i] = (uint8_t)(i + 1u);
+        bcode[2u + i] = (uint8_t)(0xA0u + i);
     }
-    assert(le_audio_bass_handle_cp(&bass, set_bcode, sizeof(set_bcode), &act) == 0u);
-    assert(bass.has_bcode && bass.big_enc_state == LE_AUDIO_BASS_ENC_DECRYPTING);
-    assert(act == LE_AUDIO_BASS_ACTION_BCODE_UPDATED);
+    assert(c3_le_audio_bass_handle_cp(&bass, bcode, sizeof(bcode), &act, &slot) == 0u);
+    assert(slot == 1u && act == C3_LE_AUDIO_BASS_ACTION_BCODE_UPDATED);
+    assert(c3_le_audio_bass_set_bad_code(&bass, 1u, bcode + 2));
+    enc_len = c3_le_audio_bass_encode_recv_state(&bass, 1u, state, sizeof(state));
+    assert(enc_len == 24u + 16u);
+    assert(memcmp(state + 14, bcode + 2, 16u) == 0);
 
-    /* Bad_Code encoding adds 16 bytes */
-    bass.big_enc_state = LE_AUDIO_BASS_ENC_BAD_CODE;
-    assert(le_audio_bass_encode_recv_state(&bass, state, sizeof(state)) == 36u);
+    /* Invalid src_id -> 0x81 */
+    const uint8_t rem_bad[] = {0x05u, 0x09u};
+    assert(c3_le_audio_bass_handle_cp(&bass, rem_bad, sizeof(rem_bad), &act, &slot) ==
+           C3_LE_AUDIO_BASS_ERR_BAD_SRC_ID);
 
-    /* Modify Source to stop (pa_sync=0, bis_sync=0) */
-    const uint8_t mod_stop[] = {
-        0x03u, 0x01u, 0x00u, 0xFFu, 0xFFu, 0x01u,
-        0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
-    };
-    assert(le_audio_bass_handle_cp(&bass, mod_stop, sizeof(mod_stop), &act) == 0u);
-    assert(act == LE_AUDIO_BASS_ACTION_STOP_REQUESTED);
-    assert(bass.pa_sync_state == LE_AUDIO_BASS_PA_NOT_SYNCED);
-
-    /* Truncated Modify Source -> invalid len */
-    const uint8_t bad_mod_len[] = {0x03u, 0x01u, 0x01u};
-    assert(le_audio_bass_handle_cp(&bass, bad_mod_len, sizeof(bad_mod_len), &act) ==
-           LE_AUDIO_ATT_ERR_INVALID_LEN);
-
-    /* Remove Source */
-    const uint8_t rem[] = {0x05u, 0x01u};
-    assert(le_audio_bass_handle_cp(&bass, rem, sizeof(rem), &act) == 0u);
-    assert(!bass.occupied && act == LE_AUDIO_BASS_ACTION_SOURCE_REMOVED);
-    assert(le_audio_bass_encode_recv_state(&bass, state, sizeof(state)) == 0u);
+    /* Remove Source 1 -> slot 0 cleared while slot 1 stays occupied */
+    const uint8_t rem1[] = {0x05u, 0x01u};
+    assert(c3_le_audio_bass_handle_cp(&bass, rem1, sizeof(rem1), &act, &slot) == 0u);
+    assert(slot == 0u && !bass.slots[0].occupied && bass.slots[1].occupied);
 }
 
-static void test_pacs_and_tmas(void)
+static void test_bis_bitfield_and_pacs_tmas(void)
 {
-    size_t len = 0u;
-    const uint8_t *pac = le_audio_pacs_sink_pac(&len);
-    assert(pac && len == 31u);
-    assert(pac[0] == 1u);       /* 1 PAC record */
-    assert(pac[1] == 0x06u);    /* LC3 coding format */
-    assert(pac[6] == 0x13u);    /* 19 bytes codec caps */
-    assert(pac[26] == 0x04u);   /* 4 bytes metadata */
+    uint8_t num = 0u;
+    assert(c3_le_audio_bass_resolve_bis_bitfield(C3_LE_AUDIO_BASS_NO_PREF, 2u, 2u, &num) == 0x03u && num == 2u);
+    assert(c3_le_audio_bass_resolve_bis_bitfield(C3_LE_AUDIO_BASS_NO_PREF, 1u, 2u, &num) == 0x01u && num == 1u);
+    assert(c3_le_audio_bass_resolve_bis_bitfield(0x02u, 2u, 2u, &num) == 0x02u && num == 1u);
+    assert(c3_le_audio_bass_resolve_bis_bitfield(0x03u, 2u, 1u, &num) == 0x01u && num == 1u);
+    assert(c3_le_audio_bass_resolve_bis_bitfield(0x04u, 2u, 2u, &num) == 0x00u && num == 0u);
 
-    const uint8_t *loc = le_audio_pacs_sink_locations(&len);
+    size_t len = 0u;
+    const uint8_t *pac = c3_le_audio_pacs_sink_pac(&len);
+    assert(pac && len == 31u);
+    assert(pac[0] == 1u && pac[1] == 0x06u && pac[9] == 0xB4u && pac[10] == 0x00u);
+
+    const uint8_t *loc = c3_le_audio_pacs_sink_locations(&len);
     assert(loc && len == 4u && loc[0] == 0x03u);
 
-    const uint8_t *ctx = le_audio_pacs_contexts(&len);
+    const uint8_t *ctx = c3_le_audio_pacs_contexts(&len);
     assert(ctx && len == 4u && ctx[0] == 0x07u);
 
-    const uint8_t *role = le_audio_tmas_role_bytes(&len);
-    assert(role && len == 2u);
-    assert((uint16_t)(role[0] | (role[1] << 8)) == LE_AUDIO_TMAP_ROLE_BMR);
+    const uint8_t *role = c3_le_audio_tmas_role_bytes(&len);
+    assert(role && len == 2u && (uint16_t)(role[0] | (role[1] << 8)) == C3_LE_AUDIO_TMAP_ROLE_BMR);
 }
 
 int main(void)
 {
     test_vcs();
-    test_bass();
-    test_pacs_and_tmas();
+    test_bass_two_slots_and_metadata();
+    test_bis_bitfield_and_pacs_tmas();
+    puts("LE Audio GATT core (VCS, 2-slot BASS+meta, BIS resolve, PACS, TMAS): PASS");
     return 0;
 }

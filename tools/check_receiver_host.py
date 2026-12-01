@@ -137,7 +137,15 @@ cases = {
         "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
     "auracast_gatt_core": ["../../examples/auracast_speaker/tests/test_le_audio_gatt_core.c",
-                           "../../examples/auracast_speaker/main/le_audio_gatt_core.c"],
+                           "c3_le_audio_gatt_core.c"],
+    "le_audio_ascs": ["tests/test_le_audio_ascs.c", "c3_le_audio_ascs.c"],
+    "bap_scan_delegator_api": ["tests/test_bap_scan_delegator_api.c", "c3_bap_scan_delegator_api.c",
+                               "c3_le_audio_gatt_core.c"],
+    "vcp_pacs_tmap_api": ["tests/test_vcp_pacs_tmap_api.c", "c3_vcp_vol_rend_api.c",
+                          "c3_pacs_tmap_api.c", "c3_le_audio_gatt_core.c"],
+    "auracast_speaker_control": ["../../examples/auracast_speaker/tests/test_speaker_control.c",
+                                 "../../examples/auracast_speaker/main/speaker_control.c",
+                                 "c3_le_audio_gatt_core.c", "c3_broadcast_select.c"],
     "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
@@ -226,17 +234,20 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         extra = (["-I" + str(root / "components/bt/esp_ble_audio/include"),
                   "-I" + str(root / "components/bt/esp_ble_audio/api/include")]
                  if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state",
-                             "bap_stream_binding", "bap_base_api", "bap_stream_tx_api") else [])
-        if name in ("bap_sink_state", "bap_stream_binding", "bap_base_api", "bap_stream_tx_api"):
+                             "bap_stream_binding", "bap_base_api", "bap_stream_tx_api",
+                             "bap_scan_delegator_api", "vcp_pacs_tmap_api") else [])
+        if name in ("bap_sink_state", "bap_stream_binding", "bap_base_api",
+                    "bap_stream_tx_api", "bap_scan_delegator_api", "vcp_pacs_tmap_api"):
             extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
                       "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
-        if name == "auracast_gatt_core":
+        if name == "auracast_speaker_control":
             extra += ["-I" + str(component.parents[1] / "examples/auracast_speaker/main")]
         use_native = name in ("native_owner", "native_stream", "native_relay",
                               "native_relay_dual", "native_concurrent_bis",
                               "native_iso_cis", "native_iso_broadcaster", "native_iso_cig",
                               "bap_rx_contract", "bap_sink_state", "bap_stream_binding",
-                              "bap_base_api", "bap_stream_tx_api")
+                              "bap_base_api", "bap_stream_tx_api",
+                              "bap_scan_delegator_api", "vcp_pacs_tmap_api")
         if name in ("native_relay_dual", "native_concurrent_bis", "bap_stream_binding"):
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
         if name == "native_concurrent_bis":

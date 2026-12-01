@@ -1,4 +1,5 @@
-#include "le_audio_gatt.h"
+#include "c3_le_audio_gatt.h"
+
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "host/ble_att.h"
@@ -6,21 +7,22 @@
 #include "host/ble_hs.h"
 #include "host/ble_hs_mbuf.h"
 #include "host/ble_uuid.h"
-#include "services/gatt/ble_svc_gatt.h"
 #include <string.h>
 
-static const char *TAG = "le_audio_gatt";
+static const char *TAG = "c3_le_audio_gatt";
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static le_audio_gatt_cb_t s_cb;
-static le_audio_vcs_state_t s_vcs;
-static le_audio_bass_state_t s_bass;
+static c3_le_audio_gatt_cb_t s_cb;
+static c3_le_audio_vcs_state_t s_vcs;
+static c3_le_audio_bass_t s_bass;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
 static uint16_t s_vcs_state_handle;
-static uint16_t s_bass_recv_handle;
+static uint16_t s_vcs_flags_handle;
+static uint16_t s_bass_recv_handles[C3_LE_AUDIO_BASS_MAX_SLOTS];
 static bool s_vcs_notify;
-static bool s_bass_notify;
+static bool s_vcs_flags_notify;
+static bool s_bass_notify[C3_LE_AUDIO_BASS_MAX_SLOTS];
 
 static int append_bytes(struct os_mbuf *om, const void *buf, size_t len)
 {
@@ -59,6 +61,32 @@ static void notify_handle(uint16_t conn_handle, uint16_t val_handle, const uint8
     }
 }
 
+static int dis_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                         struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
+        return BLE_ATT_ERR_READ_NOT_PERMITTED;
+    }
+    const char *str = "";
+    switch (ble_uuid_u16(ctxt->chr->uuid)) {
+    case C3_LE_AUDIO_UUID_MFR_NAME:
+        str = "Espressif";
+        break;
+    case C3_LE_AUDIO_UUID_MODEL_NUM:
+        str = "ESP32-C3 Auracast";
+        break;
+    case C3_LE_AUDIO_UUID_FW_REV:
+        str = "c3_cis_re";
+        break;
+    default:
+        return BLE_ATT_ERR_ATTR_NOT_FOUND;
+    }
+    return append_bytes(ctxt->om, str, strlen(str));
+}
+
 static int pacs_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                           struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -71,12 +99,13 @@ static int pacs_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     uint16_t uuid16 = ble_uuid_u16(ctxt->chr->uuid);
     size_t len = 0u;
     const uint8_t *ptr = NULL;
-    if (uuid16 == LE_AUDIO_UUID_PACS_SNK) {
-        ptr = le_audio_pacs_sink_pac(&len);
-    } else if (uuid16 == LE_AUDIO_UUID_PACS_SNK_LOC) {
-        ptr = le_audio_pacs_sink_locations(&len);
-    } else if (uuid16 == LE_AUDIO_UUID_PACS_AVAIL_CTX || uuid16 == LE_AUDIO_UUID_PACS_SUPP_CTX) {
-        ptr = le_audio_pacs_contexts(&len);
+    if (uuid16 == C3_LE_AUDIO_UUID_PACS_SNK) {
+        ptr = c3_le_audio_pacs_sink_pac(&len);
+    } else if (uuid16 == C3_LE_AUDIO_UUID_PACS_SNK_LOC) {
+        ptr = c3_le_audio_pacs_sink_locations(&len);
+    } else if (uuid16 == C3_LE_AUDIO_UUID_PACS_AVAIL_CTX ||
+               uuid16 == C3_LE_AUDIO_UUID_PACS_SUPP_CTX) {
+        ptr = c3_le_audio_pacs_contexts(&len);
     } else {
         return BLE_ATT_ERR_ATTR_NOT_FOUND;
     }
@@ -93,7 +122,7 @@ static int tmas_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
     size_t len = 0u;
-    const uint8_t *ptr = le_audio_tmas_role_bytes(&len);
+    const uint8_t *ptr = c3_le_audio_tmas_role_bytes(&len);
     return append_bytes(ctxt->om, ptr, len);
 }
 
@@ -105,18 +134,18 @@ static int vcs_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     (void)arg;
     uint16_t uuid16 = ble_uuid_u16(ctxt->chr->uuid);
 
-    if (uuid16 == LE_AUDIO_UUID_VCS_STATE) {
+    if (uuid16 == C3_LE_AUDIO_UUID_VCS_STATE) {
         if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
             return BLE_ATT_ERR_READ_NOT_PERMITTED;
         }
         uint8_t state[3];
         portENTER_CRITICAL(&s_lock);
-        le_audio_vcs_encode_state(&s_vcs, state);
+        c3_le_audio_vcs_encode_state(&s_vcs, state);
         portEXIT_CRITICAL(&s_lock);
         return append_bytes(ctxt->om, state, sizeof(state));
     }
 
-    if (uuid16 == LE_AUDIO_UUID_VCS_FLAGS) {
+    if (uuid16 == C3_LE_AUDIO_UUID_VCS_FLAGS) {
         if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
             return BLE_ATT_ERR_READ_NOT_PERMITTED;
         }
@@ -127,7 +156,7 @@ static int vcs_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         return append_bytes(ctxt->om, &flags, sizeof(flags));
     }
 
-    if (uuid16 == LE_AUDIO_UUID_VCS_CONTROL) {
+    if (uuid16 == C3_LE_AUDIO_UUID_VCS_CONTROL) {
         if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
             return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
         }
@@ -145,9 +174,9 @@ static int vcs_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         bool muted = false;
 
         portENTER_CRITICAL(&s_lock);
-        uint8_t att_rc = le_audio_vcs_handle_cp(&s_vcs, buf, len, &changed);
+        uint8_t att_rc = c3_le_audio_vcs_handle_cp(&s_vcs, buf, len, &changed);
         if (att_rc == 0u && changed) {
-            le_audio_vcs_encode_state(&s_vcs, state);
+            c3_le_audio_vcs_encode_state(&s_vcs, state);
             ch = s_conn_handle;
             do_notify = s_vcs_notify;
             vol = s_vcs.volume;
@@ -177,57 +206,63 @@ static int bass_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 {
     (void)conn_handle;
     (void)attr_handle;
-    (void)arg;
     uint16_t uuid16 = ble_uuid_u16(ctxt->chr->uuid);
 
-    if (uuid16 == LE_AUDIO_UUID_BASS_RECV_STATE) {
+    if (uuid16 == C3_LE_AUDIO_UUID_BASS_RECV_STATE) {
         if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
             return BLE_ATT_ERR_READ_NOT_PERMITTED;
         }
-        uint8_t buf[48];
+        uint8_t slot = (uint8_t)(uintptr_t)arg;
+        uint8_t buf[C3_LE_AUDIO_BASS_RECV_STATE_MAX];
         size_t len;
         portENTER_CRITICAL(&s_lock);
-        len = le_audio_bass_encode_recv_state(&s_bass, buf, sizeof(buf));
+        len = c3_le_audio_bass_encode_recv_state(&s_bass, slot, buf, sizeof(buf));
         portEXIT_CRITICAL(&s_lock);
         return append_bytes(ctxt->om, buf, len);
     }
 
-    if (uuid16 == LE_AUDIO_UUID_BASS_CP) {
+    if (uuid16 == C3_LE_AUDIO_UUID_BASS_CP) {
         if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
             return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
         }
-        uint8_t buf[64];
+        uint8_t buf[96];
         size_t len = 0u;
         int rc = read_mbuf(ctxt->om, buf, sizeof(buf), &len);
         if (rc != 0) {
             return rc;
         }
 
-        le_audio_bass_action_t action = LE_AUDIO_BASS_ACTION_NONE;
-        le_audio_bass_state_t snap;
-        uint8_t notify_buf[48];
+        c3_le_audio_bass_action_t action = C3_LE_AUDIO_BASS_ACTION_NONE;
+        uint8_t slot = 0u;
+        c3_le_audio_bass_slot_t snap = {0};
+        uint8_t notify_buf[C3_LE_AUDIO_BASS_RECV_STATE_MAX];
         size_t notify_len = 0u;
         uint16_t ch = BLE_HS_CONN_HANDLE_NONE;
+        uint16_t notify_attr = 0u;
         bool do_notify = false;
 
         portENTER_CRITICAL(&s_lock);
-        uint8_t att_rc = le_audio_bass_handle_cp(&s_bass, buf, len, &action);
-        snap = s_bass;
-        if (att_rc == 0u && buf[0] >= 0x02u) {
-            notify_len = le_audio_bass_encode_recv_state(&s_bass, notify_buf, sizeof(notify_buf));
-            ch = s_conn_handle;
-            do_notify = s_bass_notify;
+        uint8_t att_rc = c3_le_audio_bass_handle_cp(&s_bass, buf, len, &action, &slot);
+        if (slot < C3_LE_AUDIO_BASS_MAX_SLOTS) {
+            snap = s_bass.slots[slot];
+            if (att_rc == 0u && len > 0u && buf[0] >= 0x02u) {
+                notify_len = c3_le_audio_bass_encode_recv_state(
+                    &s_bass, slot, notify_buf, sizeof(notify_buf));
+                ch = s_conn_handle;
+                notify_attr = s_bass_recv_handles[slot];
+                do_notify = s_bass_notify[slot];
+            }
         }
         portEXIT_CRITICAL(&s_lock);
 
         if (att_rc != 0u) {
             return att_rc;
         }
-        if (do_notify && buf[0] >= 0x02u) {
-            notify_handle(ch, s_bass_recv_handle, notify_buf, notify_len);
+        if (do_notify) {
+            notify_handle(ch, notify_attr, notify_buf, notify_len);
         }
-        if (action != LE_AUDIO_BASS_ACTION_NONE && s_cb.on_bass_action) {
-            s_cb.on_bass_action(action, &snap);
+        if (action != C3_LE_AUDIO_BASS_ACTION_NONE && s_cb.on_bass_action) {
+            s_cb.on_bass_action(action, slot, &snap);
         }
         return 0;
     }
@@ -237,18 +272,41 @@ static int bass_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 
 static const struct ble_gatt_svc_def s_le_audio_svcs[] = {
     {
+        /* Device Information Service (DIS 0x180A) */
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_DIS),
+        .characteristics = (struct ble_gatt_chr_def[]){
+            {
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_MFR_NAME),
+                .access_cb = dis_access_cb,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_MODEL_NUM),
+                .access_cb = dis_access_cb,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_FW_REV),
+                .access_cb = dis_access_cb,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            {0},
+        },
+    },
+    {
         /* Common Audio Service (CAS 0x1853) */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_CAS),
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_CAS),
         .characteristics = (struct ble_gatt_chr_def[]){{0}},
     },
     {
         /* Telephony and Media Audio Service (TMAS 0x1855) */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_TMAS),
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_TMAS),
         .characteristics = (struct ble_gatt_chr_def[]){
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_TMAP_ROLE),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_TMAP_ROLE),
                 .access_cb = tmas_access_cb,
                 .flags = BLE_GATT_CHR_F_READ,
             },
@@ -258,28 +316,28 @@ static const struct ble_gatt_svc_def s_le_audio_svcs[] = {
     {
         /* Published Audio Capabilities Service (PACS 0x1850) */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_PACS),
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_PACS),
         .characteristics = (struct ble_gatt_chr_def[]){
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_PACS_SNK),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_PACS_SNK),
                 .access_cb = pacs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_PACS_SNK_LOC),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_PACS_SNK_LOC),
                 .access_cb = pacs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_PACS_AVAIL_CTX),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_PACS_AVAIL_CTX),
                 .access_cb = pacs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_PACS_SUPP_CTX),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_PACS_SUPP_CTX),
                 .access_cb = pacs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
@@ -290,20 +348,29 @@ static const struct ble_gatt_svc_def s_le_audio_svcs[] = {
     {
         /* Broadcast Audio Scan Service (BASS 0x184F) */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_BASS),
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_BASS),
         .characteristics = (struct ble_gatt_chr_def[]){
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_BASS_CP),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_BASS_CP),
                 .access_cb = bass_access_cb,
                 .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
                 .min_key_size = 16,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_BASS_RECV_STATE),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_BASS_RECV_STATE),
                 .access_cb = bass_access_cb,
+                .arg = (void *)(uintptr_t)0u,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
-                .val_handle = &s_bass_recv_handle,
+                .val_handle = &s_bass_recv_handles[0],
+            },
+            {
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_BASS_RECV_STATE),
+                .access_cb = bass_access_cb,
+                .arg = (void *)(uintptr_t)1u,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
+                .min_key_size = 16,
+                .val_handle = &s_bass_recv_handles[1],
             },
             {0},
         },
@@ -311,26 +378,27 @@ static const struct ble_gatt_svc_def s_le_audio_svcs[] = {
     {
         /* Volume Control Service (VCS 0x1844) */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_VCS),
+        .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_VCS),
         .characteristics = (struct ble_gatt_chr_def[]){
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_VCS_STATE),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_VCS_STATE),
                 .access_cb = vcs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
                 .val_handle = &s_vcs_state_handle,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_VCS_CONTROL),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_VCS_CONTROL),
                 .access_cb = vcs_access_cb,
                 .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
                 .min_key_size = 16,
             },
             {
-                .uuid = BLE_UUID16_DECLARE(LE_AUDIO_UUID_VCS_FLAGS),
+                .uuid = BLE_UUID16_DECLARE(C3_LE_AUDIO_UUID_VCS_FLAGS),
                 .access_cb = vcs_access_cb,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
                 .min_key_size = 16,
+                .val_handle = &s_vcs_flags_handle,
             },
             {0},
         },
@@ -338,15 +406,19 @@ static const struct ble_gatt_svc_def s_le_audio_svcs[] = {
     {0},
 };
 
-int le_audio_gatt_init(const le_audio_gatt_cb_t *cb, uint8_t initial_volume)
+int c3_le_audio_gatt_init(const c3_le_audio_gatt_cb_t *cb,
+                          uint8_t initial_volume,
+                          bool initial_muted)
 {
     portENTER_CRITICAL(&s_lock);
-    s_cb = cb ? *cb : (le_audio_gatt_cb_t){0};
-    le_audio_vcs_init(&s_vcs, initial_volume, 16u);
-    le_audio_bass_init(&s_bass);
+    s_cb = cb ? *cb : (c3_le_audio_gatt_cb_t){0};
+    c3_le_audio_vcs_init(&s_vcs, initial_volume, 16u);
+    s_vcs.mute = initial_muted ? 1u : 0u;
+    c3_le_audio_bass_init(&s_bass);
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s_vcs_notify = false;
-    s_bass_notify = false;
+    s_vcs_flags_notify = false;
+    memset(s_bass_notify, 0, sizeof(s_bass_notify));
     portEXIT_CRITICAL(&s_lock);
 
     int rc = ble_gatts_count_cfg(s_le_audio_svcs);
@@ -356,27 +428,29 @@ int le_audio_gatt_init(const le_audio_gatt_cb_t *cb, uint8_t initial_volume)
     return ble_gatts_add_svcs(s_le_audio_svcs);
 }
 
-void le_audio_gatt_on_connect(uint16_t conn_handle)
+void c3_le_audio_gatt_on_connect(uint16_t conn_handle)
 {
     portENTER_CRITICAL(&s_lock);
     s_conn_handle = conn_handle;
     s_vcs_notify = false;
-    s_bass_notify = false;
+    s_vcs_flags_notify = false;
+    memset(s_bass_notify, 0, sizeof(s_bass_notify));
     portEXIT_CRITICAL(&s_lock);
 }
 
-void le_audio_gatt_on_disconnect(uint16_t conn_handle)
+void c3_le_audio_gatt_on_disconnect(uint16_t conn_handle)
 {
     portENTER_CRITICAL(&s_lock);
     if (s_conn_handle == conn_handle) {
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_vcs_notify = false;
-        s_bass_notify = false;
+        s_vcs_flags_notify = false;
+        memset(s_bass_notify, 0, sizeof(s_bass_notify));
     }
     portEXIT_CRITICAL(&s_lock);
 }
 
-void le_audio_gatt_on_subscribe(const struct ble_gap_event *event)
+void c3_le_audio_gatt_on_subscribe(const struct ble_gap_event *event)
 {
     if (!event) {
         return;
@@ -384,48 +458,79 @@ void le_audio_gatt_on_subscribe(const struct ble_gap_event *event)
     portENTER_CRITICAL(&s_lock);
     if (event->subscribe.attr_handle == s_vcs_state_handle) {
         s_vcs_notify = event->subscribe.cur_notify != 0u;
-    } else if (event->subscribe.attr_handle == s_bass_recv_handle) {
-        s_bass_notify = event->subscribe.cur_notify != 0u;
+    } else if (event->subscribe.attr_handle == s_vcs_flags_handle) {
+        s_vcs_flags_notify = event->subscribe.cur_notify != 0u;
+    } else {
+        for (unsigned i = 0u; i < C3_LE_AUDIO_BASS_MAX_SLOTS; ++i) {
+            if (event->subscribe.attr_handle == s_bass_recv_handles[i]) {
+                s_bass_notify[i] = event->subscribe.cur_notify != 0u;
+                break;
+            }
+        }
     }
     portEXIT_CRITICAL(&s_lock);
 }
 
-void le_audio_gatt_set_bass_state(uint8_t pa_sync_state,
-                                  uint8_t big_enc_state,
-                                  uint32_t bis_sync_state)
+void c3_le_audio_gatt_set_bass_state(uint8_t slot,
+                                     uint8_t pa_sync_state,
+                                     uint8_t big_enc_state,
+                                     uint32_t bis_sync_state)
 {
-    uint8_t buf[48];
+    uint8_t buf[C3_LE_AUDIO_BASS_RECV_STATE_MAX];
     size_t len = 0u;
     uint16_t ch = BLE_HS_CONN_HANDLE_NONE;
+    uint16_t attr = 0u;
     bool do_notify = false;
 
     portENTER_CRITICAL(&s_lock);
-    if (s_bass.occupied) {
-        s_bass.pa_sync_state = pa_sync_state;
-        s_bass.big_enc_state = big_enc_state;
-        s_bass.bis_sync_state = bis_sync_state;
-        len = le_audio_bass_encode_recv_state(&s_bass, buf, sizeof(buf));
+    if (c3_le_audio_bass_set_state(&s_bass, slot, pa_sync_state, big_enc_state, bis_sync_state)) {
+        len = c3_le_audio_bass_encode_recv_state(&s_bass, slot, buf, sizeof(buf));
         ch = s_conn_handle;
-        do_notify = s_bass_notify;
+        attr = s_bass_recv_handles[slot];
+        do_notify = s_bass_notify[slot];
     }
     portEXIT_CRITICAL(&s_lock);
 
     if (do_notify) {
-        notify_handle(ch, s_bass_recv_handle, buf, len);
+        notify_handle(ch, attr, buf, len);
     }
 }
 
-void le_audio_gatt_get_bass_snapshot(le_audio_bass_state_t *out)
+void c3_le_audio_gatt_set_bass_bad_code(uint8_t slot, const uint8_t bad_code[16])
 {
-    if (!out) {
-        return;
+    uint8_t buf[C3_LE_AUDIO_BASS_RECV_STATE_MAX];
+    size_t len = 0u;
+    uint16_t ch = BLE_HS_CONN_HANDLE_NONE;
+    uint16_t attr = 0u;
+    bool do_notify = false;
+
+    portENTER_CRITICAL(&s_lock);
+    if (c3_le_audio_bass_set_bad_code(&s_bass, slot, bad_code)) {
+        len = c3_le_audio_bass_encode_recv_state(&s_bass, slot, buf, sizeof(buf));
+        ch = s_conn_handle;
+        attr = s_bass_recv_handles[slot];
+        do_notify = s_bass_notify[slot];
+    }
+    portEXIT_CRITICAL(&s_lock);
+
+    if (do_notify) {
+        notify_handle(ch, attr, buf, len);
+    }
+}
+
+bool c3_le_audio_gatt_get_bass_slot(uint8_t slot, c3_le_audio_bass_slot_t *out)
+{
+    if (!out || slot >= C3_LE_AUDIO_BASS_MAX_SLOTS) {
+        return false;
     }
     portENTER_CRITICAL(&s_lock);
-    *out = s_bass;
+    bool ok = s_bass.slots[slot].occupied;
+    *out = s_bass.slots[slot];
     portEXIT_CRITICAL(&s_lock);
+    return ok;
 }
 
-void le_audio_gatt_get_volume(uint8_t *out_volume, bool *out_muted)
+void c3_le_audio_gatt_get_volume(uint8_t *out_volume, bool *out_muted)
 {
     portENTER_CRITICAL(&s_lock);
     if (out_volume) {

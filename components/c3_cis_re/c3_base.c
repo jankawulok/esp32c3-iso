@@ -75,8 +75,9 @@ static c3_base_result_t select_codec(const uint8_t *data, size_t length,
                  (cfg.location && !(cfg.location & (cfg.location-1))) ||
                  (stereo && cfg.location==3)) &&
                 ((cfg.freq==3 && cfg.bytes==40) || (cfg.freq==5 && cfg.bytes==60) ||
+                 (cfg.freq==6 && cfg.bytes==80) ||
                  (cfg.freq==8 && (cfg.bytes==100 || cfg.bytes==120 || cfg.bytes==155)));
-            result.sample_rate_hz=cfg.freq==3?16000:cfg.freq==5?24000:cfg.freq==8?48000:0;
+            result.sample_rate_hz=cfg.freq==3?16000:cfg.freq==5?24000:cfg.freq==6?32000:cfg.freq==8?48000:0;
             result.frame_bytes=cfg.bytes; result.channel_allocation=cfg.location;
             result.bis_index=(uint8_t)index; result.subgroup_index=(uint8_t)group;
         }

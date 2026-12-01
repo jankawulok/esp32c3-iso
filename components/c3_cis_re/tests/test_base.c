@@ -35,6 +35,10 @@ int main(void)
     memcpy(override+sizeof base,cfg,sizeof cfg);
     assert(c3_base_select(override,sizeof override,1,1,&s)==C3_BASE_OK);
     assert(s.sample_rate_hz==24000 && s.frame_bytes==60);
+    override[sizeof base+2]=6;
+    override[sizeof base+5]=80;
+    assert(c3_base_select(override,sizeof override,1,1,&s)==C3_BASE_OK);
+    assert(s.sample_rate_hz==32000 && s.frame_bytes==80);
     override[sizeof base+2]=8;
     override[sizeof base+5]=100;
     assert(c3_base_select(override,sizeof override,1,1,&s)==C3_BASE_OK);
