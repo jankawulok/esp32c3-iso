@@ -38,6 +38,7 @@ A categorized guide to architecture notes, build instructions, validation receip
 | [**Receiver Startup**](receiver_startup.md) | Owner task, PA synchronization, and failure retention contracts |
 | [**BAP Source Adapter**](bap_source_adapter.md) | Source-level BAP stream state & metadata adapter contract |
 | [**ISO Timestamps**](iso_timestamps.md) | Derivation of controller-clock microseconds modulo $2^{32}$ |
+| [**RMT Hardware Timing & Profiling**](rmt_hardware.md) | Optional 4-channel ESP32-C3 RMT peripheral suite (copy-recovery sequencer, watchdog, RF/PPM drift profiler) |
 | [**Dual-BIS Progress**](dual_bis_progress.md) | Simultaneous `BIS1` + `BIS2` FL/FR stereo bring-up |
 | [**CIS Feasibility**](cis_feasibility.md) | Assessment of connected isochronous stream (CIS) constraints on ESP32-C3 |
 | [**Power Debug**](power_debug.md) | Early RF/power findings during bring-up |

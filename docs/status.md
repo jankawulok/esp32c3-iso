@@ -7,7 +7,8 @@
 | **Official ISO APIs (`esp_ble_iso_common_api.h`)** | **21/21 functions** implemented at host/API boundary; `check_iso_api.py` passes | Silicon RF qualification beyond admitted 10 ms / 2M unencrypted BIS profiles |
 | **LE Audio & BAP APIs** | **52 `esp_ble_audio_*` APIs** + reusable `C3_CIS_RE_LE_AUDIO_GATT` (`DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS`, `VCS`) + standalone host-tested `c3_le_audio_ascs` | Live Android phone interop & mounting `ASCS` in NimBLE if needed |
 | **`examples/auracast_speaker`** | Builds in mono LC3+I2S, dual-BIS stereo (with runtime 1-BIS fallback), and payload-only modes; ExtAdv -> SC bonding -> DIS/CAS/TMAS/PACS -> VCS -> 2-slot BASS -> ACL handoff **verified in `esp-emu --ble-hci` + Bumble** (`tools/test_auracast_emu.py`) | Live ESP32-C3 silicon playback + Android UI check; encrypted live BIS handoff |
-| **Scheduler (`c3_sched_*`)** | Fixed-storage replacement scheduler passed live ESP32-C3 v0.4 ACL+GATT takeover in `examples/scheduler_baseline` (default-OFF) | Wiring replacement scheduler into `auracast_speaker` / `c3_native_receiver_owner` for continuous concurrent ACL+BIS |
+| **Scheduler (`c3_sched_*`)** | Fixed-storage replacement scheduler passed live ESP32-C3 v0.4 ACL+GATT takeover in `examples/scheduler_baseline` (default-OFF); extracted reusable component lifecycle wrapper [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) + [`scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) | Physical C3 re-flash of refactored `c3_sched_owner` wrapper; wiring into `auracast_speaker` / `c3_native_receiver_owner` for continuous concurrent ACL+BIS |
+| **Optional RMT Hardware Suite (`c3_rmt_*`)** | Documented in [`docs/rmt_hardware.md`](rmt_hardware.md); pure-C sequencer, copy-recovery, watchdog, and RF/PPM drift units PASS host ASan/UBSan suites (`rmt_features`, `rmt_watchdog`, `rmt_copy_recovery`), default-OFF | Silicon qualification of mixed controller-stream hardware runs |
 
 ---
 
@@ -16,6 +17,18 @@
 
 > [!NOTE]
 > Entries below are preserved point-in-time engineering records in reverse chronological order. Statements like "currently runs", "remains 8/21", or "unflashed" inside older entries reflect the date of that milestone; see the [Current Snapshot](#current-snapshot-2026-12-01) above and [`README.md`](../README.md) for current status.
+
+## Reusable `c3_sched_owner` lifecycle extraction & RMT docs — 2026-12-01
+
+- Extracted the replacement-scheduler installation, service bootstrap wiring, MIE/IRQ-8 frozen exclusion, ACL/ADV source verification (`C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL` / `CUSTOM` / `PREFLIGHT_REFUSE`), and clean teardown into reusable [`c3_sched_owner.h`](../components/c3_cis_re/include/c3_sched_owner.h) / [`c3_sched_owner.c`](../components/c3_cis_re/c3_sched_owner.c), plus [`scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake), and refactored `examples/scheduler_baseline/main/main.c` (`2870 -> 1369` lines) onto it.
+- Fixed the pre-existing missing `${scheduler}/priv_include` include directory in `examples/scheduler_baseline/main/CMakeLists.txt`.
+- Verification PASS (host + C3 build + static ELF audits; physical silicon re-flash pending):
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py`: all suites PASS including new `sched_owner` (`test_sched_owner.c`).
+  - `examples/scheduler_baseline` ESP32-C3 builds PASS across all three modes (`C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON`, `C3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`, `C3_SAMPLE_SCHED_LIVE_ACL=ON`).
+  - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher` on `c3_scheduler_baseline.elf`: PASS (`0` unapproved app transfers, `1` approved `r_sch_prog_push`, `39` ROM transfers, `rom_ip_0x860_loads: []`).
+  - `tools/check_scheduler_rt_closure.py` across 31 ISR/RT roots (`owner_acl_*`, `owner_verify_*`, `c3_sched_owner_rt_ready`, `c3_sched_*` RT entries): PASS (`182` ELF functions / `58,024` bytes, `0` flash leaks, `0` `__udivdi3`/`__umoddi3` calls).
+  - `tools/check_examples_build.py`: all 5 `auracast_speaker` / `iso_receiver` C3 builds PASS; `tools/check_iso_api.py`: PASS (`21/21`).
+- Documented the optional 4-channel ESP32-C3 RMT peripheral suite (`c3_rmt_*`) in [`docs/rmt_hardware.md`](rmt_hardware.md).
 
 ## Live ACL + GATT scheduler takeover — 2026-11-24
 

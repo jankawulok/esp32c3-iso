@@ -25,7 +25,7 @@ else()
 endif()
 idf_component_register(
     SRCS "main.c" ${scheduler_sources}
-    PRIV_INCLUDE_DIRS "${scheduler}/include"
+    PRIV_INCLUDE_DIRS "${scheduler}/include" "${scheduler}/priv_include"
     PRIV_REQUIRES bt freertos log nvs_flash esp_driver_gptimer
 )
 if(C3_SAMPLE_SCHED_LIVE_NO_RADIO AND NOT C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT)

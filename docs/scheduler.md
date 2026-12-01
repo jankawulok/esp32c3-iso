@@ -71,8 +71,9 @@ Rather than binary-patching ROM code, `c3_sched_route_handoff` swaps the global 
 | **Programmer Lifecycle** | [`c3_sched_program_observe.c`](../components/c3_cis_re/c3_sched_program_observe.c), `c3_sched_program_guard.c`, `c3_sched_program_finish.c`, `c3_sched_frame.c` | Tracks FIFO producer/consumer indices across the 1 approved `r_sch_prog_push` (`0x40001540`) call, `frame_return`, and `finish` |
 | **Dual Timer Owners** | [`c3_sched_timer_owner.c`](../components/c3_cis_re/c3_sched_timer_owner.c), `c3_sched_alarm.c`, `c3_sched_alarm_native.c`, `c3_sched_timer_native.c`, `c3_sched_timer_readback.c` | Independent HS (half-slot) and HUS (half-µs) hardware timer ownership, sleep mirrors, and transfer-ticket verification |
 | **Route Table & Handoff** | [`c3_sched_route_handoff.c`](../components/c3_cis_re/c3_sched_route_handoff.c), `c3_sched_route_bundle.c`, `c3_sched_entry_catalog.c`, `c3_sched_bootstrap_services.c` | 633-word validation, 38-route catalog bundling, MIE-masked atomic `r_ip_funcs_p` swap, and ordered service binding |
+| **Reusable Component Owner** | [`c3_sched_owner.c`](../components/c3_cis_re/c3_sched_owner.c), [`c3_sched_owner.h`](../components/c3_cis_re/include/c3_sched_owner.h), [`scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) | Fixed-DRAM lifecycle wrapper (`prepare`, `install`, `retire`, `capture_idle`), built-in `ACL_PERIPHERAL` / `PREFLIGHT_REFUSE` / `CUSTOM` profiles, and opt-in CMake preset |
 
-*(Deep binary provenance for each slot is archived in [`docs/reverse_engineering/scheduler_engine.md`](reverse_engineering/scheduler_engine.md) and [`docs/reverse_engineering/scheduler_route_handoff.md`](reverse_engineering/scheduler_route_handoff.md).)*
+*(Deep binary provenance for each slot is archived in [`docs/reverse_engineering/scheduler_engine.md`](reverse_engineering/scheduler_engine.md) and [`docs/reverse_engineering/scheduler_route_handoff.md`](reverse_engineering/scheduler_route_handoff.md). For the separate optional 4-channel hardware RMT timing/watchdog/profiling peripheral suite used in mixed-stream experiments, see [`docs/rmt_hardware.md`](rmt_hardware.md).)*
 
 ---
 
@@ -98,7 +99,7 @@ Summary from [`docs/validation.md`](validation.md):
 
 ## 6. Building & Running `examples/scheduler_baseline`
 
-`examples/scheduler_baseline` requires controller modem sleep disabled (applied automatically via `sdkconfig.defaults` and `sdkconfig.defaults.exclusion` when enabling the takeover options). With the pinned ESP-IDF v6.1 environment sourced:
+`examples/scheduler_baseline` uses [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) (`C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL`, `C3_SCHED_OWNER_PROFILE_CUSTOM`, or `C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE`) and requires controller modem sleep disabled (`sdkconfig.defaults` + `sdkconfig.defaults.exclusion`). Components using `c3_cis_re` directly can include [`components/c3_cis_re/cmake/scheduler_global_defaults.cmake`](../components/c3_cis_re/cmake/scheduler_global_defaults.cmake) to enable the `c3_sched_*` flags cleanly. With the pinned ESP-IDF v6.1 environment sourced:
 
 ```sh
 # 1. Installer preflight & pre-store refusal verification

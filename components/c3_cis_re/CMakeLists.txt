@@ -1711,13 +1711,13 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENTRY_CATALOG=$<BOOL:${C3_CIS_RE_SCHED_ENTRY_CATALOG}>)
 
 if(NOT C3_CIS_RE_LEAN_BUILD)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c" "c3_sched_owner.c")
 endif()
 option(C3_CIS_RE_SCHED_ROUTE_HANDOFF "Unqualified explicit frozen-task IP table pointer publication; no player caller" OFF)
 if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ENTRY_CATALOG))
     message(FATAL_ERROR "Route handoff requires C3 and all native entry groups")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
 
 
 option(C3_CIS_RE_RT_SCHED "Flat zero-allocation hard-realtime BLE arbiter/programmer replacement" OFF)
