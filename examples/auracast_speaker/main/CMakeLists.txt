@@ -1,0 +1,20 @@
+idf_build_get_property(c3_payload_build C3_CIS_RE_PAYLOAD_ONLY_BUILD)
+if(c3_payload_build)
+    set(C3_CIS_RE_NATIVE_PAYLOAD_ONLY ON)
+endif()
+set(c3_app_codec "")
+if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    set(c3_app_codec esp_audio_codec)
+endif()
+
+idf_component_register(
+    SRCS "main.c" "ble_peripheral.c" "le_audio_gatt.c" "le_audio_gatt_core.c" "audio_output.c"
+    INCLUDE_DIRS "."
+    REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash
+)
+
+if(C3_AURACAST_TWO_BIS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_CHANNELS=2)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_CHANNELS=1)
+endif()

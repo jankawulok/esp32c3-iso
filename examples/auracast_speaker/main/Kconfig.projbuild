@@ -1,0 +1,32 @@
+menu "Auracast Speaker Configuration"
+
+config AURACAST_SPEAKER_DEVICE_NAME
+    string "BLE device name"
+    default "ESP32-C3 Auracast"
+    help
+        Device name advertised in Extended Advertising for Android/phone discovery.
+
+config AURACAST_SPEAKER_AUTO_SCAN
+    bool "Automatically tune to first compatible broadcast while idle"
+    default y
+    help
+        When enabled, if no phone ACL connection is active, the speaker scans
+        and tunes to the first compatible Auracast broadcast automatically.
+        Disable to wait exclusively for a BASS Add Source command from a phone.
+
+config AURACAST_SPEAKER_AUTO_DISCONNECT_FOR_BIS
+    bool "Disconnect phone ACL after BASS Add Source for exclusive BIS radio handoff"
+    default y
+    help
+        Because the default verified BIS receiver releases ACL during exclusive
+        BIS playback, disconnect the phone after notifying BASS Receive State
+        (300 ms grace delay) so audio reception starts immediately.
+
+config AURACAST_SPEAKER_INITIAL_VOLUME
+    int "Initial VCS volume (0..255)"
+    range 0 255
+    default 192
+    help
+        Default Volume Control Service level (0 = min, 255 = max; 192 ~= 75%).
+
+endmenu

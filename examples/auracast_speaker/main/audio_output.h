@@ -1,0 +1,15 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "c3_bis_profile.h"
+#include "c3_bis_sdu_view.h"
+
+esp_err_t audio_output_prepare(const c3_bis_profile_t *profile, uint8_t stream_channels);
+void audio_output_finish(void);
+bool audio_output_can_deliver(void);
+void audio_output_deliver(const c3_bis_receiver_frame_t *frames, uint8_t channels);
+void audio_output_set_volume(uint8_t volume, bool muted);
+void audio_output_get_stats(uint32_t *valid, uint32_t *plc, uint32_t *errors);
