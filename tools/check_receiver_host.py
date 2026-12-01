@@ -123,10 +123,16 @@ cases = {
     "rx_record_re": ["tests/test_rx_record_re.c", "c3_rx_record_re.c"],
     "rx_record_targets": ["tests/test_rx_record_targets.c", "c3_rx_record_re.c"],
     "handoff_idle": ["tests/test_handoff_idle.c", "c3_handoff_idle.c"],
-    "bap_stream_binding": ["c3_bap_stream_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
+    "bap_stream_binding": ["c3_bap_stream_api.c", "c3_bap_base_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
         "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
+    "bap_base_api": ["tests/test_bap_base_api.c", "c3_bap_base_api.c"],
+    "bap_stream_tx_api": ["tests/test_bap_stream_tx_api.c", "c3_bap_stream_api.c",
+        "c3_native_iso_broadcaster.c", "c3_native_iso_cig.c", "c3_native_iso_cis.c",
+        "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
+        "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
+        "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
     "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_broadcast_select.c",
         "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
@@ -217,14 +223,16 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         binary = str(Path(directory) / name)
         extra = (["-I" + str(root / "components/bt/esp_ble_audio/include"),
                   "-I" + str(root / "components/bt/esp_ble_audio/api/include")]
-                 if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state", "bap_stream_binding") else [])
-        if name in ("bap_sink_state", "bap_stream_binding"):
+                 if name in ("bap_rx_contract", "native_relay_dual", "bap_sink_state",
+                             "bap_stream_binding", "bap_base_api", "bap_stream_tx_api") else [])
+        if name in ("bap_sink_state", "bap_stream_binding", "bap_base_api", "bap_stream_tx_api"):
             extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
                       "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",
                               "native_relay_dual", "native_concurrent_bis",
                               "native_iso_cis", "native_iso_broadcaster", "native_iso_cig",
-                              "bap_rx_contract", "bap_sink_state", "bap_stream_binding")
+                              "bap_rx_contract", "bap_sink_state", "bap_stream_binding",
+                              "bap_base_api", "bap_stream_tx_api")
         if name in ("native_relay_dual", "native_concurrent_bis", "bap_stream_binding"):
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
         if name == "native_concurrent_bis":
