@@ -107,11 +107,11 @@ idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-preflight \
 
 # 2. Live no-radio HS timer & atomic route-table takeover
 idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-noradio \
-  -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_LIVE_NO_RADIO=ON build
+  -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_NO_RADIO=ON build
 
 # 3. Full live BLE Advertising + Peripheral ACL + GATT takeover
 idf.py -C examples/scheduler_baseline -B /tmp/c3-sched-acl \
-  -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_LIVE_ACL=ON build
+  -DIDF_TARGET=esp32c3 -DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_ACL=ON build
 ```
 
 ---

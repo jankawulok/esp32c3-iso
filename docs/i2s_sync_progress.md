@@ -1,4 +1,7 @@
-# PCM/I2S observation implementation —2026-10-28
+# PCM/I2S observation implementation — 2026-10-28
+
+> [!NOTE]
+> **Historical milestone (2026-10-28)**: Initial PCM observation increment only. Later I2S presentation start and fractional clock actuator work are documented in [`i2s_presentation_start.md`](i2s_presentation_start.md), [`i2s_fractional_actuator.md`](i2s_fractional_actuator.md), and [`status.md`](status.md).
 
 Implemented first observation increment of the [plan](i2s_sync_implementation_plan.md).
 This is not completed per-descriptor PCM attribution, a phase estimator, or a

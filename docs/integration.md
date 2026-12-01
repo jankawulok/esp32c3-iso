@@ -9,92 +9,19 @@
 
 ---
 
-## Frozen route-publication mechanism — 2026-11-16
+## Replacement Scheduler Integration (`c3_sched_*`)
 
-Implemented a full-image handoff transaction and default-OFF native task pointer
-publisher. New-table readback precedes explicit frozen activation (timer-owner
-completion and entry binding), resolving the bootstrap ordering dependency.
-Every post-store failure retains ownership/storage and stops; no rollback or
-producer resume. Logical idle staging does not relax existing INIT/runtime owner
-checks. Actual lifecycle/activation providers, reset/wake and hardware qualification
-remain open; no player caller or flash. See [implementation and limits](reverse_engineering/scheduler_route_handoff.md).
+The fixed-storage global replacement scheduler (`c3_sched_*`), dual HS/HUS GPTimer owners, and 38-route atomic `r_ip_funcs_p` takeover are default-OFF in `components/c3_cis_re`. Live no-radio (`2026-11-21`) and live ACL + GATT (`2026-11-24`) takeovers passed on ESP32-C3 v0.4 silicon in [`examples/scheduler_baseline`](../examples/scheduler_baseline/README.md); wiring `c3_sched_*` into `auracast_speaker` / `c3_native_receiver_owner` for simultaneous ACL + BIS playback remains ongoing integration work. See [**Replacement Global Scheduler (`scheduler.md`)**](scheduler.md) for the architecture, atomic handoff sequence, module map, and build targets.
 
+---
 
-## Full-table route staging and fail-stop integration — 2026-11-15
+Public application API: `esp_ble_iso_common_api.h` from ESP-IDF (plus `esp_ble_audio_*` headers when `C3_CIS_RE_BAP_RX_CONTRACT=ON`). `c3_native_receiver.h`, `c3_le_audio_peripheral.h`, `c3_le_audio_gatt.h`, and related attachment/profile/session helpers supply the backend integration; they are component extensions, not Espressif APIs. Internal `c3_*` headers contain recovered controller ABI and must remain version-pinned.
 
-Added complete read-only table capture (default OFF), original-address catalog
-decode, and full38-route candidate staging/verification preserving595 other
-words. Core-only whitelist stays unchanged. Fixed silent ownership-failure
-returns in native slice/runtime thunks; they now stop instead of letting
-controller callers continue. Focused sanitizers and host gate pass; no flash
-or native execution. Pointer takeover, proof providers and hardware qualification
-remain open. See [contracts and remaining work](reverse_engineering/scheduler_route_bundle.md).
-
-
-## All-entry adapter batch — 2026-11-15
-
-Implemented targets for all34 pinned core slots plus four programmer
-prerequisites, with explicit bounded profiles and default-OFF native switches.
-Full host gate and normal/diagnostic/enabled builds pass; forced retained relink
-and selected direct placement audit pass. Native binding/proof providers,
-atomic takeover, reset/wake and hardware qualification remain open. Hook860 is
-separately gated pending baseline proof; catalog completeness is address coverage
-only. No flash or native execution. See [batch evidence and limits](reverse_engineering/scheduler_all_entries.md).
-
-
-## Insertion/conflict/retry native composition — 2026-11-15
-
-Implemented disabled ROM-profile IP+6b0 insertion and IP+6a0 conflict entries,
-refusal-time coarse writeback, publication/head-timer/retry/SW-request service.
-Corrected duplicate-cookie preflight and start-callback timer-rearm restriction;
-known start/alarm/frame retries now retain existing physical leases. Focused
-sanitizers, full host gate and normal/diagnostic/enabled builds pass. Direct code
-placement passes;22 indirect sites and full runtime qualification remain open.
-No routes installed, native calls/traps executed or firmware flashed.
-See [scope, evidence and remaining gates](reverse_engineering/scheduler_insert_entry.md).
-
-
-## Arbiter removal native composition — 2026-11-15
-
-Implemented disabled IP+6b8 removal thunk, model/publication/confirmed timer
-service and separate opt-in task-excluded clock/timer support. Focused sanitizer
-fixtures pass, including removal inside the start callback with programmer lease
-retained. Full host gate and normal/diagnostic/ISR-enabled/task-enabled builds
-pass. Direct placement passes (17 indirect sites remain unqualified).
-Native failures trap instead of returning a fabricated0/2. No trap,
-native route installation, hardware execution or flash performed.
-See [scope, evidence and remaining work](reverse_engineering/scheduler_remove_entry.md).
-
-
-## Slice native entry/service composition — 2026-11-15
-
-Implemented seven default-OFF native slice wrappers, staged model/publication/
-restart service, and separately opt-in saved-MIE task publication support.
-Full host gate, focused sanitizers and normal/diagnostic/enabled builds pass.
-Selected direct code placement passes;16 indirect sites and aggregate ISR/task
-execution remain unqualified. No routes installed, native execution or flash.
-See [implementation and exact limits](reverse_engineering/scheduler_slice_entry.md).
-
-
-## Backend/runtime integration — 2026-11-15
-
-Added owned end/skip retirement, kick service, arbiter and alarm/planner/slice
-publication, ISR callback composition, runtime orchestration and a pre-packer
-backing guard. All new native paths remain default OFF and uninstalled; no flash
-or native execution. Focused ASan/UBSan tests, full host gate and all three firmware builds pass.
-Direct runtime placement passes;27 indirect sites remain unqualified.
-Raw API adapters, atomic full
-route takeover and native reset/wake integration remain programming work.
-See [implementation, evidence and exact remaining scope](reverse_engineering/scheduler_backend_runtime.md).
-
-
-Public application API: `esp_ble_iso_common_api.h` from ESP-IDF. `c3_native_receiver.h` and related attachment/profile/session helpers supply the current backend integration; they are component extensions, not Espressif APIs. Internal `c3_*` headers contain recovered controller ABI and must remain version-pinned.
-
-Current common/BIG API subset covers receiver initialization, callback registration, one selected receive channel or the admitted experimental BIS1/BIS2 pair, sync/termination, receive data-path operations, plus host/API-boundary BIG broadcaster, CIG central, CIS peripheral, and TX SDU paths (21/21 official symbols). Note that on-air RF qualification remains restricted to the admitted BIS receiver profiles; broader RF modes still return unsupported errors during admission. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_cig.c`, `c3_native_iso_cis.c`, `c3_native_iso_broadcaster.c` and `docs/reverse_engineering/native_iso_api_plan.md` for exact contracts.
+Current common/BIG API subset covers receiver initialization, callback registration, one selected receive channel or the admitted experimental BIS1/BIS2 pair, sync/termination, receive data-path operations, plus host/API-boundary BIG broadcaster, CIG central, CIS peripheral, and TX SDU paths (`21/21` official symbols). Note that on-air RF qualification remains restricted to the admitted BIS receiver profiles; broader RF modes still return unsupported errors during admission. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_cig.c`, `c3_native_iso_cis.c`, `c3_native_iso_broadcaster.c`, and [`docs/reverse_engineering/native_iso_api_plan.md`](reverse_engineering/native_iso_api_plan.md) for exact contracts.
 
 Channel/QoS/callback storage must outlive attachment. Receive payloads are borrowed for callback duration only. Controller callbacks write compact records to preallocated storage; normal tasks perform parsing and application delivery. Do not close/reuse state after an unconfirmed radio retirement.
 
-Use `examples/bis_player/main/native_bis_app.c` for official-header application calls; The component now owns normal discovery startup, selection waiting, lost-PA recovery and the native PA-to-BIS handoff. The existing player invokes these stages; the new `examples/iso_receiver` uses the component stream-run adapter for acquisition/profile/routing/delivery. Codec and playback policy remain application-owned. Copying only the public API calls is insufficient to start reception; use the backend service calls described in [receiver startup](receiver_startup.md).
+See [`examples/auracast_speaker`](../examples/auracast_speaker/README.md) (full GATT + LC3 + I2S speaker), [`examples/iso_receiver`](../examples/iso_receiver/README.md) (encoded SDU + BAP frontend), and [`examples/bis_player`](../examples/bis_player/README.md) (bench player & diagnostic harness) for official-header application usage. The component owns discovery startup, selection waiting, lost-PA recovery, and native PA-to-BIS handoff; codec and playback policy remain application-owned. Use the backend service calls described in [receiver startup](receiver_startup.md).
 
 The receiver currently releases stock scanning/periodic activities and requires ACL idle before taking radio ownership. ISO receive timestamps now report the SDU synchronization reference in controller-clock microseconds modulo2^32, with `ESP_BLE_ISO_FLAGS_TS` when the anchor is admissible. Accuracy inherits the estimated radio anchor; multi-speaker playback accuracy has not been qualified. See `docs/iso_timestamps.md`.
 
@@ -160,92 +87,25 @@ SDUs before connection establishment are not included. Queries do not allocate
 or read controller state; errors leave the output unchanged.
 
 
-### Official BAP broadcast sink
+### Official BAP & LE Audio Integration (`C3_CIS_RE_BAP_RX_CONTRACT` & `C3_CIS_RE_LE_AUDIO_GATT`)
 
-Public ISO compatibility alone is not sufficient to run the SDK's BAP sink
-unchanged. The inspected audio archive calls internal `bt_iso_*` entry points and
-uses stock PA objects/listeners; its H4 build also has a demonstrated float-ABI
-mismatch with the C3 build. See the [BAP integration audit](reverse_engineering/bap_sink_integration.md)
-for the call chain, source/archive evidence, mask/task/lifetime/data-path gaps,
-and proposed implementation order. This is a host integration issue, not new
-evidence against C3 BIS radio feasibility. No BAP adapter is implemented yet.
+Espressif's stock H4 audio archive cannot be linked directly on ESP32-C3 (internal `bt_iso_*` calls, stock PA listener expectations, and a float-ABI mismatch; see [BAP integration audit](reverse_engineering/bap_sink_integration.md)). Instead, `components/c3_cis_re` provides clean CMake-selectable layers without linking Zephyr/Bluedroid H4 archives:
 
-### Experimental source-level BAP admission helpers
+- **`C3_CIS_RE_BAP_RX_CONTRACT=ON`** (default OFF; enabled automatically when required by speaker/BAP targets):
+  - Exports **52 official `esp_ble_audio_*` APIs** (14 `esp_ble_audio_bap_base_*`, 6 stream/adv TX, 7 `esp_ble_audio_bap_scan_delegator_*`, 12 `esp_ble_audio_vcp_vol_rend_*`, 10 `esp_ble_audio_pacs_*`, and 3 `esp_ble_audio_tmap_*`).
+  - Supplies fixed-storage admission and BAP-to-ISO helpers: `c3_bap_rx_select()`, `c3_bap_rx_path()`, `c3_bap_sink_state`, `c3_bap_stream_binding`, and the reusable `c3_bap_receiver` frontend (exercised in [`examples/iso_receiver`](../examples/iso_receiver/README.md) with `-DC3_ISO_RECEIVER_BAP_STREAMS=ON` and [`examples/bis_player`](../examples/bis_player/README.md) with `-DC3_SAMPLE_BAP_FRONTEND=ON`).
+  - Opaque SDK broadcast-sink object APIs (`esp_ble_audio_bap_broadcast_sink_*`) remain unimplemented; applications needing phone GATT discovery and BASS/VCS/PACS control use `C3_CIS_RE_LE_AUDIO_GATT=ON`.
+- **`C3_CIS_RE_LE_AUDIO_GATT=ON`** (used by [`examples/auracast_speaker`](../examples/auracast_speaker/README.md)):
+  - Provides reusable NimBLE GAP peripheral + SC Just-Works bonding (`c3_le_audio_peripheral.c`), GATT server (`c3_le_audio_gatt.c` — `DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS` with metadata echo, `VCS`), pure-C GATT protocol core (`c3_le_audio_gatt_core.c`), and standalone host-tested `ASCS` (`c3_le_audio_ascs.c`).
+- **Opt-in 50 µs early acquisition (`C3_CIS_RE_RX_EARLY_ADJACENT_PROBE=ON`, `C3_CIS_RE_RX_EARLY_US=50`)**:
+  - Used with dual recovery and adjacent jobs (preserving the 9 ms reservation, 780 µs occupancy, and 750 µs deadline) when combining `C3_SAMPLE_STREAM_ADAPTER=ON` and `C3_SAMPLE_BAP_FRONTEND=ON` in `examples/bis_player`.
 
-`-DC3_CIS_RE_BAP_RX_CONTRACT=ON` builds `c3_bap_rx_contract.c` and exports the
-pinned SDK's audio header include directories. It does not enable stock
-`CONFIG_BT_AUDIO`/`CONFIG_BT_ISO`, link the H4 archive or provide BAP sink symbols.
-The option requires the component native receiver backend; default is OFF.
+---
 
-`c3_bap_rx_select(requested, available, capacity, &selection)` translates BAP
-BIS-index masks to ISO masks and ascending stream order for BIS1/2. For example,
-BAP6 -> ISO3, BIS order1/2. Explicit requests never silently drop a requested
-channel. `UINT32_MAX` requests no preference: choose the lowest supported BIS
-for capacity1, or available BIS1/2 for capacity2. `available` must be a concrete
-nonzero BASE mask with bit0 clear; a zero request means stop at the BAP layer
-and is not a sync selection. Unsupported BIS indexes are rejected. This is a
-storage/selection check, not hardware/profile admission.
+## Historical Experimental & Diagnostic Notes (Oct–Nov 2026)
 
-`c3_bap_rx_path(&codec, &path)` uses actual `esp_ble_audio_codec_cfg_t` and
-`esp_ble_iso_chan_path_t`. HCI with controller transcoding disabled maps to a
-zero-initialized transparent ISO path. LC3 codec configuration bytes stay in the
-host and are not passed as controller codec configuration. Vendor paths and
-controller transcoding are rejected. BASE/LC3/radio compatibility still needs
-the existing profile validators. Both helpers leave outputs unchanged on error,
-allocate nothing and do not mutate caller codec data or controller state.
-
-These helpers form part of the source-compatible BAP/LE Audio receiver layer; see the top summary and [README](../README.md) for the current 21/21 ISO and 52 `esp_ble_audio_*` function coverage.
-
-The same experimental option now builds fixed source-level sink state using real
-public BAP stream types. See [state/lifetime contract](bap_source_adapter.md) for
-parsed metadata admission, stable stream selection, tagged asynchronous receipts,
-physical PA handoff versus source loss, and retained cleanup. This model is not
-yet connected to the live backend and does not export official BAP sink functions.
-
-`c3_bap_stream_binding.h` now supplies fixed codec/QoS/ISO channel storage and
-forwards real native ISO events to public BAP stream connected/started/recv/
-disconnected/stopped callbacks. It is part of the same experimental option,
-requires owner-task use and confirmed detach before release, and does not create
-opaque BAP sinks/endpoints. See the [stream binding contract](bap_source_adapter.md#fixed-bap-stream--iso-bridge).
-It remains separate from live acquisition; no official BAP sink API is exported.
-
-The optional binding now also exposes `c3_bap_stream_binding_handoff()` for an
-already accepted BIG. It reuses acquisition release/drain/reset guards and admits
-the final snapshot before controller preparation, rejecting a changed selected
-profile. See the source adapter guide for retained failure state and required
-caller source provenance. The normal discovery/player frontend is unchanged.
-
-The encoded example now has an opt-in end-to-end frontend using those helpers:
-`-DC3_ISO_RECEIVER_BAP_STREAMS=ON`. It matches announcement identity to PA sync,
-creates fixed public BAP streams and invokes the binding handoff through the
-stream config's optional owner-side `acquire` hook. The default NULL hook uses
-the unchanged ISO-only acquisition. See the [example](../examples/iso_receiver/README.md)
-for single/two-BIS build options and retained failure behavior. This is not yet
-an implementation of the official opaque BAP sink API or the speaker's audio path.
-
-`c3_bap_receiver.h` now provides that frontend in the component itself. Prepare
-one/two internal BAP streams, forward registered owner GAP events, set the stream
-acquisition hook, and complete only after native detach. See the [reusable frontend
-contract](bap_source_adapter.md#reusable-receiver-frontend). Its singleton follows
-the existing native owner; this is not a new official BAP API coverage claim.
-
-
-### Opt-in early acquisition and BAP player
-
-`C3_CIS_RE_RX_EARLY_ADJACENT_PROBE=ON` permits exactly
-`C3_CIS_RE_RX_EARLY_US=50` with dual recovery and adjacent jobs. Keep the dual
-profile's existing 9 ms reservation, 780 us occupancy and 750 us deadline.
-Matched original/extracted frontend tests support an acquisition-margin issue;
-this is an experimental correction, not a recovered hardware timing constant.
-Logical ISO anchor metadata remains unchanged. See validation for bounded results.
-
-The player uses component acquisition with `C3_SAMPLE_STREAM_ADAPTER=ON`,
-`C3_SAMPLE_BAP_FRONTEND=ON` and `C3_CIS_RE_BAP_RX_CONTRACT=ON`. Its existing
-LC3/I2S hooks remain application-owned. The BAP frontend uses fixed component
-storage, a 10-second startup/supervision timeout and confirmed retirement before
-completion. This timeout is not playback buffering. Official BAP sink API entry
-points are still unimplemented. See the player README for configuration.
-
+> [!NOTE]
+> The subsections below preserve archived point-in-time diagnostic flags and pre-takeover development increments from October–November 2026. For the current component state, API counts, and replacement scheduler status, see the [Current Integration Summary](#current-integration-summary-2026-12-01), [`docs/scheduler.md`](scheduler.md), and [`docs/status.md`](status.md).
 
 ### No-reset handoff research policy
 

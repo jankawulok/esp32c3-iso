@@ -1,5 +1,8 @@
 # Experimental source-level BAP sink state
 
+> [!NOTE]
+> **Historical bring-up note (Oct 2026)**: This document captures the initial development contract of `c3_bap_sink_state`, `c3_bap_stream_binding`, and `c3_bap_receiver` when ISO API coverage stood at `8/21` and only `esp_ble_audio_bap_stream_cb_register()` existed. For the current component state (**21/21** official ISO APIs, **52** `esp_ble_audio_*` APIs, `32 kHz` LC3 support, reusable `C3_CIS_RE_LE_AUDIO_GATT=ON`, and bounded 30 s 2-BIS hardware results), see [`README.md`](../README.md), [`integration.md`](integration.md), and [`validation.md`](validation.md).
+
 The optional `C3_CIS_RE_BAP_RX_CONTRACT=ON` foundation now includes
 `c3_bap_sink_state.h`. It uses actual SDK public BAP stream types and our parsed
 BASE/BIGInfo/profile types. It is not an implementation of the official BAP sink
@@ -77,8 +80,7 @@ undocumented layouts or new official API symbols were introduced.
 - Verify source interruption, timeout, termination and restart ordering in a
   host fixture before an encoded-only live BAP experiment.
 
-The model deliberately changes no running receiver behavior. The public ISO API
-still covers8/21 functions; full BAP example compatibility is not claimed.
+The model deliberately changes no running receiver behavior. At that October 2026 checkpoint, public ISO coverage was `8/21` (now `21/21` — see [`README.md`](../README.md)); full opaque SDK BAP sink object compatibility is still not claimed.
 
 ## Fixed BAP stream / ISO bridge
 
@@ -267,6 +269,5 @@ wrapper and returns ESP_OK. H4 `bap_stream.c.o` section
 `.text.bt_bap_stream_cb_register` contains `sw a1,16(a0); ret`. The public
 `struct bt_bap_stream` identifies that field as ops; this implementation uses the
 public field name and does not encode the H4 offset or link the archive.
-No private endpoint/sink/group layout is introduced. Official sink creation,
-sync, stop/delete and callback registration remain separate work. ISO coverage
-remains 8/21; this is one BAP stream function, not a new ISO function.
+No private endpoint/sink/group layout is introduced. Official opaque sink object creation,
+sync, stop/delete, and callback registration remain separate work (at that October 2026 commit, ISO coverage stood at `8/21`; see [`README.md`](../README.md) for current `21/21` ISO and `52` `esp_ble_audio_*` coverage).

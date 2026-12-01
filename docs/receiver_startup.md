@@ -1,5 +1,8 @@
 # Reusable discovery and receiver startup
 
+> [!NOTE]
+> Sections describing `"host suites pass / not flashed"` or `"build-checked only"` below are dated October 14–15, 2026 extraction notes. Both `c3_native_receiver_owner` and the stream-run / BAP frontend adapters have since run bounded silicon tests and full `esp-emu` + Bumble host verification; see [`status.md`](status.md) and [`validation.md`](validation.md) for current receipts.
+
 Normal discovery no longer needs a player-specific selection loop or native BIG/PA handoff callbacks. `c3_native_receiver_discovery.h` supplies the backend owner operations. These are component integration helpers; no new Espressif header symbols are invented.
 
 ## Owner sequence

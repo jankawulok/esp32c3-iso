@@ -14,7 +14,7 @@ The application starts NimBLE, registers official callbacks, launches a static n
 
 No ACL advertising or initiation is performed. Static acquisition, owner, stream and ISO channel/QoS objects remain address-stable; failed ownership receipts are retained. Optional stream output/frame hooks can add task-side decoding/playback without recreating packet routing or radio retirement logic. The default requests one channel. The optional paired build below supplies fixed dual storage and two official channels.
 
-Build/host validation is recorded in the repository documentation. The new adapter/example has not been flashed or live-qualified. Existing speaker firmware is unchanged.
+Build and host validation receipts are recorded in the repository documentation; on physical ESP32-C3 v0.4 silicon, a bounded 30-second 2-BIS BAP frontend run (`-DC3_ISO_RECEIVER_BAP_STREAMS=ON -DC3_ISO_RECEIVER_TWO_BIS=ON -DC3_ISO_RECEIVER_TEST_SECONDS=30`) passed (`6,000` SDU deliveries, `clean=1`, `retire=0`, `stack_hwm=1696` bytes; see [`docs/validation.md`](../../docs/validation.md)). Direct-ISO-only continuous flashing and long-run/interoperability tests remain pending.
 
 ## Two-BIS encoded reception
 
@@ -30,7 +30,7 @@ Run this from the repository root. An existing single-BIS sdkconfig has five act
 
 The paired request is BIS1/BIS2, one official callback channel per BIS. Each connected callback sets its own receive data path; the logger reports per-BIS component-statistics snapshots, reset per session. The owner-managed stream adapter routes and dispatches each channel, and recovers duplicates through the fixed encoded pair queue. No codec or PCM buffers are linked. Current paired BASE admission remains matching FL/FR 48 kHz, 10 ms, 100-byte LC3 per BIS, unencrypted/unframed BN1/PTO0/NSE3. This option does not broaden radio compatibility or implement encryption.
 
-The encoded paired application is build-validated only. The earlier bounded stereo player test does not qualify this new application's lifecycle, callbacks or stack usage. No firmware is flashed as part of these checks.
+The default `direct-ISO` paired application is build-validated (whereas the bounded 30-second 2-BIS BAP frontend run noted above passed on ESP32-C3 v0.4 silicon; see [`docs/validation.md`](../../docs/validation.md)). Long-run stereo stability and interoperability remain separate qualification steps.
 
 ## Experimental BAP stream frontend
 
@@ -58,13 +58,7 @@ announcement cache, not the sink generation. The normal periodic logger queries
 these bound ISO channels; unlike the direct-ISO path, the BAP frontend has no
 extra disconnect-time statistics snapshot.
 
-This is an experimental integration path, not an implementation of official
-`esp_ble_audio_bap_broadcast_sink_*` entry points, BASS, PACS or a complete SDK
-broadcast-sink example replacement. Host tests simulate discovery/acquisition
-receipts; target builds are not evidence of radio interoperability. Hardware
-qualification is pending and enabling this option does not flash the speaker.
-To restore the ISO-only build, set `C3_ISO_RECEIVER_BAP_STREAMS=OFF`; the optional
-contract objects can also be removed with `C3_CIS_RE_BAP_RX_CONTRACT=OFF`.
+This is a lightweight encoded-only integration path; opaque SDK `esp_ble_audio_bap_broadcast_sink_*` handle APIs remain unimplemented (though `C3_CIS_RE_BAP_RX_CONTRACT=ON` now provides `52` official `esp_ble_audio_*` entry points, and full GATT `CAS`/`TMAS`/`PACS`/`BASS`/`VCS` phone control lives in `C3_CIS_RE_LE_AUDIO_GATT=ON` and [`examples/auracast_speaker`](../auracast_speaker/README.md)). Bounded 30-second 2-BIS hardware receipts are recorded in [`docs/validation.md`](../../docs/validation.md); long-run interoperability remains pending. To restore the ISO-only build, set `C3_ISO_RECEIVER_BAP_STREAMS=OFF`; the optional contract objects can also be removed with `C3_CIS_RE_BAP_RX_CONTRACT=OFF`.
 
 ## Bounded hardware test
 

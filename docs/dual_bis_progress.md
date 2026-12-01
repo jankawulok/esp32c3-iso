@@ -1,5 +1,8 @@
 # Dual-BIS delivery progress
 
+> [!NOTE]
+> **Historical milestone log (2026-10-14)**: Records early two-BIS bring-up when public ISO API admission still allowed only a single BIS. Paired two-BIS `FL`/`FR` public channels, bounded 30 s BAP/ISO playback, and `examples/auracast_speaker` dual-BIS builds with runtime 1-BIS fallback are now integrated; see [`status.md`](status.md) and [`integration.md`](integration.md).
+
 ## Asynchronous logging comparison — 2026-10-14
 
 Tested on C3 revision 0.4 in the pinned environment from README, with the existing nRF source. The 45-second test received the first copy of BIS1, the first copy of BIS2, and BIG control. The second LC3 decoder ran in its static task. The scheduler reservation stayed at 9,000 µs; no hardware layouts or registers changed.

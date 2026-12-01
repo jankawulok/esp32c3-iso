@@ -51,4 +51,5 @@ idf.py -C examples/auracast_speaker -DIDF_TARGET=esp32c3 -DC3_CIS_RE_NATIVE_PAYL
 
 - **Host unit tests** (`auracast_gatt_core`, `auracast_speaker_control`, `le_audio_ascs`, `bap_scan_delegator_api`, `vcp_pacs_tmap_api`, `base`, `bis_profile`): PASS on host (`tools/check_receiver_host.py`).
 - **ESP-IDF `esp32c3` builds**: mono LC3+I2S, dual-BIS, and payload-only builds verified via `tools/check_examples_build.py`.
-- **On-air Android hardware interop**: Pending physical ESP32-C3 hardware test.
+- **`esp-emu --ble-hci` + Google Bumble virtual phone**: Full end-to-end LE Audio verification PASS (`tools/test_auracast_emu.py` — Extended Advertising scan, SC Just-Works pairing, ATT MTU 256, `DIS`/`CAS`/`TMAS`/`PACS` reads, `VCS` control/notifications, and `BASS Add Source` metadata echo + ACL handoff to BIS start).
+- **On-air Android & RF playback**: Pending physical ESP32-C3 hardware test (with `acl_idle` handoff under the default Mode A overlay).
