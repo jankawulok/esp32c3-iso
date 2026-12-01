@@ -26,7 +26,7 @@ static inline TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 ''')
     exe=tmp/'test'
     subprocess.run(['clang','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-        '-I'+str(tmp),'-I'+str(c/'include'),str(c/'c3_bis_i2s_observer.c'),
+        '-I'+str(tmp),'-I'+str(c/'include'),'-I'+str(c/'priv_include'),str(c/'c3_bis_i2s_observer.c'),
         str(c/'c3_bis_playout_model.c'),str(c/'tests/test_i2s_observer.c'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 # Rejection is testable without the SDK or modifying its source.

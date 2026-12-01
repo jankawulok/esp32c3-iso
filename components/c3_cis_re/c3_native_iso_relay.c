@@ -1,5 +1,7 @@
 #include "c3_native_iso_relay.h"
 #include "c3_native_iso_cis.h"
+#include "c3_native_iso_cig.h"
+#include "c3_native_iso_broadcaster.h"
 #include "c3_native_receiver_stats.h"
 #include "c3_native_big_callbacks.h"
 #include "c3_bis_sequence.h"
@@ -337,6 +339,8 @@ esp_err_t esp_ble_iso_chan_get_info(esp_ble_iso_chan_t *chan,esp_ble_iso_info_t 
     if (!chan || !out) return ESP_ERR_INVALID_ARG;
     if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle()) return ESP_ERR_INVALID_STATE;
     if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_get_info(chan,out);
+    if (c3_native_iso_cig_owns(chan)) return c3_native_iso_cig_get_info(chan,out);
+    if (c3_native_iso_broadcaster_owns_chan(chan)) return c3_native_iso_broadcaster_get_info(chan,out);
     portENTER_CRITICAL(&info_lock);
     bool available=info_valid && (chan==info_channel || chan==second_info_channel);
     if (available) *out=chan==second_info_channel?second_info:published_info;
@@ -443,7 +447,11 @@ esp_err_t esp_ble_iso_big_sync(uint16_t handle,esp_ble_iso_big_sync_param_t *par
 esp_err_t esp_ble_iso_big_terminate(esp_ble_iso_big_t *big)
 {
     if (!big) return ESP_ERR_INVALID_ARG;
-    if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || big!=&owned_big)
+    if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle())
+        return ESP_ERR_INVALID_STATE;
+    if (c3_native_iso_broadcaster_owns_big(big))
+        return c3_native_iso_broadcaster_terminate(big);
+    if (big!=&owned_big)
         return ESP_ERR_INVALID_STATE;
     if (!is_owner()) {
         unsigned expected=TERMINATE_OPEN;
@@ -468,6 +476,8 @@ esp_err_t esp_ble_iso_setup_data_path(const esp_ble_iso_chan_t *chan,uint8_t dir
     if (!chan || !path || (dir!=ESP_BLE_ISO_DATA_PATH_DIR_INPUT &&
         dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT)) return ESP_ERR_INVALID_ARG;
     if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_setup_data_path(chan,dir,path);
+    if (c3_native_iso_cig_owns(chan)) return c3_native_iso_cig_setup_data_path(chan,dir,path);
+    if (c3_native_iso_broadcaster_owns_chan(chan)) return c3_native_iso_broadcaster_setup_data_path(chan,dir,path);
     if (dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT || path->pid!=ESP_BLE_ISO_DATA_PATH_HCI ||
         path->format!=ESP_BLE_ISO_CODING_FORMAT_TRANSPARENT || path->cid || path->vid ||
         path->delay || path->cc_len) return ESP_ERR_NOT_SUPPORTED;
@@ -486,6 +496,8 @@ esp_err_t esp_ble_iso_remove_data_path(const esp_ble_iso_chan_t *chan,uint8_t di
     if (!chan || (dir!=ESP_BLE_ISO_DATA_PATH_DIR_INPUT &&
         dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT)) return ESP_ERR_INVALID_ARG;
     if (c3_native_iso_cis_owns(chan)) return c3_native_iso_cis_remove_data_path(chan,dir);
+    if (c3_native_iso_cig_owns(chan)) return c3_native_iso_cig_remove_data_path(chan,dir);
+    if (c3_native_iso_broadcaster_owns_chan(chan)) return c3_native_iso_broadcaster_remove_data_path(chan,dir);
     if (dir!=ESP_BLE_ISO_DATA_PATH_DIR_OUTPUT) return ESP_ERR_NOT_SUPPORTED;
     if (!is_owner()) return path_request(chan,false);
     portENTER_CRITICAL(&info_lock);

@@ -13,6 +13,6 @@ with tempfile.TemporaryDirectory(prefix='c3-handoff-policy-') as directory:
         subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
             f'-DC3_CIS_RE_HANDOFF_NO_RESET={no_reset}',
             f'-DC3_CIS_RE_HANDOFF_RETAIN_SCAN_CONFIG={retained}',
-            *['-I'+str(c/p) for p in ('tests/reacquire_stubs','tests/host','include')],
+            *['-I'+str(c/p) for p in ('tests/reacquire_stubs','tests/host','include','priv_include')],
             str(c/'tests/test_bis_reacquire.c'),str(c/'c3_bis_reacquire.c'),'-o',binary],check=True)
         subprocess.run([binary],check=True)

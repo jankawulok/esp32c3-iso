@@ -44,6 +44,7 @@ if sys.platform == "darwin":
     flags += ["-isysroot", sdk]
 flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(component / "include"),
+          "-I" + str(component / "priv_include"),
           "-I" + str(root / "components/esp_common/include"),
           "-I" + str(args.build / "config")]
 tiny=root/'components/bt/common/tinycrypt/src'
@@ -124,21 +125,28 @@ cases = {
     "handoff_idle": ["tests/test_handoff_idle.c", "c3_handoff_idle.c"],
     "bap_stream_binding": ["c3_bap_stream_api.c", "tests/test_bap_stream_binding.c", "c3_bap_receiver.c", "../../examples/iso_receiver/main/bap_frontend.c", "c3_bap_stream_binding.c",
         "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_bis_profile.c", "c3_bis_timing.c",
-        "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
+        "c3_biginfo.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_sequence.c", "c3_bis_receiver.c", "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_base.c"],
     "bap_sink_state": ["tests/test_bap_sink_state.c", "c3_bap_sink_state.c", "c3_bap_rx_contract.c", "c3_broadcast_select.c",
         "c3_bis_profile.c", "c3_bis_timing.c", "c3_biginfo.c"],
     "bap_rx_contract": ["tests/test_bap_rx_contract.c", "c3_bap_rx_contract.c"],
-    "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_contract.c",
+    "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
-    "native_relay": ["tests/test_native_relay.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_contract.c",
+    "native_relay": ["tests/test_native_relay.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
-    "native_concurrent_bis": ["tests/test_native_concurrent_bis.c", "c3_native_concurrent_bis.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_contract.c",
+    "native_concurrent_bis": ["tests/test_native_concurrent_bis.c", "c3_native_concurrent_bis.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c",
+        "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
+        "c3_bis_sdu_view.c", "c3_broadcast_select.c", "c3_bis_crypto.c", "c3_biginfo.c",
+        str(tiny/'aes_encrypt.c'), str(tiny/'cmac_mode.c'), str(tiny/'ccm_mode.c'), str(tiny/'utils.c')],
+    "native_iso_cis": ["tests/test_native_iso_cis.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
-    "native_iso_cis": ["tests/test_native_iso_cis.c", "c3_native_iso_cis.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
+    "native_iso_broadcaster": ["tests/test_native_iso_broadcaster.c", "c3_native_iso_broadcaster.c", "c3_native_iso_cig.c", "c3_native_iso_cis.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
+        "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
+        "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
+    "native_iso_cig": ["tests/test_native_iso_cig.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_cis.c", "c3_native_iso_relay.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
     "native_stream": ["tests/test_native_stream.c", "c3_native_receiver_stream.c",
@@ -214,10 +222,13 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
             extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
                       "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",
-                              "native_relay_dual", "native_concurrent_bis", "native_iso_cis",
+                              "native_relay_dual", "native_concurrent_bis",
+                              "native_iso_cis", "native_iso_broadcaster", "native_iso_cig",
                               "bap_rx_contract", "bap_sink_state", "bap_stream_binding")
         if name in ("native_relay_dual", "native_concurrent_bis", "bap_stream_binding"):
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
+        if name == "native_concurrent_bis":
+            extra += ["-DC3_BIS_CRYPTO_SW_AES=1"]
         if name == "native_stream":
             extra += ["-UC3_CIS_RE_SPLIT_RESERVATIONS", "-DC3_CIS_RE_SPLIT_RESERVATIONS=1",
                       "-UC3_CIS_RE_SPLIT_CANCEL_COPIES", "-DC3_CIS_RE_SPLIT_CANCEL_COPIES=1"]

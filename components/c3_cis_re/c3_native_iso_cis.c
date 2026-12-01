@@ -1,4 +1,6 @@
 #include "c3_native_iso_cis.h"
+#include "c3_native_iso_cig.h"
+#include "c3_native_iso_broadcaster.h"
 #include <../host/iso_internal.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -400,6 +402,9 @@ esp_err_t esp_ble_iso_chan_disconnect(esp_ble_iso_chan_t *chan)
     if (!in_task_ctx()) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (c3_native_iso_cig_owns(chan)) {
+        return c3_native_iso_cig_disconnect(chan);
+    }
     portENTER_CRITICAL(&cis_lock);
     cis_slot_t *s = find_slot(chan);
     if (!s) {
@@ -476,6 +481,12 @@ esp_err_t esp_ble_iso_chan_send(esp_ble_iso_chan_t *chan,
                                 uint16_t sdu_len,
                                 uint16_t seq_num)
 {
+    if (c3_native_iso_cig_owns(chan)) {
+        return c3_native_iso_cig_send(chan, sdu, sdu_len, seq_num, false, 0u);
+    }
+    if (c3_native_iso_broadcaster_owns_chan(chan)) {
+        return c3_native_iso_broadcaster_send(chan, sdu, sdu_len, seq_num, false, 0u);
+    }
     return queue_tx_sdu(chan, sdu, sdu_len, seq_num, false, 0u);
 }
 
@@ -485,6 +496,12 @@ esp_err_t esp_ble_iso_chan_send_ts(esp_ble_iso_chan_t *chan,
                                    uint16_t seq_num,
                                    uint32_t ts)
 {
+    if (c3_native_iso_cig_owns(chan)) {
+        return c3_native_iso_cig_send(chan, sdu, sdu_len, seq_num, true, ts);
+    }
+    if (c3_native_iso_broadcaster_owns_chan(chan)) {
+        return c3_native_iso_broadcaster_send(chan, sdu, sdu_len, seq_num, true, ts);
+    }
     return queue_tx_sdu(chan, sdu, sdu_len, seq_num, true, ts);
 }
 
@@ -496,6 +513,12 @@ esp_err_t esp_ble_iso_chan_get_tx_sync(esp_ble_iso_chan_t *chan,
     }
     if (!in_task_ctx()) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (c3_native_iso_cig_owns(chan)) {
+        return c3_native_iso_cig_get_tx_sync(chan, info);
+    }
+    if (c3_native_iso_broadcaster_owns_chan(chan)) {
+        return c3_native_iso_broadcaster_get_tx_sync(chan, info);
     }
     portENTER_CRITICAL(&cis_lock);
     cis_slot_t *s = find_slot(chan);

@@ -1,14 +1,14 @@
 {
   "esp_ble_iso_big_create": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_big_create ( uint8_t adv_handle , esp_ble_iso_big_create_param_t * param , esp_ble_iso_big_t * * out_big )"
   },
   "esp_ble_iso_big_ext_adv_add": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_big_ext_adv_add ( esp_ble_iso_ext_adv_info_t * info )"
   },
   "esp_ble_iso_big_ext_adv_delete": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_big_ext_adv_delete ( esp_ble_iso_ext_adv_info_t * info )"
   },
   "esp_ble_iso_big_register_cb": {
@@ -24,7 +24,7 @@
     "declaration": "esp_err_t esp_ble_iso_big_terminate ( esp_ble_iso_big_t * big )"
   },
   "esp_ble_iso_chan_connect": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_chan_connect ( esp_ble_iso_connect_param_t * param , uint16_t conn_handle , size_t count )"
   },
   "esp_ble_iso_chan_disconnect": {
@@ -48,15 +48,15 @@
     "declaration": "esp_err_t esp_ble_iso_chan_send_ts ( esp_ble_iso_chan_t * chan , const uint8_t * sdu , uint16_t sdu_len , uint16_t seq_num , uint32_t ts )"
   },
   "esp_ble_iso_cig_create": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_cig_create ( esp_ble_iso_cig_param_t * param , esp_ble_iso_cig_t * * out_cig )"
   },
   "esp_ble_iso_cig_reconfigure": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_cig_reconfigure ( esp_ble_iso_cig_t * cig , esp_ble_iso_cig_param_t * param )"
   },
   "esp_ble_iso_cig_terminate": {
-    "status": "unsupported",
+    "status": "functional",
     "declaration": "esp_err_t esp_ble_iso_cig_terminate ( esp_ble_iso_cig_t * cig )"
   },
   "esp_ble_iso_common_init": {

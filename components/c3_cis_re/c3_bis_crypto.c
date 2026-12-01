@@ -1,7 +1,7 @@
 #include "c3_bis_crypto.h"
 #include <string.h>
 
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && !defined(C3_BIS_CRYPTO_SW_AES)
 #include "soc/soc_caps.h"
 #endif
 
@@ -13,7 +13,7 @@ static void wipe(void *p, size_t n)
     }
 }
 
-#if defined(ESP_PLATFORM) && SOC_AES_SUPPORTED
+#if defined(ESP_PLATFORM) && !defined(C3_BIS_CRYPTO_SW_AES) && SOC_AES_SUPPORTED
 #include "esp_crypto_lock.h"
 #include "esp_crypto_periph_clk.h"
 #include "freertos/FreeRTOS.h"

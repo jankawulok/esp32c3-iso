@@ -94,7 +94,7 @@ def main():
             'return mismatches?1:(uncompared?2:0); }\n')
         executable = tmp/'replay'
         subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
-            '-I'+str(root/'include'), str(source), str(root/'c3_iso_arbiter_shadow.c'),
+            '-I'+str(root/'include'), '-I'+str(root/'priv_include'), str(source), str(root/'c3_iso_arbiter_shadow.c'),
             str(root/'c3_iso_scheduler.c'), '-o', str(executable)], check=True)
         result = subprocess.run([str(executable)], capture_output=True, text=True)
         labels = ('INCOMPLETE', 'UNSUPPORTED', 'MATCH', 'MISMATCH')

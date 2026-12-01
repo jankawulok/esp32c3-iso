@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='c3-task-handoff-guard-') as d:
     binary=str(Path(d)/'host-owner-guard')
     subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
         '-DCONFIG_C3_CIS_RE_TASK_HANDOFF_PROBE=1','-DCONFIG_ESP_COEX_ENABLED=0',
-        *['-I'+str(c/x) for x in ('tests/handoff_stubs','tests/host','tests/reacquire_stubs','include','tests')],
+        *['-I'+str(c/x) for x in ('tests/handoff_stubs','tests/host','tests/reacquire_stubs','include','priv_include','tests')],
         '-include',str(c/'tests/task_handoff_host.h'),
         str(c/'tests/test_task_handoff_guard.c'),str(c/'c3_task_handoff.c'),'-o',binary],check=True)
     for case in ('empty','occupied','isr'):

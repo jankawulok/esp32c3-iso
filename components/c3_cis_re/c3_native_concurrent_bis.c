@@ -34,15 +34,59 @@ esp_err_t c3_native_concurrent_bis_init(c3_native_concurrent_bis_t *ctx,
     return ESP_OK;
 }
 
-bool c3_native_concurrent_bis_on_rx(uint8_t bis,
-                                    uint64_t counter,
-                                    const uint8_t *data,
-                                    unsigned length,
-                                    void *context)
+void c3_native_concurrent_bis_clear_crypto(c3_native_concurrent_bis_t *ctx)
+{
+    if (!ctx) {
+        return;
+    }
+    c3_bis_crypto_clear(&ctx->crypto[0]);
+    c3_bis_crypto_clear(&ctx->crypto[1]);
+    ctx->crypto_enabled = false;
+}
+
+esp_err_t c3_native_concurrent_bis_enable_crypto(c3_native_concurrent_bis_t *ctx,
+                                                 const uint8_t bcode[16],
+                                                 const c3_biginfo_security_t *sec,
+                                                 const uint32_t bis_aa[2])
+{
+    if (!ctx || !bcode || !sec || !sec->encrypted || !bis_aa || !bis_aa[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xPortInIsrContext() || !ctx->active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    c3_native_concurrent_bis_clear_crypto(ctx);
+    if (!c3_bis_crypto_init(&ctx->crypto[0], bcode, sec, bis_aa[0])) {
+        c3_native_concurrent_bis_clear_crypto(ctx);
+        return ESP_FAIL;
+    }
+    if (bis_aa[1] && !c3_bis_crypto_init(&ctx->crypto[1], bcode, sec, bis_aa[1])) {
+        c3_native_concurrent_bis_clear_crypto(ctx);
+        return ESP_FAIL;
+    }
+    ctx->crypto_failures = 0u;
+    ctx->crypto_enabled = true;
+    return ESP_OK;
+}
+
+static bool enqueue_rx(uint8_t bis,
+                       uint64_t counter,
+                       uint8_t header,
+                       const uint8_t *data,
+                       unsigned length,
+                       void *context,
+                       bool encrypted)
 {
     c3_native_concurrent_bis_t *ctx = context;
-    if (!ctx || !ctx->active || bis < 1u || bis > 2u || !data ||
-        !length || length > ctx->sdu_bytes) {
+    if (!ctx || !ctx->active || bis < 1u || bis > 2u || !data || !length) {
+        return false;
+    }
+    if (encrypted) {
+        if (length < 5u || length > (unsigned)ctx->sdu_bytes + 4u ||
+            length > C3_NATIVE_CONCURRENT_MAX_WIRE) {
+            return false;
+        }
+    } else if (length > ctx->sdu_bytes) {
         return false;
     }
 
@@ -63,7 +107,9 @@ bool c3_native_concurrent_bis_on_rx(uint8_t bis,
         slot->anchor_hus = anchor_hus;
         slot->length = (uint16_t)length;
         slot->bis = bis;
+        slot->header = header;
         slot->have_anchor = have_anchor;
+        slot->encrypted = encrypted;
         memcpy(slot->data, data, length);
         ++ctx->head;
         ++ctx->rx_queued;
@@ -73,6 +119,27 @@ bool c3_native_concurrent_bis_on_rx(uint8_t bis,
     }
     CONC_UNLOCK(&ctx->lock);
     return stored;
+}
+
+bool c3_native_concurrent_bis_on_rx(uint8_t bis,
+                                    uint64_t counter,
+                                    const uint8_t *data,
+                                    unsigned length,
+                                    void *context)
+{
+    return enqueue_rx(bis, counter, 0u, data, length, context, false);
+}
+
+bool c3_native_concurrent_bis_on_rx_pdu(uint8_t bis,
+                                        uint64_t counter,
+                                        uint8_t header,
+                                        const uint8_t *data,
+                                        unsigned length,
+                                        void *context)
+{
+    c3_native_concurrent_bis_t *ctx = context;
+    bool enc = ctx && ctx->crypto_enabled;
+    return enqueue_rx(bis, counter, header, data, length, context, enc);
 }
 
 unsigned c3_native_concurrent_bis_drain(c3_native_concurrent_bis_t *ctx,
@@ -97,6 +164,22 @@ unsigned c3_native_concurrent_bis_drain(c3_native_concurrent_bis_t *ctx,
         }
 
         unsigned idx = (unsigned)(item.bis - 1u);
+        uint8_t plain[C3_BIS_SDU_BYTES];
+        const uint8_t *payload = item.data;
+        uint16_t payload_len = item.length;
+        if (item.encrypted) {
+            size_t plain_len = 0u;
+            if (!ctx->crypto_enabled ||
+                !c3_bis_crypto_decrypt(&ctx->crypto[idx], item.counter, item.header,
+                                       item.data, item.length, plain, sizeof(plain), &plain_len) ||
+                plain_len == 0u || plain_len > ctx->sdu_bytes) {
+                ++ctx->crypto_failures;
+                continue;
+            }
+            payload = plain;
+            payload_len = (uint16_t)plain_len;
+        }
+
         uint64_t anchor = 0u;
         bool anchor_ok = item.have_anchor;
         if (anchor_ok) {
@@ -136,8 +219,8 @@ unsigned c3_native_concurrent_bis_drain(c3_native_concurrent_bis_t *ctx,
         }
 
         c3_bis_receiver_frame_t frame = {
-            .payload = item.data,
-            .length = item.length,
+            .payload = payload,
+            .length = payload_len,
             .valid = true,
             .event_counter = (uint16_t)(item.counter & 0xFFFFu),
             .anchor_hus = anchor,
@@ -163,6 +246,7 @@ void c3_native_concurrent_bis_finish(c3_native_concurrent_bis_t *ctx,
         return;
     }
     (void)c3_native_concurrent_bis_drain(ctx, C3_NATIVE_CONCURRENT_RING_CAP);
+    c3_native_concurrent_bis_clear_crypto(ctx);
     ctx->active = false;
     c3_native_iso_relay_disconnected(reason);
 }

@@ -112,6 +112,7 @@ option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll c
 idf_component_register(
     SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_rt_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
     INCLUDE_DIRS "include"
+    PRIV_INCLUDE_DIRS "priv_include"
     PRIV_REQUIRES bt spi_flash esp_hal_i2s esp_hal_rmt esp_hal_security esp_security hal esp_hw_support
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
@@ -797,7 +798,7 @@ if(C3_CIS_RE_NATIVE_BACKEND)
         "${c3_iso_root}/include/subsys/bluetooth" "${c3_iso_root}/include/subsys/bluetooth/host"
         "${c3_iso_root}/include" "${c3_iso_root}/host/adapter/nimble/include")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_BT_ISO_MAX_CHAN=0)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_iso_cis.c" "c3_native_concurrent_bis.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_receiver_run.c" "c3_native_receiver_owner.c" "c3_native_receiver_stream.c" "c3_native_receiver_stream_config.c" "c3_native_scan.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_iso_cis.c" "c3_native_iso_cig.c" "c3_native_iso_broadcaster.c" "c3_native_concurrent_bis.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_receiver_run.c" "c3_native_receiver_owner.c" "c3_native_receiver_stream.c" "c3_native_receiver_stream_config.c" "c3_native_scan.c")
     if(C3_CIS_RE_NATIVE_CONTRACT_PROBE)
         target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
     endif()
