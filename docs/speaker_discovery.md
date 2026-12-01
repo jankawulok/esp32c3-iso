@@ -1,36 +1,15 @@
 # Speaker discovery and broadcast selection
 
-## Current behavior
+## Current behavior (`examples/auracast_speaker` & `C3_CIS_RE_LE_AUDIO_GATT`)
 
-The receiver scans extended announcements and synchronizes to the first
-compatible broadcast (or an explicitly configured broadcast ID). The component
-BAP frontend owns that selection/acquisition. A broadcast source does not need
-to connect to or discover the speaker for autonomous BIS reception.
+The reusable NimBLE GATT peripheral layer (`C3_CIS_RE_LE_AUDIO_GATT=ON`) and [`examples/auracast_speaker`](../examples/auracast_speaker/README.md) now implement LE Audio phone discovery and broadcast delegation on top of the verified BIS receiver:
 
-The example can resume ordinary connectable advertising after confirmed clean
-receiver teardown. This does not advertise a complete LE Audio Broadcast Sink
-or provide Broadcast Assistant control. It is not a claim that the speaker will
-appear in a phone's audio-output or Auracast receiver UI.
+- **Extended Advertising**: Advertises `ESP32-C3 Auracast` with Speaker Appearance (`0x0841`), 16-bit Service UUIDs (`CAS`, `BASS`, `PACS`, `VCS`, `TMAS`), CAP General Announcement (`0x1853`), and BASS Service Data (`0x184F`).
+- **Bonding & GATT Services**: LE Secure Connections Just-Works bonding persisted in NVS (`MAX_BONDS=4`, `MAX_CCCDS=32`), serving `DIS (0x180A)`, `CAS (0x1853)`, `TMAS (0x1855, BMR 0x0020)`, `PACS (0x1850, 16/24/32/48 kHz 10 ms LC3 FL|FR)`, 2-slot `BASS (0x184F)` with subgroup metadata echo and dynamic `bis_sync_req` forwarding, and `VCS (0x1844)` with NVS volume/mute persistence.
+- **Verification**: Full Extended Advertising scan -> SC pairing -> ATT MTU 256 -> `DIS`/`CAS`/`TMAS`/`PACS` read -> `VCS` control/notify -> `BASS Add Source` (metadata echo + ACL handoff to BIS start) passed end-to-end in `esp-emu --ble-hci` + Google Bumble ([`tools/test_auracast_emu.py`](../tools/test_auracast_emu.py)).
 
-## Phone-controlled discovery still to implement
+## Remaining radio handoff & interoperability limits
 
-A discoverable, controllable Broadcast Sink needs an application/profile layer:
-BASS Scan Delegator GATT services and receive-state reporting, appropriate GAP
-advertising, authentication/pairing policy, and the Assistant operations that
-select a source and request PA/BIG synchronization. Codec capabilities/services
-must match the admitted profile and the intended BAP role; ordinary device-name
-advertising is insufficient. Phone UI behavior requires interoperability tests.
-
-Keep these services above the ISO data API. The current radio handoff requires
-ACL idle and intentionally releases PA before exclusive BIS reception. Therefore
-adding a service UUID alone cannot provide an active control connection during
-playback. Concurrent ACL/BIS scheduling remains a prerequisite for dependable
-Assistant control throughout playback; it is not implemented or qualified here.
-
-Next order: finish autonomous public BAP sink lifecycle compatibility, then add
-profile/GATT discovery and Assistant command handling with a verified coexistence
-path. Do not falsely advertise unsupported LE Audio services in the meantime.
-
-See the [ACL/BIS coexistence audit](reverse_engineering/acl_bis_coexistence.md)
-for current shared-state/reset blockers, timing-model results and safe experiment
-sequence. No simultaneous connection/playback result is claimed.
+- **Exclusive BIS handoff (`acl_idle`)**: The default qualified BIS receiver overlay still requires ACL and Extended Advertising to be idle before starting exclusive BIS radio acquisition (`c3_native_receiver_owner_start`). When a phone sends `BASS Add/Modify Source`, `auracast_speaker` flushes the Receive State notification, disconnects ACL after a 300 ms grace window, and resumes Extended Advertising after the broadcast ends.
+- **Concurrent ACL during playback**: Continuous phone volume/BASS control *during* active BIS playback waits on wiring the replacement scheduler (`c3_sched_*`, live ACL+GATT takeover verified in `examples/scheduler_baseline`) into `c3_native_receiver_owner`. See [ACL/BIS coexistence](reverse_engineering/acl_bis_coexistence.md).
+- **Physical Android phone interop**: Live over-the-air interoperability against physical Android devices and open Auracast transmitters remains to be tested on ESP32-C3 hardware (stand-alone `c3_le_audio_ascs.c` is host-tested in case Android UI checks also require ASCS mounted).

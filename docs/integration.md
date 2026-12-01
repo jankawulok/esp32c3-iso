@@ -1,5 +1,14 @@
 # API and integration
 
+## Current Integration Summary (2026-12-01)
+
+- **Official ISO coverage (`esp_ble_iso_common_api.h`)**: **21 of 21 functions** defined and functional at the host/API boundary (BIG sync/source, CIS central/peripheral, data paths, TX/RX sync). Live on-air RF qualification covers the unencrypted, unframed 2M/10 ms BIS receiver profiles (16/24/32/48 kHz; mono, packed 1-BIS stereo, or paired 2-BIS `FL`/`FR`); CIS, BIG broadcaster, and encrypted RF (`bcode`) remain host/API-verified only.
+- **Reusable LE Audio GATT (`C3_CIS_RE_LE_AUDIO_GATT=ON`)**: Promotes NimBLE GAP peripheral + SC bonding + `DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS` (with metadata echo), and `VCS` into `components/c3_cis_re`, used by [`examples/auracast_speaker`](../examples/auracast_speaker/README.md).
+- **Official LE Audio APIs (`C3_CIS_RE_BAP_RX_CONTRACT=ON`)**: Adds **52 `esp_ble_audio_*` entry points** (14 `esp_ble_audio_bap_base_*`, 6 BAP stream/adv TX, 7 `esp_ble_audio_bap_scan_delegator_*`, 12 `esp_ble_audio_vcp_vol_rend_*`, 10 `esp_ble_audio_pacs_*`, and 3 `esp_ble_audio_tmap_*`) alongside BAP stream binding and sink state.
+- **Scheduler status**: Qualified speaker examples use the stock-arbiter BIS overlay (`receiver_defaults.cmake`, `acl_idle` required). The replacement scheduler (`c3_sched_*`, live ACL+GATT takeover verified in `examples/scheduler_baseline`) remains default-OFF.
+
+---
+
 ## Frozen route-publication mechanism — 2026-11-16
 
 Implemented a full-image handoff transaction and default-OFF native task pointer
@@ -81,7 +90,7 @@ See [implementation, evidence and exact remaining scope](reverse_engineering/sch
 
 Public application API: `esp_ble_iso_common_api.h` from ESP-IDF. `c3_native_receiver.h` and related attachment/profile/session helpers supply the current backend integration; they are component extensions, not Espressif APIs. Internal `c3_*` headers contain recovered controller ABI and must remain version-pinned.
 
-Current common/BIG API subset supports receiver initialization, callback registration, one selected receive channel or the admitted experimental BIS1/BIS2 pair, sync/termination and receive data-path operations. All 21 official header symbols are defined; only eight are functional within the admitted receiver subset. Other functions return unsupported errors. This is not full ISO feature coverage. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_unsupported.c` and `docs/reverse_engineering/native_iso_api_plan.md` for exact contracts.
+Current common/BIG API subset covers receiver initialization, callback registration, one selected receive channel or the admitted experimental BIS1/BIS2 pair, sync/termination, receive data-path operations, plus host/API-boundary BIG broadcaster, CIG central, CIS peripheral, and TX SDU paths (21/21 official symbols). Note that on-air RF qualification remains restricted to the admitted BIS receiver profiles; broader RF modes still return unsupported errors during admission. See `c3_native_iso_common.c`, `c3_native_big_callbacks.c`, `c3_native_iso_cig.c`, `c3_native_iso_cis.c`, `c3_native_iso_broadcaster.c` and `docs/reverse_engineering/native_iso_api_plan.md` for exact contracts.
 
 Channel/QoS/callback storage must outlive attachment. Receive payloads are borrowed for callback duration only. Controller callbacks write compact records to preallocated storage; normal tasks perform parsing and application delivery. Do not close/reuse state after an unconfirmed radio retirement.
 
@@ -185,10 +194,7 @@ controller transcoding are rejected. BASE/LC3/radio compatibility still needs
 the existing profile validators. Both helpers leave outputs unchanged on error,
 allocate nothing and do not mutate caller codec data or controller state.
 
-These helpers are a small part of a future source-compatible BAP receiver;
-PA identity, source metadata/lifetime, stream objects, task dispatch, sink
-creation and deletion are not implemented by them. Official ISO coverage remains
-8/21; there is no new official BAP API coverage claim.
+These helpers form part of the source-compatible BAP/LE Audio receiver layer; see the top summary and [README](../README.md) for the current 21/21 ISO and 52 `esp_ble_audio_*` function coverage.
 
 The same experimental option now builds fixed source-level sink state using real
 public BAP stream types. See [state/lifetime contract](bap_source_adapter.md) for

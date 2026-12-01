@@ -1,4 +1,7 @@
-# Implementation-plan audit —2026-10-28
+# Implementation-plan audit — 2026-10-28 (Historical Snapshot)
+
+> [!NOTE]
+> Historical point-in-time audit from 2026-10-28 (when ISO coverage stood at 8/21). For the current 21/21 ISO API coverage, 52 `esp_ble_audio_*` functions, reusable LE Audio GATT modules (`C3_CIS_RE_LE_AUDIO_GATT`), `examples/auracast_speaker`, and `esp-emu` verification, see [`README.md`](../README.md) and [`status.md`](status.md).
 
 Documentation/code audit only; no new build, test run, RF capture or flash.
 Historical test results below are recorded evidence, not rerun today. Repository

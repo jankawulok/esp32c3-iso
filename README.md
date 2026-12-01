@@ -1,33 +1,133 @@
-# ESP32-C3 ISO receiver
+<p align="center">
+  <img src="docs/assets/hero_banner.svg" alt="ESP32-C3 BLE ISO &amp; Auracast" width="100%"/>
+</p>
 
-Experimental ESP-IDF component providing a restricted implementation of the official `esp_ble_iso_common_api.h` for ESP32-C3. It extends the existing controller, scheduler and baseband; it does not implement a replacement RF stack.
+<p align="center">
+  <strong>BLE 5.2 Isochronous Channels (BIS / CIS), LE Audio GATT Services &amp; Auracast Broadcast Sink for ESP32-C3</strong><br/>
+  Built as a reusable ESP-IDF component (<a href="components/c3_cis_re"><code>components/c3_cis_re</code></a>) pinned to ESP-IDF v6.1 (<code>fff9895c</code>), ESP32-C3 rev 0.3+/0.4, controller <code>51d9dfd</code>.
+</p>
 
-## Supported path
+---
 
-- One selected BIS (BIS1 or BIS2) from an unencrypted, unframed broadcast.
-- Initial qualified profile: 2M PHY, 10 ms ISO interval, BN=1, PTO=0, NSE=IRC=3.
-- Fixed packet pools, queues and controller state; allocation-free component packet callbacks.
-- Up to 200-byte selected SDUs, subject to airtime and spacing admission.
-- Official ISO types, channel callbacks and BIG reception entry points. Unsupported operations return explicit errors.
+## Why This Project Exists
 
-Experimental simultaneous BIS1/BIS2 reception supports two public ISO channels and matching FL/FR 48 kHz, 100-byte-per-BIS stereo in the admitted dual profile. Three-copy recovery and public two-channel delivery passed a bounded live test; broader interoperability and long-run stability remain unqualified. ISO receive timestamps are implemented, but their live accuracy still needs qualification. CIS, broadcast transmission and production ACL control during playback remain unfinished. See [API and integration](docs/integration.md) and [status](docs/status.md).
+The **ESP32-C3** ROM and prebuilt controller binary ship Bluetooth 5.0 LE without Espressif's stock HCI Isochronous (`CONFIG_BT_ISO`) / LE Audio (`CONFIG_BT_AUDIO`) controller support. As a result, standard ESP-IDF Auracast and BAP examples normally refuse to run on ESP32-C3.
 
-A separate default-off diagnostic has now played **20 seconds of mono BIS audio while ACL remained connected**: 1,999 valid packets, one concealed skipped frame, zero decoder/PCM-drop errors, and 148 GATT reads. This is bounded coexistence evidence; the normal ISO/BAP player still requires ACL idle. Longer testing exposed phase-dependent scheduling skips; stable playback across ACL phases remains unfinished. See [test and limitations](docs/reverse_engineering/acl_bis_audio.md).
+This repository bridges that gap in [`components/c3_cis_re`](components/c3_cis_re):
+- Implements **21 of 21 functions** in Espressif's official [`esp_ble_iso_common_api.h`](#official-iso-header-coverage) alongside **52 official `esp_ble_audio_*` APIs** and a reusable **NimBLE LE Audio GATT peripheral** (`CAS`, `TMAS`, `PACS`, 2-slot `BASS`, `VCS`, `DIS`).
+- Extends the stock ESP32-C3 RW-BLE controller, scheduler, and Exchange Memory descriptors to receive live unencrypted Auracast BIS audio (16 / 24 / 32 / 48 kHz LC3 -> I2S PCM) while preserving stock RF calibration, PHY, hopping, and NimBLE bonding/GATT.
+- Includes both hardware-verified C3 firmware examples and a zero-hardware virtual test suite powered by **`esp-emu --ble-hci` + Google Bumble**.
 
-The newer default-off controller-boundary path now drives **20 seconds of two-BIS
-stereo PCM output alongside ACL**, with repeated native-node reuse and no
-per-packet HCI commands. With a negotiated300ms control ACL interval, one run
-delivered1929 valid frames per channel,72 concealed frames per channel (~3.6%),
-zero decoder/PCM-drop errors and clean teardown. The normal ISO/BAP player still
-requires ACL idle. This experimental known-profile path is not production or
-loss-free coexistence; it does not yet feed the official ISO callbacks, track
-BIG changes, recover every repeated copy, or support unbounded sessions.
-See [experimental player setup](examples/bis_player/README.md#experimental-stereo-with-acl)
-and [validation](docs/validation.md) for the exact source and runtime limits.
+---
 
+## Architecture & How It Works
 
-For a plain-language explanation of the stock/custom scheduling boundary, see
-[how the scheduler works](docs/scheduler_explained.md).
+![System Architecture](docs/assets/stack_architecture.svg)
+
+### Two-Layer Controller Extension Design
+
+Rather than rewriting the entire Bluetooth controller or RF calibration stack, `c3_cis_re` separates clean host/API contracts from two controller-extension modes:
+
+1. **Qualified BIS Overlay (default in [`auracast_speaker`](examples/auracast_speaker/README.md), [`iso_receiver`](examples/iso_receiver/README.md), and [`bis_player`](examples/bis_player/README.md))**:
+   - Retains the stock RW-BLE arbiter and reconstructs RX descriptor/activity reservation for 1 or 2 BIS channels on 2M PHY (10 ms interval, `BN=1`, `PTO=0`, `NSE=IRC=3`).
+   - Verified on physical ESP32-C3 hardware with LC3 decoding + I2S output and clean acquisition/retirement cycles.
+   - Requires ACL idle during active BIS playback (`auracast_speaker` automatically disconnects phone ACL 300 ms after a `BASS` notification and resumes Extended Advertising when broadcast playback ends).
+2. **Replacement Scheduler (`c3_sched_*`, default-OFF, exercised in [`scheduler_baseline`](examples/scheduler_baseline/README.md))**:
+   - Fixed-storage scheduler engine, HS/HUS timer owners, and atomic `r_ip_funcs_p` route-table handoff designed to replace global native arbitration safely for concurrent ACL + BIS + CIS.
+   - Already passed live ESP32-C3 silicon ACL + GATT takeover verification (`examples/scheduler_baseline`); full integration into `auracast_speaker` / `c3_native_receiver_owner` remains the next hardware integration phase.
+
+See [Architecture Deep-Dive](docs/architecture.md) and [How the Scheduler Works](docs/scheduler_explained.md) for module-by-module details.
+
+### 10 ms Over-the-Air BIS Pipeline
+
+![10 ms ISO Interval Timeline](docs/assets/radio_timing_10ms.svg)
+
+Each 10 ms BIG event schedules three physical subevent copies per BIS (`C1`, `C2`, `C3`) plus a `BIG Control` slot inside a bounded 9 ms window. CRC-qualified payloads are copied once into fixed pools, ordered/deduplicated across retransmissions by `c3_bis_sdu_task`, decoded by `esp_audio_codec` LC3 (or forwarded raw via `esp_ble_iso_chan_ops_t.recv`), scaled by VCS volume/mute, and pushed to I2S DMA.
+
+### Auracast Speaker Phone -> BASS -> BIS Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant Phone as LE Audio Phone (Android / Bumble)
+    participant Periph as c3_le_audio_peripheral (NimBLE)
+    participant GATT as LE Audio GATT (PACS/BASS/VCS)
+    participant Owner as c3_native_receiver_owner (ISO/BIS)
+    participant Out as LC3 Decoder + I2S DAC
+
+    Periph->>Phone: Extended Adv ("ESP32-C3 Auracast", 0x0841, CAS/BASS/PACS/VCS/TMAS)
+    Phone->>Periph: ACL Connect + LE SC Just-Works Pairing (bonded in NVS)
+    Phone->>GATT: Read DIS / TMAS (BMR) / PACS (LC3 16/24/32/48 kHz, FL|FR)
+    Phone->>GATT: Write VCS Control Point (Volume / Mute) -> Saved to NVS
+    Phone->>GATT: Write BASS Add Source (Broadcast_ID, BIS_Sync mask, Metadata)
+    GATT-->>Phone: Notify BASS Receive State (src_id, echoed metadata)
+    Note over Periph,Owner: 300 ms grace delay -> stop ACL & ExtAdv (acl_idle = true)
+    Owner->>Owner: Scan Ext/Periodic Adv -> Parse BASE + BIGInfo -> BIG Sync
+    Owner->>Out: Decode 10 ms LC3 frames (+ PLC & VCS volume scaling) -> I2S PCM
+    Note over Owner,Periph: On broadcast stop/loss -> retire radio cleanly -> resume ExtAdv
+```
+
+---
+
+## Examples Overview
+
+| Example | Purpose | Audio / I2S | LE Audio GATT (Phone) | Verification Level |
+| --- | --- | --- | --- | --- |
+| [**`examples/auracast_speaker`**](examples/auracast_speaker/README.md) | Clean, modular Android-connectable Auracast speaker using promoted `c3_cis_re` GATT modules | Mono or `-DC3_AURACAST_TWO_BIS=ON` stereo LC3 + I2S (or payload-only fallback) | `DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS`, `VCS` (NVS volume) | Built in mono/dual/payload modes; end-to-end **verified in `esp-emu --ble-hci` + Bumble**; live phone/RF pending |
+| [**`examples/iso_receiver`**](examples/iso_receiver/README.md) | Minimal official `esp_ble_iso_common_api.h` encoded SDU receiver + optional `-DC3_ISO_RECEIVER_BAP_STREAMS=ON` frontend | No codec / no I2S (raw SDUs + stats) | None (autonomous BIS scan) | Built in default/dual/BAP modes; **bounded 30 s 2-BIS silicon check** passed on BAP frontend |
+| [**`examples/bis_player`**](examples/bis_player/README.md) | Original bench player & RF/coexistence diagnostic harness (stream adapter, BAP frontend, fractional I2S clock, experimental ACL+BIS) | Mono / 2-BIS stereo LC3 + I2S | Experimental diagnostic ACL coex modes | **Silicon verified** on 1-BIS, 2-BIS stereo, and bounded 20 s coex runs |
+| [**`examples/scheduler_baseline`**](examples/scheduler_baseline/README.md) | Clean route-table snapshot, alarm probe, and `r_ip_funcs_p` replacement scheduler takeover test | None | Live ACL + GATT during takeover | **Silicon verified** on ESP32-C3 v0.4 (no-radio & live ACL+GATT takeover) |
+
+---
+
+## Quick Start
+
+### 1. Build the Auracast Speaker (`examples/auracast_speaker`)
+
+Activate the pinned ESP-IDF v6.1 environment first (and optionally set `C3_CIS_RE_ADF_LIBS_PATH` if `esp_audio_codec` is not adjacent to `IDF_PATH`):
+
+```sh
+source /path/to/esp-idf-v6.1/export.sh
+
+# Mono (auto-detects esp_audio_codec; falls back to payload-only if absent)
+idf.py -C examples/auracast_speaker -DIDF_TARGET=esp32c3 build
+idf.py -C examples/auracast_speaker -p /dev/your-c3 flash monitor
+
+# Two-BIS stereo (FL/FR with 3-copy recovery and runtime 1-BIS fallback)
+idf.py -C examples/auracast_speaker -B /tmp/c3_dual -DIDF_TARGET=esp32c3 -DC3_AURACAST_TWO_BIS=ON build
+
+# Encoded SDUs only (no esp_audio_codec / I2S needed)
+idf.py -C examples/auracast_speaker -B /tmp/c3_payload -DIDF_TARGET=esp32c3 -DC3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON build
+```
+
+Default DAC pinout (configurable for your board): `WS = GPIO1`, `BCLK = GPIO2`, `DATA = GPIO3`, `Gain = GPIO4`.
+
+### 2. Test Without Hardware (`esp-emu` + Bumble Virtual Phone)
+
+You can boot and test the real ESP32-C3 RISC-V firmware (Extended Advertising, SC pairing, `DIS`/`CAS`/`TMAS`/`PACS`/`BASS`/`VCS`, ATT MTU 256 notifications, and BASS BIS handoff) on macOS/Linux without an ESP32-C3 board using [espressif/esp-emulator](https://github.com/espressif/esp-emulator):
+
+```sh
+idf.py -C examples/auracast_speaker -B /tmp/c3_auracast_emu -DIDF_TARGET=esp32c3 build merge-bin
+
+python3.12 -m venv /tmp/c3_bumble_venv && /tmp/c3_bumble_venv/bin/pip install bumble
+/tmp/c3_bumble_venv/bin/python tools/test_auracast_emu.py \
+  --firmware /tmp/c3_auracast_emu/merged-binary.bin \
+  --elf /tmp/c3_auracast_emu/auracast_speaker.elf
+```
+
+*(Note: `esp-emu` intercepts Bluetooth at the 7 VHCI controller functions, so it verifies NimBLE, GATT, NVS, FreeRTOS, and LC3/I2S, whereas custom RW-BLE baseband BIS capture still requires real ESP32-C3 hardware.)*
+
+---
+
+## Current Capabilities & Honest Limitations
+
+| Area | Works Today | Current Constraint / Pending Qualification |
+| --- | --- | --- |
+| **Broadcast Audio (RF)** | Unencrypted, unframed 2M/10 ms BIS (`BN=1, PTO=0, NSE=IRC=3`); **16 kHz (40 B)**, **24 kHz (60 B)**, **32 kHz (80 B)**, **48 kHz (100/120/155 B)**; packed 1-BIS stereo & paired 2-BIS `FL`/`FR` | Live encrypted (`bcode`) RF decryption is host-tested in `c3_native_concurrent_bis` only (`c3_native_iso_validate_big_sync` rejects `encryption=1` on live handoff); framed PDUs & `num_bis > 2` unsupported |
+| **Phone Control (LE Audio GATT)** | SC Just-Works bonding (`NVS_PERSIST`), Extended Adv, `DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS` (with metadata echo & dynamic `bis_sync_req` selection), `VCS` (with NVS volume persistence) — verified in **`esp-emu --ble-hci`** | Default `auracast_speaker` releases phone ACL 300 ms after BASS trigger to run exclusive BIS (`acl_idle`); `c3_le_audio_ascs` is host-tested standalone and not yet mounted in NimBLE GATT; live Android phone UI interop pending physical test |
+| **ACL + BIS Coexistence** | Bounded 20 s mono (1,999 valid / 1 concealed) and 20 s 2-BIS stereo (`~3.6%` concealed at 300 ms ACL interval) on diagnostic paths; live ACL+GATT takeover on replacement scheduler (`scheduler_baseline`) | Replacement scheduler (`c3_sched_*`) is default-OFF and not yet wired into `auracast_speaker` for continuous zero-disconnect ACL+BIS playback |
+| **CIS / Broadcaster** | Full host/API coverage (`esp_ble_iso_cig_*`, `esp_ble_iso_server_*`, `esp_ble_iso_big_create`, TX SDUs) + `c3_le_audio_ascs` | Live over-the-air RF qualification on ESP32-C3 silicon remains pending |
+
+---
 
 ## Official ISO header coverage
 
@@ -59,195 +159,44 @@ For a plain-language explanation of the stock/custom scheduling boundary, see
 | `esp_ble_iso_chan_send_ts` | Timestamped CIS and BIG broadcaster TX SDU submission on fixed input ring |
 | `esp_ble_iso_chan_get_tx_sync` | Latest completed CIS or BIG broadcaster TX anchor/offset/sequence query |
 
-Receive callbacks provide payloads, valid/lost status, sequence numbers and ISO timestamps. Timestamp accuracy inherits the estimated radio anchor and remains subject to hardware qualification. Live on-air RF reception currently admits unencrypted, unframed 2M/10 ms broadcasts with BN=1, PTO=0 and NSE=IRC=3 (with opt-in task-side `bcode` decryption supported in `c3_native_concurrent_bis` at the host level). CIS peripheral/central, BIG broadcaster, and encrypted BIG decryption are verified at the host/API boundary; live silicon RF qualification for those modes remains pending.
-
 ### Defined but unsupported
 
-None — all 21 official functions from the pinned header are implemented at the host/API boundary; on-air RF qualification remains limited to the verified BIS receiver profiles.
-
-Remaining receiver work includes broader formats, encrypted/framed broadcast qualification, ACL coexistence, timestamp accuracy and startup/long-run qualification. Speaker advertising and BASS are upper-layer GAP/GATT/profile work, outside this ISO header. Reusing the official BAP sink also requires host-layer integration beyond these public functions; see the [BAP integration audit](docs/reverse_engineering/bap_sink_integration.md).
-
-### Experimental BAP adapter work
-
-An opt-in source-level boundary (`-DC3_CIS_RE_BAP_RX_CONTRACT=ON`) supplies BIS-mask selection, default HCI/transparent data-path helpers, a fixed sink-state model, a stream-to-ISO callback bridge, and 20 official `esp_ble_audio_bap_*` entry points (`esp_ble_audio_bap_stream_cb_register`, `stream_send`, `stream_send_ts`, `stream_get_tx_sync`, `broadcast_adv_add`, `broadcast_adv_delete`, and all 14 `esp_ble_audio_bap_base_*` parser functions) using actual SDK types. The model retains parsed metadata/stream pointers and distinguishes planned PA handoff from source loss. The bridge supplies fixed codec/QoS/channel storage and forwards native ISO events to BAP stream callbacks. The optional receiver frontend connects it to live PA/radio acquisition. It does not implement official BAP sink/unicast/BASS services, and does not link the H4 audio archive. See [integration](docs/integration.md#experimental-source-level-bap-admission-helpers).
+None — all 21 official functions from the pinned `esp_ble_iso_common_api.h` header are implemented at the host/API boundary; on-air RF qualification remains limited to the verified BIS receiver profiles.
 
 ### Optional component diagnostics
 
-`c3_native_receiver_get_rx_stats` is a component extension, not an official Espressif function, and does not increase the 8/21 coverage. It exposes independent per-channel valid/lost SDUs, later-copy recovery, duplicate/stale sequence rejection, callback counts/bytes and latest delivered ISO metadata. Query it from the receiver owner task after configuration and before detach; publish a fixed snapshot for logging elsewhere. Counters reset on successful attachment. See [integration](docs/integration.md#optional-receive-statistics) for counting semantics and restrictions.
+`c3_native_receiver_get_rx_stats` (`c3_native_receiver_stats.h`) is a component extension reporting per-channel valid/lost SDUs, later-copy recovery, sequence rejections, callback counts/bytes, and latest ISO metadata from the owner task. Query semantics and ownership rules are documented in [API & Integration](docs/integration.md#optional-receive-statistics).
 
-## Requirements
+---
 
-Tested with ESP32-C3 revision 0.4 and ESP-IDF 6.1 commit `fff9895c82d744c7237be8847347bdd1b07c6643`, controller compile version `51d9dfd`. The build requires the ISO headers present in that IDF checkout; upstream controller archives stay in IDF. Undocumented ABIs are version-dependent. Other versions/revisions need qualification.
+## Official `esp_ble_audio_*` & Reusable LE Audio GATT Coverage
 
-## Build the example
+| Module / CMake Option | Symbols / Scope | Verification |
+| --- | --- | --- |
+| **`C3_CIS_RE_BAP_RX_CONTRACT=ON`** | **52 official `esp_ble_audio_*` functions**: 14 `esp_ble_audio_bap_base_*` + 6 BAP stream/adv TX (`cb_register`, `send`, `send_ts`, `get_tx_sync`, `broadcast_adv_add/delete`) + 7 `esp_ble_audio_bap_scan_delegator_*` + 12 `esp_ble_audio_vcp_vol_rend_*` + 10 `esp_ble_audio_pacs_*` + 3 `esp_ble_audio_tmap_*`, plus BAP stream binding & sink state | Compiled into `c3_cis_re`; exercised by [`tools/check_receiver_host.py`](tools/check_receiver_host.py) (`bap_base_api`, `bap_stream_binding`, `bap_stream_tx_api`, `bap_scan_delegator_api`, `vcp_pacs_tmap_api`) & `iso_receiver` BAP build |
+| **`C3_CIS_RE_LE_AUDIO_GATT=ON`** | Reusable NimBLE GAP peripheral + GATT server (`c3_le_audio_peripheral.c`, `c3_le_audio_gatt.c`, `c3_le_audio_gatt_core.c`, `c3_le_audio_ascs.c`) | Built into `auracast_speaker`; **verified end-to-end in `esp-emu --ble-hci` + Bumble** + host unit tests (`auracast_gatt_core`, `le_audio_ascs`) |
 
-Activate the pinned ESP-IDF environment, then:
+---
 
-```sh
-export C3_CIS_RE_ADF_LIBS_PATH=/path/to/esp-adf/components/esp-adf-libs
-idf.py -C examples/bis_player -DIDF_TARGET=esp32c3 build
-idf.py -C examples/bis_player -p /dev/your-c3 flash monitor
-```
+## Verification & Automated Gates
 
-A smaller encoded-only application is available in [examples/iso_receiver](examples/iso_receiver/README.md). It uses official ISO receive callbacks and the component owner/stream adapter, with no LC3 or I2S dependency:
+| Script | What It Verifies | Command |
+| --- | --- | --- |
+| [`tools/check_iso_api.py`](tools/check_iso_api.py) | Verifies all 21 official `esp_ble_iso_common_api.h` declarations vs component definitions and README table | `python3 tools/check_iso_api.py --idf "$IDF_PATH"` |
+| [`tools/check_receiver_host.py`](tools/check_receiver_host.py) | Compiles & runs host C/Python test suites (BASE, profile, SDU queue, scheduler engine, BAP, Scan Delegator, VCP/PACS/TMAP, ASCS, GATT core, speaker control) | `IDF_PATH=/path/to/idf python3 tools/check_receiver_host.py` |
+| [`tools/check_examples_build.py`](tools/check_examples_build.py) | Cleanly builds 5 ESP32-C3 target configs (`auracast_speaker` mono/dual/payload, `iso_receiver` default/BAP) into `/tmp` | `python3 tools/check_examples_build.py` |
+| [`tools/test_auracast_emu.py`](tools/test_auracast_emu.py) | Boots `auracast_speaker` in `esp-emu --ble-hci` and verifies ExtAdv, SC pairing, DIS/CAS/TMAS/PACS/VCS/BASS via Bumble | `python tools/test_auracast_emu.py --firmware ... --elf ...` |
 
-```sh
-idf.py -C examples/iso_receiver -DIDF_TARGET=esp32c3 build
-```
+*No UART logs, captures, vendor codec blobs, or build products belong in commits. See [NOTICE.md](NOTICE.md).*
 
-The player also offers an opt-in component stream path (`-DC3_SAMPLE_STREAM_ADAPTER=ON`); see its README for build-only qualification and comparison with the default path.
+---
 
-The audio example needs Espressif `esp_audio_codec` supplied separately; no vendor codec blobs are bundled. For encoded SDU delivery without LC3/I2S:
+## Documentation Index
 
-```sh
-idf.py -C examples/bis_player -B build_encoded -DIDF_TARGET=esp32c3 -DC3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON -DC3_CIS_RE_I2S_PLAYBACK=OFF build
-```
-
-Default selection chooses the first compatible periodic broadcast, BIS1. To filter test ID `0x123456`, use `-DC3_CIS_RE_FIRST_BROADCAST=OFF -DC3_CIS_RE_BROADCAST_ID=1193046`. Select BIS2 with `-DC3_SAMPLE_BIS_INDEX=2`. See the example README for discovery and DAC settings.
-
-## Reuse
-
-Import `components/c3_cis_re` as an ESP-IDF component. Start with the
-[encoded receiver](examples/iso_receiver/README.md) for an application that
-uses the pinned SDK's `esp_ble_iso_common_api.h` and receives SDUs without
-LC3, I2S, or speaker firmware. Its application code shows the additional
-receiver-owner startup needed on C3. The [integration guide](docs/integration.md#project-build-setup)
-shows how to register the component in an existing project.
-
-Applications own decoding, PCM buffering, speaker discovery, and output.
-The experimental scheduler and decoder-worker combinations are opt-in
-bench configurations. Start integrations with the default receiver profile.
-
-## Tests and evidence
-
-After configuring/building the example:
-
-```sh
-python tools/check_receiver_host.py
-```
-
-The host gate first checks official API coverage and runs the checker's positive/negative tests. Run the coverage check independently without a configured firmware build:
-
-```sh
-python tools/check_iso_api.py --idf "$IDF_PATH"
-```
-
-It compares the SDK declarations with `tools/iso_api_coverage.json`, requires exactly one component definition per function, checks supported/unsupported source classification and README coverage. SDK additions/removals/declaration changes fail until reviewed; update the manifest deliberately after reviewing compatibility. This source check does not prove implementation semantics, type/layout compatibility or interoperability; firmware builds and behavior tests remain required.
-
-These host tests cover task-side parsing/state/queue behavior, not radio timing. [Reverse-engineering notes](docs/reverse_engineering/) retain ABI and controller evidence. Historical notes may refer to the original investigation tree; captures and blobs are deliberately excluded.
-
-No logs, captures, firmware binaries, build products or credentials belong in this repository. See [provenance](NOTICE.md).
-
-The encoded receiver also has an experimental source-level BAP stream frontend:
-`C3_ISO_RECEIVER_BAP_STREAMS=ON`. It connects announcement/PA selection to fixed
-public BAP streams and the owned native receiver handoff, for one or two BISes.
-See the [example instructions](examples/iso_receiver/README.md#experimental-bap-stream-frontend)
-and [adapter contract](docs/bap_source_adapter.md). This path has bounded live two-BIS reception checks;
-it does not yet provide official BAP sink entry points. The player can opt into
-the same frontend with `C3_SAMPLE_BAP_FRONTEND=ON`. Official ISO coverage remains 8/21 functional.
-
-The same frontend is now available directly as `c3_bap_receiver.h` inside the
-component; the encoded example is a thin wrapper. It uses fixed storage and one
-persistent owner, admits explicit BIS1/BIS2/both masks, and retains failed native
-ownership. A bounded30-second two-BIS test of the earlier frontend passed with
-6000 combined SDU deliveries and clean teardown. See validation for the tested
-image, startup-timeout caveat and separate extracted-component qualification.
-
-The explicit 50 us early acquisition profile passed two extracted-frontend
-30-second tests and a bounded LC3/I2S player run, followed by a short continuous
-check with nonzero PCM. See [player configuration](examples/bis_player/README.md#component-bap-frontend)
-and [validation](docs/validation.md) for limits. This remains opt-in; long-run
-startup reliability and interoperability are not yet qualified.
-
-The opt-in BAP subset also exposes the official
-`esp_ble_audio_bap_stream_cb_register()` for unattached streams on normal tasks.
-It is used by the component frontend; official sink lifecycle APIs remain pending.
-See [speaker discovery](docs/speaker_discovery.md) for the distinction between
-finding a broadcast and making the speaker discoverable to a phone/Assistant.
-
-### Experimental no-reset startup
-
-The internal stopped-scan handoff can now start BIS without resetting the stock
-controller using an opt-in, caller-checked, one-use admission exception. A bounded
-C3 two-BIS receive/clean-retirement test passed. It is OFF by default and does
-**not** enable concurrent ACL/BIS. See [integration](docs/integration.md) and
-[validation](docs/validation.md) for required flags, binary checks and limits.
-
-The experimental no-reset profile now also passes two consecutive receive/
-cleanup/reacquisition cycles. It removes its stopped advertising configuration
-through NimBLE. An additional default-OFF allocation guard can deny new native
-activity allocations while BIS backing is owned; this is conservative exclusion,
-not simultaneous ACL/BIS support or a general record allocator.
-
-An optional nine-activity shifted receive map now leaves record1 byte-for-byte
-unchanged during tested BIS reception and uses record8 for an audio copy. Two
-receive/reacquisition cycles passed, and499 payloads were copied through record8
-in a separate bounded run. See [integration](docs/integration.md) for
-`C3_CIS_RE_DUAL_RECORD_BASE=2` and required SDK configuration. This separates
-receive backing; active ACL admission/shared baseband control remain unfinished.
-
-### Experimental receive lifecycle without global test-mode changes
-
-Opt-in normal constructor, global-control preservation and retired-stop
-replacement remove test-mode transitions and whole-register completion clears
-from the reconstructed RX lifecycle. This remains an **ACL-idle research
-profile**, not enabled ACL/BIS coexistence. See [configuration and limits](docs/integration.md#experimental-global-control-preservation-and-retired-stop),
-[recovered stop evidence](docs/reverse_engineering/receive_constructor_reconstruction.md#retired-only-stop-reconstruction-and-completion-control-2026-10-18)
-and [validation](docs/validation.md).
-
-### Live ACL identity research
-
-A post-playback ACL was observed at native slot2, overlapping the fixed BIS
-map. Public removal of stopped advertising frees a seven-record proposal
-excluding that ACL. A separate three-second allocator freeze kept the ACL alive;
-**simultaneous ACL/BIS remains disabled**. Both diagnostic flags default OFF.
-See [recovered identity and next gates](docs/reverse_engineering/coexistence_identity.md).
-
-### Offline coexistence planning
-
-The component now includes a read-only, one-BIG reservation calendar with exact
-snapshot identity, confirmed cancellation masks, explicit setup/tail guards,
-publication lead and controller-clock wrap checks. Geometric FIT never authorizes
-ACL activity; live admission remains disabled. See
-[calendar model and measured-input limits](docs/reverse_engineering/coexistence_calendar.md).
-
-### Experimental ISO scheduling policy
-
-An opt-in custom admission policy now submits real split ISO reservations and
-can begin reception with copy2 or3 when the first is omitted/late. Native global
-arbiter, timer, RF and programmer are retained. This does not enable normal
-BIS+ACL coexistence. Bounded two-BIS tests passed clean retirement; long-run and
-callback timing/stack qualification remain. See the
-[scheduler adapter report](docs/reverse_engineering/custom_scheduler.md).
-
-
-### Planned component-owned BIS/ACL arbiter
-
-The [implementation plan](docs/reverse_engineering/scheduler_replacement_plan.md)
-sets the500us working baseline, staged native-compatibility and ownership gates,
-H4/Ghidra cross-checks, audio-first QoS and official ISO integration. It is a plan,
-not an implemented global replacement. REA is connected but its current adapter
-rejects the original C3 relocatable/soft-float inputs; this limitation is recorded
-separately from successful direct Ghidra analysis.
-
-
-The BIS player also has opt-in timestamped startup and guarded C3 fractional
-I2S clock tuning with fixed-point drift learning. This is experimental audio
-playout work, separate from ISO API coverage and Bluetooth scheduling. See
-[clock actuator, validation and limits](docs/i2s_fractional_actuator.md).
-
-### Scheduler reconstruction update (2026-11-14)
-
-The custom scheduler now includes a unified fixed-storage engine, deferred retry,
-planner search, slices, independent HS/HUS services, guarded raw queue observers
-and native route-image staging. Host checks and both C3 builds pass. Global
-native takeover remains incomplete and inactive; the player has not switched to
-this engine. No firmware was flashed in this batch. See the
-[engine contract and remaining native integration](docs/reverse_engineering/scheduler_engine.md)
-and [current status](docs/status.md).
-
-Scheduler follow-up: successive preparations now retain older programmer leases,
-state6 skip receipts can retire a proven non-head slot, and next-timer arming can
-coexist with a returned active callback. Full host checks and both C3 builds pass;
-native route activation remains incomplete. See
-[start/skip evidence and limits](docs/reverse_engineering/start_isr_skip.md).
+- [**Documentation Map (`docs/README.md`)**](docs/README.md) — Categorized index of guides, validation receipts, and reverse-engineering records
+- [**Architecture Deep-Dive (`docs/architecture.md`)**](docs/architecture.md) — State machines, owner/stream contracts, and Stock Overlay vs Replacement Scheduler
+- [**How the Scheduler Works (`docs/scheduler_explained.md`)**](docs/scheduler_explained.md) — Plain-language walk-through of ROM arbiter vs custom scheduling
+- [**API & Integration (`docs/integration.md`)**](docs/integration.md) — CMake flags, `esp_ble_iso_*` / `esp_ble_audio_*` usage, and coexistence profiles
+- [**Speaker Discovery & GATT (`docs/speaker_discovery.md`)**](docs/speaker_discovery.md) — Phone discovery, BASS/VCS/PACS status, and ACL handoff behavior
+- [**Status (`docs/status.md`)**](docs/status.md) & [**Validation Log (`docs/validation.md`)**](docs/validation.md) — Chronological hardware receipts and open gates
+- [**Reverse-Engineering Notes (`docs/reverse_engineering/`)**](docs/reverse_engineering/) — RW-BLE Exchange Memory, ROM hooks, and coexistence proofs

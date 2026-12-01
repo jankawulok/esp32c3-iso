@@ -1,5 +1,16 @@
 # Status and remaining work
 
+## Current Snapshot (2026-12-01)
+
+| Area | Current State | Open Gates |
+| --- | --- | --- |
+| **Official ISO APIs (`esp_ble_iso_common_api.h`)** | **21/21 functions** implemented at host/API boundary; `check_iso_api.py` passes | Silicon RF qualification beyond admitted 10 ms / 2M unencrypted BIS profiles |
+| **LE Audio & BAP APIs** | **52 `esp_ble_audio_*` APIs** + reusable `C3_CIS_RE_LE_AUDIO_GATT` (`DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS`, `VCS`) + standalone host-tested `c3_le_audio_ascs` | Live Android phone interop & mounting `ASCS` in NimBLE if needed |
+| **`examples/auracast_speaker`** | Builds in mono LC3+I2S, dual-BIS stereo (with runtime 1-BIS fallback), and payload-only modes; ExtAdv -> SC bonding -> DIS/CAS/TMAS/PACS -> VCS -> 2-slot BASS -> ACL handoff **verified in `esp-emu --ble-hci` + Bumble** (`tools/test_auracast_emu.py`) | Live ESP32-C3 silicon playback + Android UI check; encrypted live BIS handoff |
+| **Scheduler (`c3_sched_*`)** | Fixed-storage replacement scheduler passed live ESP32-C3 v0.4 ACL+GATT takeover in `examples/scheduler_baseline` (default-OFF) | Wiring replacement scheduler into `auracast_speaker` / `c3_native_receiver_owner` for continuous concurrent ACL+BIS |
+
+---
+
 ## Standalone scheduler baseline
 
 The standalone `examples/scheduler_baseline` app built and ran on C3 v0.4.
