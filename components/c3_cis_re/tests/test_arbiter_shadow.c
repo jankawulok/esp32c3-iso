@@ -557,4 +557,20 @@ int main(void)
         }
     }
     puts("arbiter shadow: PASS (10000 transaction invariants)");
+    {
+     static const uint64_t samples[]={0u,1u,624u,625u,626u,0xffffu,0x10000u,
+      (uint64_t)0x0ffffffeu*625u+624u,C3_ISO_SCHED_WRAP-1u};
+     for(unsigned i=0;i<sizeof samples/sizeof samples[0];i++) {
+      c3_iso_sched_request_t q=request(samples[i],625u,1u);
+      c3_iso_shadow_prepare_t got,ref;
+      uint32_t c=(uint32_t)(samples[i]/625u),f=(uint32_t)(samples[i]%625u);
+      assert(c3_iso_shadow_prepare_classify(&q,c,f,2u,&got));
+      assert(c3_iso_shadow_prepare_raw(c,f,c,f,2u,&ref)&&got==ref);
+      uint64_t wrap_cmp=samples[i]<C3_ISO_SCHED_WRAP/2u?samples[i]+1250u:samples[i]-1250u;
+      c3_iso_sched_request_t q2=request(wrap_cmp,625u,1u);
+      c3_iso_native_relation_t rel;
+      assert(c3_iso_scheduler_native_conflict(&q,&q2,&rel));
+      assert(rel==(wrap_cmp>samples[i]?C3_ISO_REL_BEFORE:C3_ISO_REL_AFTER));
+     }
+    }
 }

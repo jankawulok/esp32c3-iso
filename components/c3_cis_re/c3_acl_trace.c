@@ -56,8 +56,9 @@ extern uintptr_t __real_r_lld_con_frm_cbk(uintptr_t arg0,
                                           uintptr_t arg2);
 extern uintptr_t __real_r_lld_con_tx_prog(uintptr_t link_id);
 extern uintptr_t __real_r_lld_con_rx(uintptr_t link_id);
-/* The ROM frame callback loads this same table slot for status 0/1. Capture
- * its live target only on those statuses, without modifying the table. */
+/* Sampled diagnostic field reads IP+0x860 (r_sch_arb_insert_hook); note that
+ * rev3 ROM r_lld_con_frm_cbk actually loads lw t1,860(a5) = IP+0x35c
+ * (r_lld_con_frm_isr) for statuses 0 and 1. Read-only, without modifying the table. */
 extern uintptr_t *r_ip_funcs_p;
 /* sch_arb.o passes its computed coarse/fine HUS deadline in a0/a1 to the
  * modules_funcs slot relocated as r_rwip_timer_hus_set. The caller does not

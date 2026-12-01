@@ -2,6 +2,15 @@
 #include "c3_sched_retry.h"
 static C3_SCHED_RT bool  overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return an&&bn&&(x<=y?y-x<an:x-y<bn);}
+static C3_SCHED_RT void  split_hus(uint64_t hus,uint32_t *coarse,uint32_t *fine)
+{
+ uint32_t hi=(uint32_t)(hus>>16);
+ uint32_t q_hi=hi/625u,r_hi=hi%625u;
+ uint32_t rem=(r_hi<<16)|(uint32_t)(hus&0xffffu);
+ uint32_t q_lo=rem/625u;
+ *coarse=(q_hi<<16)+q_lo;
+ *fine=rem-q_lo*625u;
+}
 static C3_SCHED_RT bool  keyeq(c3_sched_key_t a,c3_sched_key_t b)
 {return a.generation==b.generation&&a.id==b.id;}
 static C3_SCHED_RT c3_sched_event_t * event(c3_sched_bridge_t *b,uint32_t id)
@@ -42,7 +51,8 @@ C3_SCHED_RT c3_sched_retry_status_t  c3_sched_retry_apply(c3_sched_bridge_t *b,c
   * ordering. The underlying pass only knows the inserted-node suffix. */
  for(unsigned i=1;i<c->count;i++) {
   c3_iso_native_relation_t relation;
-  uint64_t distance=(c->pending[i].request.start_hus+C3_ISO_SCHED_WRAP-c->pending[0].request.start_hus)%C3_ISO_SCHED_WRAP;
+  uint64_t a=c->pending[i].request.start_hus,b0=c->pending[0].request.start_hus;
+  uint64_t distance=a>=b0?a-b0:C3_ISO_SCHED_WRAP-(b0-a);
   if(distance+c->pending[i].request.duration_hus>=C3_ISO_SCHED_WRAP/2u||
    !c3_iso_scheduler_native_conflict(&c->pending[i-1].request,&c->pending[i].request,&relation)||relation!=C3_ISO_REL_BEFORE)return C3_SCHED_RETRY_INVALID;
  }
@@ -56,7 +66,8 @@ C3_SCHED_RT c3_sched_retry_status_t  c3_sched_retry_apply(c3_sched_bridge_t *b,c
   if(!found)return C3_SCHED_RETRY_INVALID;
   c3_sched_event_t *e=event(&w->bridge,found->node.id);if(!e)return C3_SCHED_RETRY_INVALID;
   e->timing=found->node.request;
-  r->updates[i]=(c3_sched_retry_update_t){e->key,found->options,(uint32_t)(e->timing.start_hus/625u),e->timing.priority,reinserted};
+  uint32_t sc,sf;split_hus(e->timing.start_hus,&sc,&sf);(void)sf;
+  r->updates[i]=(c3_sched_retry_update_t){e->key,found->options,sc,e->timing.priority,reinserted};
  }
  ++c->revision;
  if(!c3_sched_bridge_valid(&w->bridge))return C3_SCHED_RETRY_INVALID;

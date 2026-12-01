@@ -10,10 +10,12 @@ void c3_acl_controller_rx_end_after(unsigned ticket);
 bool c3_acl_controller_rx_cleanup(void);
 void c3_acl_controller_rx_drain(void);
 void c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean);
+bool c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token);
 
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #include "c3_bis_plan.h"
 #include "c3_iso_scheduler.h"
+bool c3_acl_controller_rx_set_frame_bytes(unsigned frame_bytes);
 bool c3_acl_controller_rx_source_set(const c3_biginfo_t *,const c3_bis_plan_t *);
 bool c3_acl_controller_rx_source_ready(void);
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *);
@@ -43,6 +45,29 @@ bool c3_acl_controller_stream_stopping(void);
 bool c3_acl_controller_stream_cancel_idle(void);
 void c3_acl_controller_stream_finish(bool clean);
 bool c3_acl_controller_stream_done(bool *clean);
+bool c3_acl_controller_rx_clock_ppm(int32_t *out_ppm);
+bool c3_acl_controller_rx_anchor_hus(uint64_t payload_count,uint64_t *out_anchor_hus);
+void c3_acl_controller_rx_get_stats(uint32_t *events,uint32_t good[2],
+    uint32_t missing[2],uint32_t copy_good[3]);
+void c3_acl_controller_rx_get_diag(uint32_t out[6]);
+typedef struct {
+    uint32_t rx_on_high_max_us;
+    uint32_t rx_on_low_min_us;
+    uint32_t rx_on_bursts;
+    int32_t drift_ppm;
+    uint32_t drift_rejected;
+    uint32_t seq_hops;
+    uint32_t wdog_pets;
+    uint32_t wdog_timeouts;
+    uint32_t wdog_max_gap_us;
+    bool drift_valid;
+    bool wdog_timed_out;
+} c3_acl_rmt_diag_t;
+void c3_acl_controller_rx_get_rmt_diag(c3_acl_rmt_diag_t *out);
+#if C3_CIS_RE_ACL_STREAM_PROFILE
+void c3_acl_controller_rx_prof_owner(bool done);
+void c3_acl_controller_rx_prof_poll(uint64_t now_hus);
+#endif
 #endif
 
 #if C3_CIS_RE_ACL_STREAM_PAIR_PROBE
@@ -55,7 +80,7 @@ bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *,c3_iso_sched_
 bool c3_acl_controller_rx_pair_skip_tail(void);
 #endif
 
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
 /* No native program or live RX context; permits dropping a never-inserted plan. */
 bool c3_acl_controller_rx_unpublished(void);
 #endif
@@ -65,7 +90,26 @@ bool c3_acl_controller_rx_unpublished(void);
 bool c3_acl_controller_rx_pair_defer(uintptr_t tail);
 #endif
 
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+bool c3_acl_controller_rx_chain_partner(const c3_iso_sched_request_t *first,
+    c3_iso_sched_request_t *second);
+bool c3_acl_controller_rx_bind_chain(uint16_t handle,
+    const c3_iso_sched_request_t *first,const c3_iso_sched_request_t *second);
+bool c3_acl_controller_rx_chain_ready(void);
+bool c3_acl_controller_rx_chain_defer(uintptr_t tail);
+#endif
+
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first,
+    c3_iso_sched_request_t out[6], unsigned *out_count, bool with_bis2, bool bis2_three_copy);
+bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
+    const c3_iso_sched_entry_t *entries, unsigned count);
+bool c3_acl_controller_rx_rmt_copy_should_run(unsigned bi, unsigned copy_idx, uintptr_t node);
+bool c3_acl_controller_rx_rmt_copy_defer(unsigned bi, unsigned copy_idx, uintptr_t node);
+#endif
+
 #if C3_CIS_RE_ACL_CONTROLLER_RX
 /* Atomic component fault receipt; never authorizes native reuse. */
 bool c3_acl_controller_rx_faulted(void);
+void c3_acl_controller_rx_fault_observation(uint32_t out[24]);
 #endif

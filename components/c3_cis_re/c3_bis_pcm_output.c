@@ -20,11 +20,22 @@
 #ifndef C3_CIS_RE_I2S_FRACTIONAL
 #define C3_CIS_RE_I2S_FRACTIONAL 0
 #endif
-#if C3_CIS_RE_I2S_AUTO_RATE
+#ifndef C3_CIS_RE_I2S_STREAM_FRACTIONAL
+#define C3_CIS_RE_I2S_STREAM_FRACTIONAL 0
+#endif
+#ifndef C3_CIS_RE_ACL_STREAM_SECONDS
+#define C3_CIS_RE_ACL_STREAM_SECONDS 20
+#endif
+#ifndef C3_CIS_RE_LEAN_BUILD
+#define C3_CIS_RE_LEAN_BUILD 0
+#endif
+#if C3_CIS_RE_I2S_AUTO_RATE || C3_CIS_RE_I2S_STREAM_FRACTIONAL
 #include "c3_bis_i2s_fractional.h"
 #ifdef ESP_PLATFORM
 #include "hal/i2s_ll.h"
 #endif
+#endif
+#if C3_CIS_RE_I2S_AUTO_RATE
 #include "c3_bis_rate_feedback.h"
 #include "hal/i2s_hal.h"
 #endif
@@ -48,8 +59,8 @@ static atomic_uint start_target_us32,start_counter;
 #include "c3_bis_sdu_queue.h"
 #endif
 #define FRAMES 480u
-#define SLOTS 4u
-#define TRACE_SLOTS 32u
+#define SLOTS (C3_CIS_RE_LEAN_BUILD ? 4u : 6u)
+#define TRACE_SLOTS (C3_CIS_RE_LEAN_BUILD ? 4u : 32u)
 #define REFILL_GRACE_US 8000u
 typedef struct {
     uintptr_t buffer;uint32_t bytes,local_us,generation;
@@ -191,8 +202,10 @@ static void observe_drain(void)
     }
     atomic_store_explicit(&trace_tail,t,memory_order_release);
 }
-static int16_t ring[SLOTS][FRAMES*2], silence[FRAMES*2];
+static int16_t ring[SLOTS][FRAMES*2];
+static const int16_t silence[FRAMES*2];
 static atomic_uint head,tail,drops,underruns,errors;
+static unsigned health_underruns,health_drops,health_errors,health_obs_fault,health_rate_fault;
 static atomic_uint pushed,consumed,depth_sum,depth_samples,depth_max;
 static atomic_uint dma_blocks,dma_bytes,dma_first_us,dma_last_us;
 static atomic_uint first_silence_us,first_silence_blocks,first_silence_consumed;
@@ -206,8 +219,7 @@ static TaskHandle_t task;
 static StaticTask_t tcb;
 static StackType_t stack[2048];
 static unsigned channels,frames;
-#if C3_CIS_RE_I2S_AUTO_RATE
-#ifdef ESP_PLATFORM
+#if (C3_CIS_RE_I2S_AUTO_RATE || C3_CIS_RE_I2S_STREAM_FRACTIONAL) && defined(ESP_PLATFORM)
 static c3_i2s_fractional_t fractional;
 static c3_i2s_fractional_observation_t IRAM_ATTR fraction_observe(void)
 {
@@ -218,14 +230,28 @@ static c3_i2s_fractional_observation_t IRAM_ATTR fraction_observe(void)
         .rx_running=hw->rx_conf.rx_start,.rx_mclk=hw->rx_clkm_conf.mclk_sel,
         .tx_clock_active=hw->tx_clkm_conf.tx_clk_active,.tx_running=hw->tx_conf.tx_start};
 }
-#if C3_CIS_RE_I2S_FRACTIONAL
+#if (C3_CIS_RE_I2S_AUTO_RATE && C3_CIS_RE_I2S_FRACTIONAL) || C3_CIS_RE_I2S_STREAM_FRACTIONAL
 static portMUX_TYPE fractional_mux=portMUX_INITIALIZER_UNLOCKED;
-static atomic_uint fractional_steps,fractional_writes,fractional_plan_max_us,fractional_critical_max_us;
-static void IRAM_ATTR fraction_step(void)
+static atomic_uint fractional_steps,fractional_writes,fractional_critical_max_us;
+#if C3_CIS_RE_I2S_FRACTIONAL
+static atomic_uint fractional_plan_max_us;
+#endif
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL
+static atomic_int stream_frac_ppm;
+static atomic_uint stream_frac_updates,stream_frac_fault;
+#endif
+static void IRAM_ATTR fraction_step_mode(bool check_rate_feedback)
 {
-    if(!atomic_load(&active) || !atomic_load(&output_started) || rate_feedback.faulted)return;
-    if(atomic_load(&trace_drops) || atomic_load(&drops) || atomic_load(&underruns) || atomic_load(&write_failures)) {
-        rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,7);return;
+    if(!atomic_load(&active))return;
+    if(check_rate_feedback) {
+#if C3_CIS_RE_I2S_AUTO_RATE
+        if(!atomic_load(&output_started) || rate_feedback.faulted)return;
+        if(atomic_load(&trace_drops) || atomic_load(&drops) || atomic_load(&underruns) || atomic_load(&write_failures)) {
+            rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,7);return;
+        }
+#endif
+    } else {
+        if(atomic_load(&drops) || atomic_load(&underruns) || atomic_load(&write_failures) || fractional.fault)return;
     }
     uint32_t word=0;bool write=false;
     portENTER_CRITICAL(&fractional_mux);
@@ -242,11 +268,24 @@ static void IRAM_ATTR fraction_step(void)
     uint32_t critical_us=(uint32_t)esp_timer_get_time()-critical_before;
     portEXIT_CRITICAL(&fractional_mux);
     if(critical_us>atomic_load(&fractional_critical_max_us))atomic_store(&fractional_critical_max_us,critical_us);
-    if(!ok){fractional.fault=true;rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,8);return;}
+    if(!ok) {
+        fractional.fault=true;
+        if(check_rate_feedback) {
+#if C3_CIS_RE_I2S_AUTO_RATE
+            rate_feedback.faulted=true;atomic_store(&rate_fault,1);atomic_store(&rate_reason,8);
+#endif
+        } else {
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL
+            atomic_store(&stream_frac_fault,1u);
+#endif
+        }
+        return;
+    }
     atomic_store(&fractional_steps,fractional.steps);atomic_store(&fractional_writes,fractional.writes);
 }
 #endif
 #endif
+#if C3_CIS_RE_I2S_AUTO_RATE
 static bool rate_apply(int32_t ppm)
 {
     if(!rate_origin_hz || ppm< -100 || ppm>100) {
@@ -418,9 +457,15 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
      * legitimately supply lookahead after4ms; allow8ms before admitting silence,
      * still leaving2ms before this ring's first descriptor is needed again. */
     refill_wait_until=after+REFILL_GRACE_US;
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    ESP_LOGW("bis_i2s","presentation_start target=%llu before=%llu after=%llu skip=%u",
+        (unsigned long long)target,(unsigned long long)before,(unsigned long long)after,
+        atomic_load(&start_skipped));
+#else
     ESP_LOGI("bis_i2s","presentation_start target_us=%llu enable_before_us=%llu enable_after_us=%llu skipped=%u untimed=%u (not DAC phase)",
         (unsigned long long)target,(unsigned long long)before,(unsigned long long)after,
         atomic_load(&start_skipped),atomic_load(&start_untimed));
+#endif
     return true;
 }
 #endif
@@ -439,6 +484,22 @@ static void writer(void *unused)
                 break;
             }
             if (!running && t==h) break;
+#if !C3_CIS_RE_I2S_PRESENTATION_START
+            if(running && t==h && atomic_load(&consumed)>0u) {
+                for(unsigned w=0u;w<16u && atomic_load_explicit(&active,memory_order_acquire) &&
+                    !atomic_load_explicit(&discard_for_reanchor,memory_order_acquire);++w) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    h=atomic_load_explicit(&head,memory_order_acquire);
+                    if(t!=h)break;
+                }
+                running=atomic_load_explicit(&active,memory_order_acquire);
+                if(atomic_load_explicit(&discard_for_reanchor,memory_order_acquire)) {
+                    atomic_store_explicit(&tail,h,memory_order_release);
+                    break;
+                }
+                if(!running && t==h)break;
+            }
+#endif
             const int16_t *pcm=t!=h ? ring[t%SLOTS] : silence;
 #if C3_CIS_RE_I2S_PRESENTATION_START
             if(!atomic_load(&output_started)) {
@@ -481,8 +542,10 @@ static void writer(void *unused)
 #if C3_CIS_RE_I2S_PRESENTATION_START
             else refill_wait_until=(uint64_t)esp_timer_get_time()+REFILL_GRACE_US;
 #endif
-#if C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
-            if(rc==ESP_OK && written==bytes)fraction_step();
+#if C3_CIS_RE_I2S_AUTO_RATE && C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
+            if(rc==ESP_OK && written==bytes)fraction_step_mode(true);
+#elif C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+            if(rc==ESP_OK && written==bytes)fraction_step_mode(false);
 #endif
             if (t!=h) {
                 atomic_fetch_add(&consumed,1);
@@ -509,6 +572,9 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
         rc=gpio_config(&gain);if(rc!=ESP_OK)return rc;
         i2s_chan_config_t cfg=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
         cfg.dma_desc_num=C3_CIS_RE_I2S_DMA_BUFFERS;cfg.dma_frame_num=240;cfg.auto_clear=true;
+#if C3_CIS_RE_IRQ_PRIORITY_SHAPING
+        cfg.intr_priority=1;
+#endif
         rc=i2s_new_channel(&cfg,&output,NULL);if(rc!=ESP_OK)return rc;
         i2s_std_config_t std={.clk_cfg=I2S_STD_CLK_DEFAULT_CONFIG(rate),
             .slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,I2S_SLOT_MODE_STEREO),
@@ -568,6 +634,19 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
 #endif
 #endif
 #endif
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+    i2s_chan_info_t stream_rate_info={0};
+    if(i2s_channel_get_info(output,&stream_rate_info)!=ESP_OK)return ESP_ERR_INVALID_STATE;
+    c3_i2s_fractional_observation_t stream_audit=fraction_observe();
+    bool stream_frac_ok=c3_i2s_fractional_init(&fractional,stream_rate_info.sclk_hz,stream_rate_info.mclk_hz,&stream_audit);
+    ESP_LOGI("bis_i2s","stream_fractional audit valid=%u source_hz=%u mclk_hz=%u N=%u frac=%08x",
+        stream_frac_ok,(unsigned)stream_rate_info.sclk_hz,(unsigned)stream_rate_info.mclk_hz,
+        (unsigned)stream_audit.integer,(unsigned)stream_audit.fraction);
+    if(!stream_frac_ok)return ESP_ERR_INVALID_STATE;
+    atomic_store(&fractional_steps,0);atomic_store(&fractional_writes,0);
+    atomic_store(&fractional_critical_max_us,0);
+    atomic_store(&stream_frac_ppm,0);atomic_store(&stream_frac_updates,0);atomic_store(&stream_frac_fault,0);
+#endif
     timeline=(c3_bis_pcm_timeline_t){.generation=generation};
     atomic_store(&trace_head,0);atomic_store(&trace_tail,0);atomic_store(&trace_drops,0);
     atomic_store(&timed_frames,0);atomic_store(&plc_frames,0);atomic_store(&tag_rejects,0);
@@ -600,6 +679,7 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
 #endif
     atomic_store(&head,0);atomic_store(&tail,0);
     atomic_store(&drops,0);atomic_store(&errors,0);atomic_store(&underruns,0);
+    health_underruns=health_drops=health_errors=health_obs_fault=health_rate_fault=0;
     atomic_store(&pushed,0);atomic_store(&consumed,0);
     atomic_store(&depth_sum,0);atomic_store(&depth_samples,0);atomic_store(&depth_max,0);
     atomic_store(&dma_blocks,0);atomic_store(&dma_bytes,0);
@@ -716,9 +796,9 @@ static esp_err_t finish(bool discard)
 esp_err_t c3_bis_pcm_output_end(void) { return finish(false); }
 esp_err_t c3_bis_pcm_output_abort_for_reanchor(void) { return finish(true); }
 
-void c3_bis_pcm_output_log_progress(void)
+static void log_metrics(void)
 {
-    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !atomic_load(&active)) return;
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !output) return;
 #if C3_CIS_RE_I2S_WRITE_TRACE
     ESP_LOGI("bis_i2s","clock_map accepted=%u rejected=%u local_fit_ppm=%d candidate_errors=%u rejected=%u range_us=%d/%d shadow_updates=%u shadow_command_ppm=%d DAC_phase_valid=0 auto_rate_mode=%u",
         atomic_load(&map_accepted),atomic_load(&map_rejected),atomic_load(&map_rate_ppm),
@@ -755,6 +835,10 @@ void c3_bis_pcm_output_log_progress(void)
 #if C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
     ESP_LOGI("bis_i2s","fractional steps=%u writes=%u mean_ppm=%d mean_target_hz=%u plan_max_us=%u critical_max_us=%u (not driver frequency)",
         atomic_load(&fractional_steps),atomic_load(&fractional_writes),atomic_load(&rate_command_ppm),atomic_load(&rate_actual_hz),atomic_load(&fractional_plan_max_us),atomic_load(&fractional_critical_max_us));
+#elif C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+    ESP_LOGI("bis_i2s","stream_fractional steps=%u writes=%u target_ppm=%d updates=%u fault=%u critical_max_us=%u",
+        atomic_load(&fractional_steps),atomic_load(&fractional_writes),atomic_load(&stream_frac_ppm),
+        atomic_load(&stream_frac_updates),atomic_load(&stream_frac_fault),atomic_load(&fractional_critical_max_us));
 #endif
 #if C3_CIS_RE_I2S_PRESENTATION_START
     ESP_LOGI("bis_i2s","presentation_start running=%u skipped=%u untimed=%u",
@@ -767,8 +851,59 @@ void c3_bis_pcm_output_log_progress(void)
 #endif
 }
 
+void c3_bis_pcm_output_log_progress(void)
+{
+    if(!atomic_load(&active)) return;
+    log_metrics();
+}
+
+void c3_bis_pcm_output_log_summary(void)
+{
+    log_metrics();
+}
+
+void c3_bis_pcm_output_check_health(void)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !output) return;
+    unsigned u=atomic_load(&underruns),d=atomic_load(&drops),e=atomic_load(&errors);
+    unsigned obs=atomic_load(&observer_fault);
+#if C3_CIS_RE_I2S_AUTO_RATE
+    unsigned rf=atomic_load(&rate_fault),rr=atomic_load(&rate_reason);
+    int rerr=atomic_load(&rate_last_error);
+#else
+    unsigned rf=0u,rr=0u;int rerr=0;
+#endif
+    if(u!=health_underruns || d!=health_drops || e!=health_errors ||
+       obs!=health_obs_fault || rf!=health_rate_fault) {
+        health_underruns=u;health_drops=d;health_errors=e;
+        health_obs_fault=obs;health_rate_fault=rf;
+        ESP_LOGW("bis_i2s","HEALTH underruns=%u drops=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
+            u,d,e,obs,rf,rr,rerr);
+    }
+}
+
 bool c3_bis_pcm_output_can_push(void)
 {
     return atomic_load_explicit(&active,memory_order_acquire) &&
         atomic_load_explicit(&head,memory_order_relaxed)-atomic_load_explicit(&tail,memory_order_acquire)<SLOTS;
 }
+
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL
+bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm)
+{
+    if(xPortInIsrContext() || !atomic_load_explicit(&active,memory_order_acquire) ||
+       ppm< -100 || ppm>100)return false;
+#if defined(ESP_PLATFORM)
+    if(ppm==atomic_load(&stream_frac_ppm))return true;
+    portENTER_CRITICAL(&fractional_mux);
+    bool ok=c3_i2s_fractional_target(&fractional,ppm);
+    portEXIT_CRITICAL(&fractional_mux);
+    if(!ok){atomic_store(&stream_frac_fault,1u);return false;}
+    atomic_store(&stream_frac_ppm,ppm);
+    atomic_fetch_add(&stream_frac_updates,1u);
+    return true;
+#else
+    return true;
+#endif
+}
+#endif

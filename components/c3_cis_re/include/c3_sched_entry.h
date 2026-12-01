@@ -49,3 +49,4 @@ bool c3_sched_entry_deliver(c3_sched_entry_box_t *,c3_sched_dispatch_t *,
 #include "c3_sched_rt_clock.h"
 bool c3_sched_entry_native_transfer_irq(c3_sched_dispatch_t *,const c3_sched_engine_t *,
  c3_sched_dispatch_ticket_t,const c3_sched_rt_clock_t *);
+bool c3_sched_entry_native_has_pending(void);

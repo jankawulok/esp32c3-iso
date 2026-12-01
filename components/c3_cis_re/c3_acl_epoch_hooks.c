@@ -26,6 +26,7 @@ uintptr_t IRAM_ATTR __wrap_r_lld_con_frm_cbk(uintptr_t a,uintptr_t b,uintptr_t c
     uintptr_t result=__real_r_lld_con_frm_cbk(a,b,c);
     c3_acl_epoch_transition_end();BOUNDARY(4u,a,b,c);return result;
 }
+#if !C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
 #if !CONFIG_C3_CIS_RE_RX_PARAM_PROBE
 extern uintptr_t __real_r_sch_arb_insert(uintptr_t);
 uintptr_t IRAM_ATTR __wrap_r_sch_arb_insert(uintptr_t object)
@@ -43,5 +44,6 @@ uintptr_t IRAM_ATTR __wrap_r_sch_arb_remove(uintptr_t object,uintptr_t mode)
     uintptr_t result=__real_r_sch_arb_remove(object,mode);
     c3_acl_epoch_transition_end();return result;
 }
+#endif
 #endif
 #endif

@@ -55,7 +55,7 @@ C3_SCHED_RT bool  c3_sched_dispatch_run(c3_sched_dispatch_t *d,c3_sched_engine_t
   c3_sched_engine_result_t step=bit==C3_DISPATCH_HS?c3_sched_engine_alarm_step(e,&io):
    bit==C3_DISPATCH_HUS?c3_sched_engine_event_step(e,&io,delay):c3_sched_engine_cancel_step(e,&io);
   if(bit==C3_DISPATCH_HS)r.hs=step;else if(bit==C3_DISPATCH_HUS)r.hus=step;else r.sw=step;
-  if(step==C3_ENGINE_FAULT||!bound(d,e)||!c3_sched_engine_valid(e)) {
+  if(step==C3_ENGINE_FAULT||!bound(d,e)) {
    uncertain(d,e,bit);break;
   }
   if(step==C3_ENGINE_BUSY||step==C3_ENGINE_REFUSED) {

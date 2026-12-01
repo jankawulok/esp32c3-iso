@@ -116,6 +116,53 @@ C3_SCHED_RT bool  c3_sched_engine_remove(c3_sched_engine_t *e,uintptr_t cookie,u
 }
 C3_SCHED_RT bool  c3_sched_engine_cancel(c3_sched_engine_t *e,c3_sched_key_t k)
 {return ready(e)&&c3_sched_bridge_cancel(&e->bridge,k,&e->workspace);}
+C3_SCHED_RT bool  c3_sched_engine_sync_acl_duration(c3_sched_engine_t *e,c3_sched_key_t k,uint32_t duration_hus)
+{
+ if(!e||e->fault||!c3_sched_engine_valid(e)||duration_hus<625u||duration_hus>400000u||
+    k.generation!=e->bridge.events.generation||!k.id)return false;
+ c3_sched_engine_record_t *r=record(e,k);
+ c3_sched_event_t *ev=NULL;
+ for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++) {
+  if(e->bridge.events.events[i].used&&keyeq(e->bridge.events.events[i].key,k)){ev=&e->bridge.events.events[i];break;}
+ }
+ if(!r||!ev||r->admission.family!=C3_SCHED_ACL||ev->uncertain||!(ev->owners&C3_SCHED_OWNER_ARBITER))return false;
+ c3_iso_shadow_calendar_t *c=&e->bridge.calendar;
+ c3_iso_shadow_node_t *node=NULL;
+ bool in_pending=false;unsigned idx=0;
+ for(unsigned i=0;i<c->count;i++) {
+  if(c->pending[i].id==k.id){node=&c->pending[i];in_pending=true;idx=i;break;}
+ }
+ if(!node) {
+  for(unsigned i=0;i<c->cancel_count;i++) {
+   if(c->canceled[i].id==k.id){node=&c->canceled[i];break;}
+  }
+ }
+ if(!node&&c->event_live&&c->arbiter_owned&&c->active.id==k.id)node=&c->active;
+ if(!node)return false;
+ uint32_t old_dur=r->current.duration_hus;
+ r->current.duration_hus=duration_hus;
+ ev->timing.duration_hus=duration_hus;
+ node->request.duration_hus=duration_hus;
+ bool ok=true;
+ if(in_pending) {
+  c3_iso_native_relation_t rel;
+  if(idx>0&&(!c3_iso_scheduler_native_conflict(&c->pending[idx-1].request,&c->pending[idx].request,&rel)||rel!=C3_ISO_REL_BEFORE))ok=false;
+  if(ok&&idx+1<c->count&&(!c3_iso_scheduler_native_conflict(&c->pending[idx].request,&c->pending[idx+1].request,&rel)||rel!=C3_ISO_REL_BEFORE))ok=false;
+  if(ok) {
+   uint64_t a=c->pending[idx].request.start_hus,b0=c->pending[0].request.start_hus;
+   uint64_t dist=a>=b0?a-b0:C3_ISO_SCHED_WRAP-(b0-a);
+   if(dist+duration_hus>=C3_ISO_SCHED_WRAP/2u)ok=false;
+  }
+ }
+ if(ok&&!c3_sched_engine_valid(e))ok=false;
+ if(!ok) {
+  r->current.duration_hus=old_dur;
+  ev->timing.duration_hus=old_dur;
+  node->request.duration_hus=old_dur;
+  return false;
+ }
+ return true;
+}
 C3_SCHED_RT bool  c3_sched_engine_pop(c3_sched_engine_t *e,c3_sched_program_lease_t lease,c3_queue_retirement_t a,c3_queue_retirement_t b)
 {
  if(e&&e->frame.live)return false;

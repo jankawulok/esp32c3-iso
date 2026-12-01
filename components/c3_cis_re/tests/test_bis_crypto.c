@@ -1,4 +1,7 @@
 #include "c3_bis_crypto.h"
+#include <tinycrypt/aes.h>
+#include <tinycrypt/ccm_mode.h>
+#include <tinycrypt/constants.h>
 #include <assert.h>
 #include <string.h>
 static const uint8_t code[16]={0x42,0xc3,0xb8,0x72,0x6e,0x65,0x20,0x48,0x6f,0x75,0x73,0x65,0x00,0x00,0x00,0x00};
@@ -40,6 +43,53 @@ int main(void)
  uint8_t wrong[16];memcpy(wrong,code,16);wrong[0]^=1;
  assert(c3_bis_crypto_init(&ctx,wrong,&security,0x61f370e9));
  assert(!c3_bis_crypto_decrypt(&ctx,UINT64_C(0x123456789a),0,cipher,sizeof cipher,out,sizeof out,&length));
+
+ /* Differential test against TinyCrypt CCM across block boundaries and LC3 frame sizes. */
+ assert(c3_bis_crypto_init(&ctx,code,&security,0x61f370e9));
+ static const unsigned sizes[]={1u,15u,16u,17u,31u,32u,33u,100u,120u,200u};
+ struct tc_aes_key_sched_struct ref_aes;
+ assert(tc_aes128_set_encrypt_key(&ref_aes,expected_key)==TC_CRYPTO_SUCCESS);
+ for(unsigned si=0;si<sizeof(sizes)/sizeof(sizes[0]);++si) {
+  unsigned plen=sizes[si];
+  uint64_t ctr=UINT64_C(0x1020304000)+si;
+  uint8_t header=0x3du; /* AAD bits = 0x01; upper CSSN/CSTF bits excluded */
+  uint8_t aad=header&0xc3u;
+  uint8_t nonce[13];
+  for(unsigned i=0;i<5;++i) nonce[i]=(uint8_t)(ctr>>(8*i));
+  nonce[4]|=0x80u;
+  memcpy(nonce+5,ctx.iv,8);
+  uint8_t plain_in[200],ref_cipher[204];
+  for(unsigned i=0;i<plen;++i) plain_in[i]=(uint8_t)((i*37u+si)^0x5au);
+  struct tc_ccm_mode_struct ref_ccm;
+  assert(tc_ccm_config(&ref_ccm,&ref_aes,nonce,13,4)==TC_CRYPTO_SUCCESS);
+  assert(tc_ccm_generation_encryption(ref_cipher,plen+4u,&aad,1u,plain_in,plen,&ref_ccm)==TC_CRYPTO_SUCCESS);
+
+  memset(out,0,sizeof out);length=0;
+  assert(c3_bis_crypto_decrypt(&ctx,ctr,header,ref_cipher,plen+4u,out,sizeof out,&length));
+  assert(length==plen && !memcmp(out,plain_in,plen));
+  for(unsigned i=0;i<sizeof ctx.scratch;++i) assert(ctx.scratch[i]==0);
+
+  /* Flip 1 bit in payload -> fail closed. */
+  ref_cipher[0]^=1u;
+  memset(out,0x5a,sizeof out);length=777;
+  assert(!c3_bis_crypto_decrypt(&ctx,ctr,header,ref_cipher,plen+4u,out,sizeof out,&length));
+  assert(length==777 && out[0]==0x5a);
+  for(unsigned i=0;i<sizeof ctx.scratch;++i) assert(ctx.scratch[i]==0);
+  ref_cipher[0]^=1u;
+
+  /* Flip 1 bit in MIC -> fail closed. */
+  ref_cipher[plen+3u]^=1u;
+  assert(!c3_bis_crypto_decrypt(&ctx,ctr,header,ref_cipher,plen+4u,out,sizeof out,&length));
+  assert(length==777 && out[0]==0x5a);
+  for(unsigned i=0;i<sizeof ctx.scratch;++i) assert(ctx.scratch[i]==0);
+  ref_cipher[plen+3u]^=1u;
+
+  /* Changed AAD -> fail closed. */
+  assert(!c3_bis_crypto_decrypt(&ctx,ctr,(uint8_t)(header^1u),ref_cipher,plen+4u,out,sizeof out,&length));
+  assert(length==777 && out[0]==0x5a);
+  for(unsigned i=0;i<sizeof ctx.scratch;++i) assert(ctx.scratch[i]==0);
+ }
+
  c3_bis_crypto_clear(&ctx);assert(!ctx.ready);
  assert(!c3_bis_crypto_decrypt(&ctx,0,0,cipher,sizeof cipher,out,sizeof out,&length));
  assert(c3_biginfo_security_decode(wire,33,&info,&security)==C3_BIGINFO_OK && !security.encrypted);

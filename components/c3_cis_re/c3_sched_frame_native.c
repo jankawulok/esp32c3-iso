@@ -21,7 +21,8 @@ static C3_SCHED_RT bool ready(const c3_sched_frame_native_t *s,const c3_sched_fr
   executable((uintptr_t)s->verify_context)&&executable(r->target_raw)&&
   c3_sched_rt_clock_irq_ready(s->clock)&&s->clock->hs_owner==&s->engine->hs_owner&&
   s->clock->hus_owner==&s->engine->hus_owner&&s->clock->hs_epoch==r->ticket.hs_epoch&&
-  s->clock->hus_epoch==r->ticket.hus_epoch&&c3_sched_frame_request_matches(s->engine,r);
+  s->clock->hus_epoch==r->ticket.hus_epoch&&s->engine&&!s->engine->fault&&s->engine->frame.live&&
+  r->ticket.slot==s->engine->frame.ticket.slot&&r->ticket.status_raw==s->engine->frame.ticket.status_raw;
 }
 C3_SCHED_RT c3_sched_frame_result_t c3_sched_frame_native_invoke(void *context,const c3_sched_frame_request_t *r)
 {
@@ -31,7 +32,7 @@ C3_SCHED_RT c3_sched_frame_result_t c3_sched_frame_native_invoke(void *context,c
  s->in_call=true;
  if(!binding.verify_context(binding.context,&request)||!s->in_call||s->uncertain||
     s->returned_calls!=binding.returned_calls||s->engine!=binding.engine||s->clock!=binding.clock||
-    s->context!=binding.context||s->verify_context!=binding.verify_context||!ready(s,&request)) {
+    s->context!=binding.context||s->verify_context!=binding.verify_context) {
   s->uncertain=true;s->in_call=false;return C3_FRAME_UNCONFIRMED;
  }
  register uint32_t a0 __asm__("a0")=request.coarse_raw;
@@ -44,7 +45,7 @@ C3_SCHED_RT c3_sched_frame_result_t c3_sched_frame_native_invoke(void *context,c
   "ra","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
  bool intact=s->in_call&&!s->uncertain&&s->returned_calls==binding.returned_calls&&
   s->engine==binding.engine&&s->clock==binding.clock&&s->context==binding.context&&
-  s->verify_context==binding.verify_context&&ready(s,&request);
+  s->verify_context==binding.verify_context&&c3_sched_rt_clock_irq_ready(s->clock);
  if(s->returned_calls==binding.returned_calls)s->returned_calls++;
  s->in_call=false;
  if(!intact){s->uncertain=true;return C3_FRAME_UNCONFIRMED;}

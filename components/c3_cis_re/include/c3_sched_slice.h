@@ -17,6 +17,7 @@ typedef struct {uint32_t deadline_raw;uint16_t max_hus;bool scan_restart;} c3_sc
  * source symbol name. Imported raw values remain data, never live native state. */
 bool c3_sched_slice_init(c3_sched_slice_t *,uint32_t generation,uint8_t configured_rows,uint16_t max_hus);
 bool c3_sched_slice_import(const void *stable_env,size_t,uint32_t generation,uint8_t configured_rows,c3_sched_slice_t *);
+bool c3_sched_slice_valid(const c3_sched_slice_t *);
 bool c3_sched_slice_compute(const c3_sched_slice_t *,c3_sched_slice_result_t *);
 /* Serialized task/offline component operations, atomic refusal and no callbacks,
  * MMIO, native pointers or allocation. Supported bg IDs0..7, fg type2,

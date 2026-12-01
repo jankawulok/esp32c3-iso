@@ -10,6 +10,9 @@ static C3_SCHED_RT uint32_t  get32(const uint8_t *p)
 static C3_SCHED_RT uint16_t  get16(const uint8_t *p){return (uint16_t)p[0]|((uint16_t)p[1]<<8);}
 static C3_SCHED_RT c3_sched_slice_result_t  calculate(const c3_sched_slice_t *s)
 {
+ if(!s->periodic_mask) {
+  return (c3_sched_slice_result_t){.deadline_raw=s->foreground_raw,.max_hus=s->max_hus,.scan_restart=false};
+ }
  uint16_t min_slots=UINT16_MAX;
  for(unsigned i=0;i<s->configured_rows;i++)if(s->periodic_mask&(1u<<i)) {
   uint32_t period=s->rows[i].period_raw;
@@ -42,6 +45,7 @@ C3_SCHED_RT bool  c3_sched_slice_import(const void *raw,size_t n,uint32_t g,uint
  if(!valid(&r))return false;
  *out=r;return true;
 }
+C3_SCHED_RT bool  c3_sched_slice_valid(const c3_sched_slice_t *s){return valid(s);}
 C3_SCHED_RT bool  c3_sched_slice_compute(const c3_sched_slice_t *s,c3_sched_slice_result_t *out)
 {if(!valid(s)||!out||overlap(s,sizeof *s,out,sizeof *out))return false;*out=calculate(s);return true;}
 C3_SCHED_RT bool  c3_sched_slice_background(c3_sched_slice_t *s,uint8_t id,bool add,c3_sched_slice_result_t *out)

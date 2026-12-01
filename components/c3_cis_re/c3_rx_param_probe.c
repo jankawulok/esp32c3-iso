@@ -1,4 +1,6 @@
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
 #include "c3_sched_runtime_native.h"
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_RX
@@ -714,7 +716,17 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
 #if C3_CIS_RE_RX_GROUP_PAIR
         uint8_t before_outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
 #endif
-#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+#if C3_CIS_RE_RT_SCHED
+        if (guarded) {
+            if (!c3_rt_sched_prog_push((void *)descriptor)) {
+                c3_radio_callback_probe_commit(false, descriptor);
+                portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
+                ++s_unowned_program_blocked;
+                return 0u;
+            }
+            result = 0;
+        } else
+#elif C3_CIS_RE_SCHED_PROGRAM_GUARD
         if (guarded) {
             c3_sched_guard_push_result_t receipt =
                 c3_sched_program_guard_submit((void *)descriptor);
@@ -729,7 +741,11 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
         } else
 #endif
         {
+#if C3_CIS_RE_RT_SCHED
+            result = c3_rt_sched_prog_push((void *)descriptor) ? 0u : UINTPTR_MAX;
+#else
             result = __real_r_sch_prog_push(descriptor);
+#endif
         }
         uint8_t after = *(volatile uint8_t *)(sch_prog_env + 257u);
         s_last_job_published = after == ((before + 1u) & 15u);
@@ -915,7 +931,9 @@ IRAM_ATTR uintptr_t __wrap_r_sch_prog_end_isr_hack(uintptr_t raw)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
     if(controller_rx_ticket)c3_acl_epoch_transition_begin();
 #endif
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    uintptr_t result=c3_rt_sched_prog_end() ? 0u : UINTPTR_MAX;
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     /* The replacement entry is void. The queue receipt, not a0, proves retirement. */
     uintptr_t result=c3_sched_runtime_native_finish_dispatch(C3_FINISH_END) ? 0u : UINTPTR_MAX;
 #else
@@ -1061,7 +1079,11 @@ void IRAM_ATTR __wrap_r_sch_prog_et_state_reset(void)
             record[5]=c3_radio_callback_probe_queue_token(a[1],a[2]);
         }
     }
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    if (!c3_rt_sched_reconcile()) {
+        __builtin_trap();
+    }
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES && !C3_CIS_RE_RT_SCHED
     if (!c3_sched_runtime_native_reconcile()) {
         __builtin_trap();
     }
@@ -1151,7 +1173,9 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_skip_isr(uintptr_t raw)
                 ((uint32_t)*(volatile const uint16_t *)(hw+16u*next+12u)<<16);
         }
     }
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    uintptr_t result=c3_rt_sched_prog_skip() ? 0u : UINTPTR_MAX;
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     /* The replacement entry is void. The queue receipt, not a0, proves retirement. */
     uintptr_t result=c3_sched_runtime_native_finish_dispatch(C3_FINISH_SKIP) ? 0u : UINTPTR_MAX;
 #else
@@ -2063,12 +2087,16 @@ void c3_rx_param_probe_insert_log(void)
     }
 }
 #endif
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
 #include "c3_sched_insert_native.h"
 #endif
 static uintptr_t IRAM_ATTR dispatch_observed_insert(uintptr_t candidate)
 {
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    return c3_rt_sched_insert(candidate);
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     return c3_sched_insert_native_dispatch((uint32_t)candidate);
 #else
     return __real_r_sch_arb_insert(candidate);

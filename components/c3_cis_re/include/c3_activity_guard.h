@@ -25,6 +25,13 @@ bool c3_activity_guard_acl_radio_ready(void);
 bool c3_activity_guard_claim_acl_radio(void);
 bool c3_activity_guard_abort_acl_unstarted(void);
 #endif
+#if C3_CIS_RE_STANDALONE_STREAM
+bool c3_activity_guard_acquire_standalone(const uint8_t activities[7]);
+bool c3_activity_guard_release_standalone(void);
+bool c3_activity_guard_standalone_active(void);
+bool c3_activity_guard_standalone_owned(void);
+bool c3_activity_guard_standalone_slots_free(void);
+#endif
 #if C3_CIS_RE_ACTIVITY_ALLOC_GUARD
 /* Conservative internal experiment: deny NEW allocations through native IP+1196
  * while BIS backing is owned. No native busy-state value is invented. Does not

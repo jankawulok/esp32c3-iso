@@ -90,6 +90,8 @@ C3_SCHED_RT bool c3_sched_entry_native_transfer_irq(c3_sched_dispatch_t *d,const
  c3_sched_dispatch_ticket_t t,const c3_sched_rt_clock_t *c)
 {(void)d;(void)e;(void)t;(void)c;return false;}
 #endif
+C3_SCHED_RT bool c3_sched_entry_native_has_pending(void)
+{return mailbox.pending!=0u;}
 
 #else
 bool c3_sched_entry_native_targets(c3_sched_entry_targets_t *out){(void)out;return false;}
@@ -104,4 +106,5 @@ bool c3_sched_entry_native_transfer(c3_sched_dispatch_t *d,const c3_sched_engine
 C3_SCHED_RT bool c3_sched_entry_native_transfer_irq(c3_sched_dispatch_t *d,const c3_sched_engine_t *e,
  c3_sched_dispatch_ticket_t t,const c3_sched_rt_clock_t *c)
 {(void)d;(void)e;(void)t;(void)c;return false;}
+C3_SCHED_RT bool c3_sched_entry_native_has_pending(void){return false;}
 #endif

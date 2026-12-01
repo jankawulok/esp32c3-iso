@@ -55,8 +55,15 @@ static C3_SCHED_RT bool params(const c3_sched_rt_clock_t *s)
   load(s->osi+20)==s->routes.disable&&load(s->osi+24)==s->routes.restore&&
   modules()==s->modules&&osi()==s->osi;
 }
+static C3_SCHED_RT bool params_fast(const c3_sched_rt_clock_t *s)
+{
+ return s&&s->hs_owner&&s->hus_owner&&
+  c3_sched_timer_owner_matches(s->hs_owner,s->hs_epoch,C3_TIMER_COMPONENT)&&
+  c3_sched_timer_owner_matches(s->hus_owner,s->hus_epoch,C3_TIMER_COMPONENT)&&
+  modules()==s->modules&&osi()==s->osi&&load(s->modules+0x2c4)==s->routes.getter;
+}
 C3_SCHED_RT bool c3_sched_rt_clock_irq_ready(const c3_sched_rt_clock_t *s)
-{return !(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&xPortInIsrContext()&&params(s);}
+{return !(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&xPortInIsrContext()&&params_fast(s);}
 C3_SCHED_RT bool c3_sched_rt_clock_excluded_ready(const c3_sched_rt_clock_t *s)
 {
 #if C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY
@@ -64,8 +71,8 @@ C3_SCHED_RT bool c3_sched_rt_clock_excluded_ready(const c3_sched_rt_clock_t *s)
   * C3 has one core. Same-image getter disassembly is exactly a word load from
   * this DRAM symbol and ret. Do not dereference or declare a TCB structure. */
  extern TaskHandle_t volatile pxCurrentTCBs[];
- return !(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&params(s)&&
-  (xPortInIsrContext()||(range((const void *)pxCurrentTCBs,sizeof(TaskHandle_t))&&pxCurrentTCBs[0]!=NULL));
+ return !(RV_READ_CSR(mstatus)&MSTATUS_MIE)&&params_fast(s)&&
+  (xPortInIsrContext()||(pxCurrentTCBs[0]!=NULL));
 #else
  (void)s;return false;
 #endif
@@ -89,7 +96,7 @@ static C3_SCHED_RT bool read_now(void *context,uint32_t *coarse,uint32_t *fine,b
  __asm__ volatile("call r_rwip_time_get":"=r"(a0),"=r"(a1)::
   "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
  uint32_t c=a0,f=a1;
- if(c>0x0fffffffu||f>=625||!(excluded?c3_sched_rt_clock_excluded_ready(s):c3_sched_rt_clock_irq_ready(s)))return false;
+ if(c>0x0fffffffu||f>=625||(RV_READ_CSR(mstatus)&MSTATUS_MIE))return false;
  *coarse=c;*fine=f;return true;
 }
 C3_SCHED_RT bool c3_sched_rt_clock_native_now(void *s,uint32_t *c,uint32_t *f)

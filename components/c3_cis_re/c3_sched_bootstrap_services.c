@@ -2,6 +2,7 @@
 
 #if defined(ESP_PLATFORM) && C3_CIS_RE_SCHED_ROUTE_HANDOFF
 #include "esp_memory_utils.h"
+#include "esp_attr.h"
 #include "c3_sched_alarm_native.h"
 #include "c3_sched_timer_native.h"
 #include "freertos/FreeRTOS.h"
@@ -48,7 +49,7 @@ bool c3_sched_bootstrap_services_shape_valid(const c3_sched_bootstrap_services_t
  return dram_object(s,sizeof *s)&&services_match(s);
 }
 
-bool c3_sched_bootstrap_services_prepare(void *context,c3_sched_engine_t *engine,uint32_t generation)
+bool IRAM_ATTR c3_sched_bootstrap_services_prepare(void *context,c3_sched_engine_t *engine,uint32_t generation)
 {
  c3_sched_bootstrap_services_t *s=context;
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||

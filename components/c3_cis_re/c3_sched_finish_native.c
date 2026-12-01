@@ -23,6 +23,8 @@ C3_SCHED_RT bool c3_sched_finish_native_ready(const c3_sched_finish_native_io_t 
 }
 static C3_SCHED_RT bool capture(void *context,c3_sched_program_capture_image_t *out)
 {const c3_sched_finish_native_io_t *io=context;return c3_sched_program_capture_native_read(io->capture,out);}
+static C3_SCHED_RT bool capture_software(void *context,c3_sched_program_snapshot_t *out)
+{const c3_sched_finish_native_io_t *io=context;return c3_sched_program_capture_native_read_software(io->capture,out);}
 static C3_SCHED_RT c3_sched_frame_result_t invoke(void *context,const c3_sched_frame_request_t *r)
 {const c3_sched_finish_native_io_t *io=context;return c3_sched_frame_native_invoke(io->callback,r);}
 static C3_SCHED_RT bool commit(void *context,const c3_sched_finish_plan_t *p)
@@ -36,7 +38,7 @@ C3_SCHED_RT c3_sched_finish_result_t c3_sched_finish_native_run(c3_sched_finish_
     overlap(s,sizeof *s,io,sizeof *io)||overlap(s,sizeof *s,io->capture,sizeof *io->capture)||
     overlap(s,sizeof *s,io->callback,sizeof *io->callback)||
     overlap(s,sizeof *s,io->callback->clock,sizeof *io->callback->clock))return C3_FINISH_REFUSED;
- c3_sched_finish_driver_t d={(void *)io,capture,invoke,commit,idle};
+ c3_sched_finish_driver_t d={(void *)io,capture,invoke,commit,idle,capture_software};
  return c3_sched_finish_run(s,e,kind,&d);
 }
 #else

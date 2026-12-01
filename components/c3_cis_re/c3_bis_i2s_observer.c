@@ -5,7 +5,10 @@
 #include "esp_attr.h"
 #include <stdatomic.h>
 #include <stdint.h>
-#define EVENTS 32u
+#ifndef C3_CIS_RE_LEAN_BUILD
+#define C3_CIS_RE_LEAN_BUILD 0
+#endif
+#define EVENTS (C3_CIS_RE_LEAN_BUILD ? 16u : 32u)
 /* Multi-producer record publication is serialized briefly. The ISR only
  * publishes EOF; all ownership/model processing runs in the output task. */
 typedef struct {

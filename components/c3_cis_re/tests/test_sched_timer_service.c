@@ -4,10 +4,17 @@
 #include <string.h>
 typedef struct {
  c3_sched_bridge_t b,w;c3_sched_timer_owner_t owner;c3_sched_timer_command_t cmd;
- c3_sched_timer_service_t io;unsigned mode,sets,reads,clocks;uint32_t now_c; c3_iso_timer_target_t target;
+ c3_sched_timer_service_t io;unsigned mode,sets,reads,clocks;uint32_t now_c,now_f,now2_c,now2_f;
+ bool use_now2;c3_iso_timer_target_t target;
 } fixture_t;
 static bool now(void *ctx,uint32_t *c,uint32_t *f)
-{fixture_t *x=ctx;x->clocks++;if(x->mode==8)return true;*c=(x->mode==4&&x->clocks>1)?30:x->now_c;*f=0;return x->mode!=5;}
+{
+ fixture_t *x=ctx;x->clocks++;if(x->mode==8)return true;
+ if(x->use_now2&&x->clocks>1){*c=x->now2_c;*f=x->now2_f;}
+ else if(x->mode==4&&x->clocks>1){*c=30;*f=0;}
+ else{*c=x->now_c;*f=x->now_f;}
+ return x->mode!=5;
+}
 static bool set(void *ctx,c3_iso_timer_target_t t)
 {
  fixture_t *x=ctx;x->sets++;x->target=t;
@@ -82,5 +89,35 @@ int main(void)
   assert(c3_sched_bridge_cancel_dispatch(&during.b,C3_SCHED_CANCEL_COMPLETE,callback,NULL,&during.w));
   assert(c3_sched_bridge_cancel_dispatch(&during.b,C3_SCHED_CANCEL_END,(c3_sched_key_t){0},NULL,&during.w));
  }
- puts("timer service: PASS (enable/disable, partial/failed write, readback, stale time/revision, reentry, sticky fault)");
+ {
+  /* DUE head clamps target to now1 + 400 hus (matching ROM r_sch_arb_prog_timer). */
+  fixture_t due;init(&due,true);
+  due.now_c=30;due.now_f=0;due.use_now2=true;due.now2_c=30;due.now2_f=10;
+  assert(c3_sched_timer_service_apply(&due.b,&due.owner,1,2,&due.cmd,&due.io,&out)==C3_TIMER_COMMAND_CONFIRMED);
+  assert(out.coarse==30&&out.fine==400&&!due.owner.uncertain&&!due.cmd.uncertain);
+
+  /* LATE head also clamps target to now1 + 400 hus across half-slot wrap. */
+  fixture_t late;init(&late,true);
+  late.now_c=32;late.now_f=500;late.use_now2=true;late.now2_c=33;late.now2_f=50;
+  assert(c3_sched_timer_service_apply(&late.b,&late.owner,1,2,&late.cmd,&late.io,&out)==C3_TIMER_COMMAND_CONFIRMED);
+  assert(out.coarse==33&&out.fine==275&&!late.owner.uncertain&&!late.cmd.uncertain);
+
+  /* If clock advances past the clamped target before post-write verification, fault. */
+  fixture_t stalled;init(&stalled,true);
+  stalled.now_c=32;stalled.now_f=500;stalled.use_now2=true;stalled.now2_c=33;stalled.now2_f=275;
+  c3_iso_timer_target_t saved_out={77,88};out=saved_out;
+  assert(c3_sched_timer_service_apply(&stalled.b,&stalled.owner,1,2,&stalled.cmd,&stalled.io,&out)==C3_TIMER_COMMAND_UNKNOWN);
+  assert(!memcmp(&out,&saved_out,sizeof out)&&stalled.owner.uncertain&&stalled.cmd.uncertain);
+
+  /* WAIT head crossing early_c into DUE during set+read still confirms when target > now2. */
+  fixture_t cross;init(&cross,true);
+  cross.now_c=28;cross.now_f=600;cross.use_now2=true;cross.now2_c=29;cross.now2_f=10;
+  assert(c3_sched_timer_service_apply(&cross.b,&cross.owner,1,2,&cross.cmd,&cross.io,&out)==C3_TIMER_COMMAND_CONFIRMED);
+  assert(out.coarse==30&&out.fine==0&&!cross.owner.uncertain&&!cross.cmd.uncertain);
+
+  /* Uncertain calendar refuses before HW access. */
+  fixture_t unc;init(&unc,true);unc.b.calendar.uncertain=true;
+  assert(c3_sched_timer_service_apply(&unc.b,&unc.owner,1,2,&unc.cmd,&unc.io,&out)==C3_TIMER_COMMAND_REFUSED&&unc.sets==0);
+ }
+ puts("timer service: PASS (enable/disable, partial/failed write, readback, stale time/revision, reentry, sticky fault, DUE/LATE clamp)");
 }

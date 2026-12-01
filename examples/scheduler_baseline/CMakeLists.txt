@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 option(C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT "Link native installer and test pre-store refusal" OFF)
-if(C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT)
+option(C3_SAMPLE_SCHED_LIVE_NO_RADIO "Take live replacement-scheduler timer ownership for one no-radio event and retire cleanly" OFF)
+option(C3_SAMPLE_SCHED_LIVE_ACL "Take live replacement-scheduler ownership for connectable advertising, peripheral ACL, GATT traffic, and clean retirement" OFF)
+if(C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT OR C3_SAMPLE_SCHED_LIVE_NO_RADIO OR C3_SAMPLE_SCHED_LIVE_ACL)
     list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"
         "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.exclusion")
 endif()

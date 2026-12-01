@@ -3,7 +3,11 @@
 #endif
 #include "c3_rx_ring_probe.h"
 #include "c3_split_radio.h"
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#else
 #include "c3_sched_program_guard.h"
+#endif
 #include "c3_radio_callback_probe.h"
 #include "c3_radio_jobs.h"
 #include "c3_radio_group.h"
@@ -760,20 +764,29 @@ static bool IRAM_ATTR publish_tail_job(unsigned job)
 #if C3_CIS_RE_RX_SUBMIT_TRACE
     c3_rx_param_probe_submit_begin(program, token);
 #endif
-#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+#if C3_CIS_RE_RT_SCHED
+    bool guard = !c3_rt_sched_prog_push(program);
+#elif C3_CIS_RE_SCHED_PROGRAM_GUARD
     c3_sched_guard_push_result_t guard = c3_sched_program_guard_submit(program);
     if (guard == C3_SCHED_PUSH_UNBOUND)
 #endif
+#if !C3_CIS_RE_RT_SCHED
     {
         register uintptr_t av0 __asm__("a0") = (uintptr_t)program;
         __asm__ volatile("call __real_r_sch_prog_push" : "+r"(av0) : :
                          "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
                          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
     }
+#endif
 #if C3_CIS_RE_RX_SUBMIT_TRACE
     c3_rx_param_probe_submit_end();
 #endif
-#if C3_CIS_RE_SCHED_PROGRAM_GUARD
+#if C3_CIS_RE_RT_SCHED
+    if (guard) {
+        ++s_group_bad;
+        return false;
+    }
+#elif C3_CIS_RE_SCHED_PROGRAM_GUARD
     if (guard == C3_SCHED_PUSH_REFUSED) {
         ++s_group_bad;
         return false;
@@ -901,14 +914,18 @@ void IRAM_ATTR c3_radio_callback_probe_claim(uint8_t cursor, uint8_t activity)
     else ++s_retire_bad;
 }
 
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
 #include "c3_sched_remove_native.h"
 #endif
 static uintptr_t IRAM_ATTR c3_epoch_r_sch_arb_remove_body(uintptr_t object, uintptr_t mode)
 {
     bool observed = s_in_callback && object == (uintptr_t)lld_test_env && mode == 1u;
     uintptr_t active_before = observed ? *(volatile uint32_t *)(sch_arb_env + 8u) : 0u;
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    const uintptr_t av0 = c3_rt_sched_remove(object, (uint32_t)mode);
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     const uintptr_t av0 = c3_sched_remove_native_dispatch((uint32_t)object, (uint32_t)mode);
 #else
     register uintptr_t av0 __asm__("a0") = object;

@@ -163,7 +163,9 @@ static void observation_log(void)
 static DRAM_ATTR unsigned s_payload_capacity = 64u;
 static DRAM_ATTR unsigned s_native_payload_capacity;
 extern uintptr_t *r_plf_funcs_p;
-#if C3_CIS_RE_RX_GROUP_TRIPLE
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+#define DTM_RECORD_CAPACITY 2u
+#elif C3_CIS_RE_RX_GROUP_TRIPLE
 /* Three arrivals per event need headroom for the observed15ms task delay.
  * Static eight-entry ring; default payload copy limit is C3_BIS_SDU_BYTES; wire storage also reserves MIC. */
 #define DTM_RECORD_CAPACITY 8u

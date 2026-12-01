@@ -3,7 +3,16 @@
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
 static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
-{const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;}
+{
+ if(!(((uintptr_t)a|(uintptr_t)b)&3u)) {
+  const uint32_t *wa=a,*wb=b;size_t words=n/4u,tail=n&3u;
+  for(size_t i=0;i<words;i++)if(wa[i]!=wb[i])return false;
+  const uint8_t *xa=(const uint8_t *)a+(n-tail),*xb=(const uint8_t *)b+(n-tail);
+  for(size_t i=0;i<tail;i++)if(xa[i]!=xb[i])return false;
+  return true;
+ }
+ const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
+}
 C3_SCHED_RT bool c3_sched_finish_plan_valid(const c3_sched_finish_plan_t *p)
 {
  if(!p||p->slot>=16)return false;
@@ -53,11 +62,21 @@ C3_SCHED_RT bool c3_sched_finish_apply_owned(const c3_sched_finish_plan_t *p,c3_
 }
 static C3_SCHED_RT c3_sched_finish_result_t fault(c3_sched_finish_t *s)
 {s->uncertain=true;s->busy=false;s->engine->fault=true;s->engine->hs_owner.uncertain=true;s->engine->hus_owner.uncertain=true;return C3_FINISH_UNCONFIRMED;}
+static C3_SCHED_RT bool take_software(c3_sched_finish_t *s)
+{
+ bool ok=s->driver.capture_software
+  ?s->driver.capture_software(s->driver.context,&s->image.software)
+  :s->driver.capture(s->driver.context,&s->image);
+ return ok&&c3_sched_engine_program_matches(s->engine,&s->image.software);
+}
 static C3_SCHED_RT bool capture(void *context,c3_sched_program_snapshot_t *out,bool *exclusive)
 {
  c3_sched_finish_t *s=context;
- if(!s->busy||s->uncertain||!s->driver.capture(s->driver.context,&s->image)||
-    !c3_sched_engine_program_matches(s->engine,&s->image.software))return false;
+ if(!s->busy||s->uncertain)return false;
+ bool ok=s->driver.capture_software
+  ?s->driver.capture_software(s->driver.context,&s->image.software)
+  :s->driver.capture(s->driver.context,&s->image);
+ if(!ok)return false;
  *out=s->image.software;*exclusive=true;return true;
 }
 static C3_SCHED_RT c3_sched_frame_result_t invoke(void *context,const c3_sched_frame_request_t *r)
@@ -74,7 +93,10 @@ static C3_SCHED_RT bool retire(c3_sched_finish_t *s)
  c3_sched_frame_driver_t d={s,capture,invoke};
  if(s->completed==UINT32_MAX||c3_sched_frame_run(&s->frame,s->engine,s->plan.slot,s->plan.status,&d)!=C3_FRAME_RETURNED||
     !equal(&s->image.software,&s->plan.before,sizeof s->plan.before)||
-    !s->driver.commit(s->driver.context,&s->plan)||!s->driver.capture(s->driver.context,&s->image)||
+    !s->driver.commit(s->driver.context,&s->plan)||
+    !(s->driver.capture_software
+      ?s->driver.capture_software(s->driver.context,&s->image.software)
+      :s->driver.capture(s->driver.context,&s->image))||
     !equal(&s->image.software,&s->plan.after,sizeof s->plan.after)||
     c3_sched_frame_retire(&s->frame,s->engine,&s->image.software,s->plan.control,true)!=C3_FRAME_RETURNED)return false;
  s->completed++;return true;
@@ -106,7 +128,7 @@ C3_SCHED_RT c3_sched_finish_result_t c3_sched_finish_run(c3_sched_finish_t *s,c3
    if(cursor==s->image.software.raw[257]) {
     if(s->image.software.raw[258]==1&&s->image.software.raw[257]!=((s->image.software.raw[256]+1u)&15u)) {
      if(!c3_sched_finish_plan(&s->image,C3_FINISH_NORMALIZE,cursor,&s->plan)||
-        !s->driver.commit(s->driver.context,&s->plan)||!take(s)||
+        !s->driver.commit(s->driver.context,&s->plan)||!take_software(s)||
         !equal(&s->image.software,&s->plan.after,sizeof s->plan.after))return fault(s);
     }
     s->busy=false;return C3_FINISH_SCAN_DONE;
@@ -119,7 +141,7 @@ C3_SCHED_RT c3_sched_finish_result_t c3_sched_finish_run(c3_sched_finish_t *s,c3
    cursor=(cursor+1u)&15u;
   }
  }
- if(!take(s))return fault(s);
+ if(!take_software(s))return fault(s);
  if(!s->image.software.raw[258]&&!s->driver.idle(s->driver.context))return fault(s);
  s->busy=false;return C3_FINISH_RETIRED;
 }

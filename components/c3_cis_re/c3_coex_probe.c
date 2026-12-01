@@ -244,20 +244,43 @@ bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *tim
 #endif
 
 #if C3_CIS_RE_ACL_BACKING_STAGE_PROBE || C3_CIS_RE_ACL_CONTROLLER_STAGE
+#include "esp_attr.h"
 #include "c3_rx_backing_plan.h"
 #include "esp_log.h"
 #include "c3_start_values.h"
-static struct {
+#if C3_CIS_RE_HW_DEBUG_GUARD
+#include "c3_hw_debug.h"
+#endif
+static DRAM_ATTR struct {
     c3_backing_observation_t binding;
     uint16_t saved[7][45], expected[7][45], source[45], source_expected[45];
-    bool held;
+    uint16_t staged_rx_reset[3];
+    bool held, standalone;
 } stage;
+static bool backing_authorized_for(uint16_t handle)
+{
+#if C3_CIS_RE_STANDALONE_STREAM
+    if(handle==UINT16_MAX)return stage.standalone && c3_activity_guard_standalone_active();
+#endif
+    return c3_activity_guard_acl_constructor_authorized(handle);
+}
 /* Free native activity records are halfword aligned. Save the complete record
  * so identity/opaque-field changes are detected, while writes remain confined
  * to the fourteen previously qualified offsets. No scheduler/MMIO stores. */
 bool c3_coex_backing_stage(uint16_t handle,bool restore)
 {
     if(!backing_scope_owned() || restore!=stage.held)return false;
+#if C3_CIS_RE_HW_DEBUG_GUARD
+    if(restore) {
+        for(unsigned a=0u;a<2u;++a) {
+            c3_hw_debug_hit_t hit={0};
+            if(c3_hw_debug_area_poll(a,&hit,true))
+                ESP_LOGI("c3_hw_debug","area=%u fired=%u raw=%03" PRIx32 " pc=%08" PRIx32 " sp=%08" PRIx32,
+                    a,hit.fired,hit.raw_status,hit.pc,hit.sp);
+            (void)c3_hw_debug_area_disarm(a);
+        }
+    }
+#endif
     static c3_backing_observation_t fresh;
     if(!c3_coex_backing_observe(handle,acl_backing_ids,7u,&fresh) ||
        (restore && !c3_backing_observation_same(&stage.binding,&fresh,handle,acl_backing_ids,7u)))return false;
@@ -333,7 +356,10 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     if(valid) {
         /* Mark ownership before the first write. Failure thereafter retains
          * both the receipt and the allocator guard; never blindly overwrite. */
-        if(!restore){stage.binding=fresh;stage.held=true;}
+        if(!restore){
+            stage.binding=fresh;stage.held=true;
+            for(unsigned i=0;i<3u;++i)stage.staged_rx_reset[i]=patches[0].words[11u+i];
+        }
 #if C3_CIS_RE_ACL_TEMPLATE_STAGE_PROBE
         for(unsigned k=0;k<C3_RX_BACKING_WORDS;++k) {
             unsigned index=c3_rx_backing_offsets[k]/2u;
@@ -358,13 +384,189 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
         if(valid && restore)stage.held=false;
     }
     portEXIT_CRITICAL(&s_snapshot_mux);
+#if C3_CIS_RE_HW_DEBUG_GUARD
+    if(valid && !restore) {
+        uintptr_t r43=stage.binding.targets[0].address+86u;
+        uintptr_t r1=stage.binding.targets[1].address;
+        bool a0=c3_hw_debug_area_arm(0u,r43,r43+1u,false,true,false);
+        bool a1=c3_hw_debug_area_arm(1u,r1,r1+89u,false,true,false);
+        ESP_LOGI("c3_hw_debug","armed area0=%08" PRIxPTR "..%08" PRIxPTR "(%u) area1=%08" PRIxPTR "..%08" PRIxPTR "(%u)",
+            r43,r43+1u,a0,r1,r1+89u,a1);
+    }
+#endif
     return valid;
 }
+#if C3_CIS_RE_STANDALONE_STREAM
+bool c3_coex_backing_stage_standalone(bool restore)
+{
+    if(!c3_activity_guard_standalone_owned() || restore!=stage.held ||
+       (restore && !stage.standalone))return false;
+    c3_backing_observation_t init={0};
+    static c3_rx_backing_source_t source;
+    static c3_rx_backing_request_t requests[7];
+    static c3_rx_backing_patch_t patches[7];
+    uint8_t states[20];uint32_t manager=0u;
+    unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
+    if(!restore) {
+        if(count<9u || count>10u)return false;
+        for(unsigned i=0u;i<count;++i)if(states[i]!=0u)return false;
+        uintptr_t mapper=r_plf_funcs_p[188u/4u];
+        if(!mapper)return false;
+        uintptr_t src_addr=map_record(mapper,0x400u);
+        if(!internal(src_addr,90u) || (src_addr&1u))return false;
+        init.source=src_addr;init.before.count=(uint8_t)count;init.before.manager=manager;
+        for(unsigned j=0u;j<7u;++j) {
+            uintptr_t addr=map_record(mapper,0x400u+90u*acl_backing_ids[j]);
+            if(!internal(addr,90u) || (addr&1u))return false;
+            init.targets[j].activity=acl_backing_ids[j];init.targets[j].address=addr;
+        }
+        for(unsigned k=0u;k<45u;++k)stage.source[k]=((volatile const uint16_t *)src_addr)[k];
+        static c3_start_values_t values;
+        if(!c3_start_values_query(&values))return false;
+        static uint8_t projection[C3_RX_RECORD_BYTES];
+        if(!c3_rx_record_re_dtm_plan((const uint8_t *)stage.source,0u,
+            values.antenna_bit7,values.antenna_bit6,projection))return false;
+        for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
+            unsigned offset=c3_rx_backing_offsets[k];
+            source.words[k]=(uint16_t)(projection[offset]|((uint16_t)projection[offset+1u]<<8));
+        }
+        source.words[7]=(uint16_t)((source.words[7]&0xff00u)|values.power_index);
+        source.raw28=0u;
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+        source.words[8]=(1000u+37u)/2u;
+#endif
+        for(unsigned j=0u;j<7u;++j)requests[j]=(c3_rx_backing_request_t){
+            .access_address=0x61f370e9u+j*0x10000u,.crc_init=0x9d2301u+j,.channel=(uint8_t)(j+1u)};
+        if(!c3_rx_backing_group_plan(&source,requests,7u,patches))return false;
+    }
+    bool valid=true;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    uint8_t cur_states[20];uint32_t cur_manager=0u;
+    unsigned cur_count=c3_sync_probe_manager_snapshot(cur_states,&cur_manager);
+    if(!restore) {
+        valid=cur_count==count && cur_manager==manager;
+        for(unsigned i=0u;i<cur_count && valid;++i)if(cur_states[i]!=0u)valid=false;
+        for(unsigned j=0u;j<7u && valid;++j) {
+            volatile uint16_t *record=(volatile uint16_t *)init.targets[j].address;
+            init.targets[j].native_identity=record[1];
+            for(unsigned k=0u;k<45u;++k)stage.saved[j][k]=stage.expected[j][k]=record[k];
+        }
+        if(valid) {
+            stage.binding=init;stage.held=true;stage.standalone=true;
+            for(unsigned i=0u;i<3u;++i)stage.staged_rx_reset[i]=patches[0].words[11u+i];
+            for(unsigned j=0u;j<7u;++j) {
+                volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
+                for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
+                    unsigned index=c3_rx_backing_offsets[k]/2u;
+                    uint16_t value=patches[j].words[k];
+                    record[index]=value;stage.expected[j][index]=value;
+                }
+            }
+            for(unsigned j=0u;j<7u && valid;++j)
+                for(unsigned k=0u;k<45u && valid;++k)
+                    if(((volatile const uint16_t *)stage.binding.targets[j].address)[k]!=stage.expected[j][k])valid=false;
+        }
+    } else {
+        valid=cur_count==stage.binding.before.count && cur_manager==stage.binding.before.manager;
+        for(unsigned j=0u;j<7u && valid;++j) {
+            volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
+            if(cur_states[acl_backing_ids[j]]!=0u || record[1]!=stage.binding.targets[j].native_identity){valid=false;break;}
+            for(unsigned k=0u;k<45u && valid;++k) {
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+                if(j==0u && (k==37u || k==38u || k==39u))continue;
+                if(j==0u && k==43u && (record[k]==0u || record[k]==0x0100u) &&
+                   (stage.saved[j][k]==0u || stage.saved[j][k]==0x0100u)) {
+                    stage.expected[j][k]=record[k];continue;
+                }
+#endif
+                valid=record[k]==stage.expected[j][k];
+            }
+        }
+        if(valid) {
+            for(unsigned j=0u;j<7u;++j) {
+                volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
+                for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
+                    unsigned index=c3_rx_backing_offsets[k]/2u;
+                    uint16_t value=stage.saved[j][index];
+                    record[index]=value;stage.expected[j][index]=value;
+                }
+            }
+            for(unsigned j=0u;j<7u && valid;++j)
+                for(unsigned k=0u;k<45u && valid;++k)
+                    if(((volatile const uint16_t *)stage.binding.targets[j].address)[k]!=stage.expected[j][k])valid=false;
+            if(valid){stage.held=false;stage.standalone=false;}
+        }
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
+bool c3_coex_backing_rearm_standalone(void)
+{
+    if(!c3_activity_guard_standalone_owned() || !stage.held || !stage.standalone)return false;
+    bool valid=true;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    uint8_t states[20];uint32_t manager=0u;
+    unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
+    valid=count==stage.binding.before.count && manager==stage.binding.before.manager;
+    for(unsigned j=0u;j<7u && valid;++j)if(states[acl_backing_ids[j]]!=0u)valid=false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    if(valid)valid=record[1]==stage.binding.targets[0].native_identity;
+    for(unsigned k=0u;k<45u && valid;++k) {
+        if(k==37u || k==38u || k==39u)continue;
+        if(k==43u && (record[k]==0u || record[k]==0x0100u) &&
+           (stage.saved[0][k]==0u || stage.saved[0][k]==0x0100u)) {
+            stage.expected[0][k]=record[k];continue;
+        }
+        valid=record[k]==stage.expected[0][k];
+    }
+    if(valid) {
+        for(unsigned i=0u;i<3u;++i)
+            record[37u+i]=stage.expected[0][37u+i]=stage.staged_rx_reset[i];
+        for(unsigned k=0u;k<45u;++k)
+            if(record[k]!=stage.expected[0][k])valid=false;
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_coex_backing_rearm(uint16_t handle)
+{
+    if(!backing_scope_owned() || !stage.held ||
+       !c3_activity_guard_acl_constructor_authorized(handle))return false;
+    bool valid=true;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    uint8_t states[20];uint32_t manager;
+    unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
+    valid=count==stage.binding.before.count && manager==stage.binding.before.manager;
+    for(unsigned i=0;i<count && valid;++i)valid=states[i]==stage.binding.after.states[i];
+    if(valid)valid=((volatile const uintptr_t *)lld_con_env)[handle]==stage.binding.after.link_env;
+    for(unsigned j=0;j<7u && valid;++j)valid=states[acl_backing_ids[j]]==0u;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    if(valid)valid=record[1]==stage.binding.targets[0].native_identity;
+    for(unsigned k=0;k<45u && valid;++k) {
+        if(k==37u || k==38u || k==39u)continue;
+        if(k==43u && (record[k]==0u || record[k]==0x0100u) &&
+           (stage.saved[0][k]==0u || stage.saved[0][k]==0x0100u)) {
+            stage.expected[0][k]=record[k];continue;
+        }
+        valid=record[k]==stage.expected[0][k];
+    }
+    if(valid) {
+        for(unsigned i=0;i<3u;++i)
+            record[37u+i]=stage.expected[0][37u+i]=stage.staged_rx_reset[i];
+        for(unsigned k=0;k<45u;++k)
+            if(record[k]!=stage.expected[0][k])valid=false;
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t channel)
 {
     if(!stage.held || channel>36u || crc>0xffffffu ||
-       !c3_activity_guard_acl_constructor_authorized(handle))return false;
+       !backing_authorized_for(handle))return false;
     volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
     bool valid=true;
     portENTER_CRITICAL(&s_snapshot_mux);
@@ -381,7 +583,7 @@ bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t cha
 #if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
 bool c3_coex_channel_switch_prepare(uint16_t handle,uint8_t channel,c3_coex_channel_switch_t *out)
 {
-    if(!out || channel>36u || !stage.held || !c3_activity_guard_acl_constructor_authorized(handle))return false;
+    if(!out || channel>36u || !stage.held || !backing_authorized_for(handle))return false;
     volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
     for(unsigned i=0;i<45u;++i)if(record[i]!=stage.expected[0][i])return false;
     *out=(c3_coex_channel_switch_t){.address=(uintptr_t)&record[11],.before=record[11],
@@ -396,6 +598,96 @@ bool IRAM_ATTR c3_coex_channel_switch_apply(c3_coex_channel_switch_t *value)
     if(*word!=value->before)return false;
     *word=value->after;stage.expected[0][11]=value->after;
     value->ready=false;return *word==value->after;
+}
+#endif
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+bool c3_coex_bis_rearm_prepare(uint16_t handle,uint32_t next_aa,uint32_t next_crc,
+    uint8_t next_channel,c3_bis_isr_rearm_t *out)
+{
+    if(!stage.held || !out || next_channel>36u || next_crc>0xffffffu ||
+       !backing_authorized_for(handle))return false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    bool valid=true;
+    portENTER_CRITICAL(&s_snapshot_mux);
+    for(unsigned i=0;i<45u;++i)if(record[i]!=stage.expected[0][i])valid=false;
+    if(valid)valid=c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+        stage.expected[0],stage.saved[0],stage.staged_rx_reset,
+        next_aa,next_crc,next_channel,out);
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
+bool IRAM_ATTR c3_coex_bis_rearm_apply(c3_bis_isr_rearm_t *plan)
+{
+    if(!plan || !stage.held)return false;
+    return c3_bis_isr_rearm_apply(plan,
+        (volatile uint16_t *)stage.binding.targets[0].address,stage.expected[0]);
+}
+#endif
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+static void seed_virtual_bis_words(uint16_t virt[45],uint32_t aa,uint32_t crc,uint8_t ch)
+{
+    virt[6]=(uint16_t)aa;
+    virt[7]=(uint16_t)(aa>>16);
+    virt[8]=(uint16_t)crc;
+    virt[9]=(uint16_t)((virt[9]&0xff00u)|(crc>>16));
+    virt[11]=(uint16_t)((virt[11]&~63u)|ch);
+}
+bool c3_coex_bis_recovery_prepare(uint16_t handle,uint32_t aa,uint32_t crc,
+    const uint8_t channels[3],unsigned count,c3_coex_bis_recovery_rearm_t *out)
+{
+    if(!stage.held || !channels || !out || count<1u || count>3u || crc>0xffffffu ||
+       !backing_authorized_for(handle))return false;
+    for(unsigned i=0;i<count;++i)if(channels[i]>36u)return false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    bool valid=true;
+    uint16_t virt0[45], virt1[45];
+    portENTER_CRITICAL(&s_snapshot_mux);
+    for(unsigned i=0;i<45u;++i) {
+        if(record[i]!=stage.expected[0][i])valid=false;
+        virt0[i]=virt1[i]=stage.expected[0][i];
+    }
+    *out=(c3_coex_bis_recovery_rearm_t){0};
+    if(valid && count>=2u) {
+        seed_virtual_bis_words(virt0,aa,crc,channels[0]);
+        valid=c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+            virt0,stage.saved[0],stage.staged_rx_reset,aa,crc,channels[1],&out->step_0_1);
+    }
+    if(valid && count>=3u) {
+        seed_virtual_bis_words(virt1,aa,crc,channels[1]);
+        valid=c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+            virt1,stage.saved[0],stage.staged_rx_reset,aa,crc,channels[2],&out->step_1_2) &&
+            c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+            virt0,stage.saved[0],stage.staged_rx_reset,aa,crc,channels[2],&out->step_0_2);
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
+bool c3_coex_bis_chain_from_recovery_prepare(uint16_t handle,
+    uint32_t bis1_aa,uint32_t bis1_crc,const uint8_t bis1_channels[3],unsigned bis1_count,
+    uint32_t bis2_aa,uint32_t bis2_crc,uint8_t bis2_ch0,
+    c3_bis_isr_rearm_t out_chain[3])
+{
+    if(!stage.held || !bis1_channels || !out_chain || bis1_count<1u || bis1_count>3u ||
+       bis1_crc>0xffffffu || bis2_crc>0xffffffu || bis2_ch0>36u ||
+       !backing_authorized_for(handle))return false;
+    for(unsigned i=0;i<bis1_count;++i)if(bis1_channels[i]>36u)return false;
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    bool valid=true;
+    uint16_t virt[45];
+    portENTER_CRITICAL(&s_snapshot_mux);
+    for(unsigned i=0;i<45u;++i) {
+        if(record[i]!=stage.expected[0][i])valid=false;
+        virt[i]=stage.expected[0][i];
+    }
+    for(unsigned i=0;i<3u;++i)out_chain[i]=(c3_bis_isr_rearm_t){0};
+    for(unsigned i=0;i<bis1_count && valid;++i) {
+        seed_virtual_bis_words(virt,bis1_aa,bis1_crc,bis1_channels[i]);
+        valid=c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+            virt,stage.saved[0],stage.staged_rx_reset,
+            bis2_aa,bis2_crc,bis2_ch0,&out_chain[i]);
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
 }
 #endif
 #endif

@@ -15,4 +15,16 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle);
 
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 bool c3_acl_controller_noop_ready(uint16_t *handle);
+void c3_acl_controller_noop_get_diag(uint32_t out[6]);
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM
+void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model, bool allow_acl_defer);
+bool c3_acl_controller_noop_lease_ready(void);
+#endif
+bool c3_acl_controller_noop_is_own_node(uintptr_t node);
+bool c3_acl_controller_noop_is_node(uintptr_t node, uint32_t start_cbk, uint32_t cancel_cbk);
+bool c3_acl_controller_noop_verify_callback(uintptr_t node, uint32_t target, bool is_cancel);
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+bool c3_acl_controller_noop_cancel_pending_rmt_copies(unsigned *canceled_count);
+bool c3_acl_controller_noop_cancel_pending_rmt_copies_for(unsigned bi, unsigned *canceled_count);
 #endif

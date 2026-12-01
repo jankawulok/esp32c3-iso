@@ -1,6 +1,5 @@
 #pragma once
 #include "c3_biginfo.h"
-#include <tinycrypt/aes.h>
 #define C3_BIS_CRYPTO_MAX_PLAIN 200u
 /* Standard encrypted BIGInfo extension. Wire/HCI octet order retained. Separate
  * from live unencrypted transport admission until ciphertext capture is proved. */
@@ -11,7 +10,7 @@ c3_biginfo_result_t c3_biginfo_security_decode(const uint8_t *,size_t,
  * output is AES key byte order. No code/key logging or allocation. */
 bool c3_bis_crypto_gsk(const uint8_t code[16],const uint8_t gskd[16],uint8_t gsk[16]);
 typedef struct {
-    struct tc_aes_key_sched_struct aes;
+    uint8_t key[16];
     uint8_t iv[8],scratch[C3_BIS_CRYPTO_MAX_PLAIN];
     bool ready;
 } c3_bis_crypto_t;

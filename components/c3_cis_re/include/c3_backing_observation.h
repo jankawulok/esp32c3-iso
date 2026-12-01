@@ -42,6 +42,13 @@ bool c3_coex_backing_preview(uint16_t handle,const c3_acl_timing_snapshot_t *,
  * Validates staged identities/readback before changing activity2 AA/CRC/channel.
  * This neither acquires ownership nor publishes a programmer descriptor. */
 bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t channel);
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_coex_backing_rearm(uint16_t handle);
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM
+bool c3_coex_backing_stage_standalone(bool restore);
+bool c3_coex_backing_rearm_standalone(void);
+#endif
 
 #if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
 /* Component receipt, not a native layout. Prepare under the staged lease;
@@ -49,4 +56,21 @@ bool c3_coex_backing_select(uint16_t handle,uint32_t aa,uint32_t crc,uint8_t cha
 typedef struct {uintptr_t address;uint16_t before,after;bool ready;} c3_coex_channel_switch_t;
 bool c3_coex_channel_switch_prepare(uint16_t,uint8_t,c3_coex_channel_switch_t *);
 bool c3_coex_channel_switch_apply(c3_coex_channel_switch_t *);
+#endif
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+#include "c3_bis_isr_rearm.h"
+bool c3_coex_bis_rearm_prepare(uint16_t handle,uint32_t next_aa,uint32_t next_crc,
+    uint8_t next_channel,c3_bis_isr_rearm_t *out);
+bool c3_coex_bis_rearm_apply(c3_bis_isr_rearm_t *plan);
+#endif
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+typedef struct {
+    c3_bis_isr_rearm_t step_0_1, step_1_2, step_0_2;
+} c3_coex_bis_recovery_rearm_t;
+bool c3_coex_bis_recovery_prepare(uint16_t handle,uint32_t aa,uint32_t crc,
+    const uint8_t channels[3],unsigned count,c3_coex_bis_recovery_rearm_t *out);
+bool c3_coex_bis_chain_from_recovery_prepare(uint16_t handle,
+    uint32_t bis1_aa,uint32_t bis1_crc,const uint8_t bis1_channels[3],unsigned bis1_count,
+    uint32_t bis2_aa,uint32_t bis2_crc,uint8_t bis2_ch0,
+    c3_bis_isr_rearm_t out_chain[3]);
 #endif

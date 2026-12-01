@@ -10,9 +10,23 @@ static C3_SCHED_RT bool range(const void *p,size_t n)
 static C3_SCHED_RT bool executable(uintptr_t p)
 {return p&&!(p&1u)&&(esp_ptr_in_iram((void *)p)||(p>=SOC_IROM_MASK_LOW&&p<SOC_IROM_MASK_HIGH));}
 static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
-{const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;}
+{
+ if(!(((uintptr_t)a|(uintptr_t)b|(uintptr_t)n)&3u)) {
+  const uint32_t *x=a,*y=b;
+  for(size_t i=0;i<n/4u;i++)if(x[i]!=y[i])return false;
+  return true;
+ }
+ const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
+}
 static C3_SCHED_RT void copy(void *to,const void *from,size_t n)
-{uint8_t *out=to;const volatile uint8_t *in=from;for(size_t i=0;i<n;i++)out[i]=in[i];}
+{
+ if(!(((uintptr_t)to|(uintptr_t)from|(uintptr_t)n)&3u)) {
+  uint32_t *x=to;const volatile uint32_t *y=from;
+  for(size_t i=0;i<n/4u;i++)x[i]=y[i];
+  return;
+ }
+ uint8_t *x=to;const volatile uint8_t *y=from;for(size_t i=0;i<n;i++)x[i]=y[i];
+}
 static C3_SCHED_RT bool params(const c3_sched_publication_native_t *s)
 {
  return range(s,sizeof *s)&&!s->uncertain&&(!s->allow_task_excluded||C3_CIS_RE_SCHED_EXCLUDED_TASK_ENTRY)&&range(s->engine,sizeof *s->engine)&&range(sch_arb_env,20)&&

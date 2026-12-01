@@ -12,6 +12,7 @@ typedef int esp_err_t;
 #define IRAM_ATTR
 static inline void test_log(const char *tag,const char *fmt,...) {(void)tag;(void)fmt;}
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
+#define ESP_LOGW(...) test_log(__VA_ARGS__)
 #define pdTRUE 1
 #define portMAX_DELAY 0xffffffffu
 #define pdMS_TO_TICKS(x) (x)

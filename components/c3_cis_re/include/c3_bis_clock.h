@@ -28,3 +28,7 @@ int32_t c3_bis_clock_set_lead(c3_bis_clock_t *clock, int32_t trim_hus,
  * Acquisition recenters the observed packet at target HUS after RX start. */
 bool c3_bis_clock_observe_sparse(c3_bis_clock_t *,uint16_t,int32_t,uint32_t);
 bool c3_bis_clock_acquire(c3_bis_clock_t *,uint16_t,int32_t,uint32_t,int32_t target_hus);
+
+bool c3_bis_clock_estimate_ppm(uint16_t start_counter,uint32_t start_corr_hus,
+    uint16_t end_counter,uint32_t end_corr_hus,uint16_t iso_interval_units,
+    int32_t *out_ppm);

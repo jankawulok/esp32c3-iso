@@ -424,7 +424,7 @@ static bool finish_idle(void *context)
 static void finish_init(finish_fixture_t *f,unsigned count,unsigned first)
 {
  memset(f,0,sizeof *f);init(&f->x,C3_SCHED_ACL);f->x.mode=1;
- f->driver=(c3_sched_finish_driver_t){f,finish_capture,finish_invoke,finish_commit,finish_idle};
+ f->driver=(c3_sched_finish_driver_t){f,finish_capture,finish_invoke,finish_commit,finish_idle,NULL};
  for(unsigned i=0;i<count;i++) {
   put(f->x.raw+4,16+16*i);f->x.c=14+16*i;c3_sched_key_t key;
   assert(c3_sched_engine_admit(&f->x.e,f->x.family,i+1,f->x.raw,36,0,0,2,&key));
@@ -437,6 +437,18 @@ static void finish_init(finish_fixture_t *f,unsigned count,unsigned first)
   f->x.e.programmer.slots[slot]=slots.slots[i];f->hardware[16*slot]=6u<<3;
  }
  f->x.hardware.raw[256]=(uint8_t)first;f->x.hardware.raw[257]=(uint8_t)((first+count)&15u);f->x.hardware.raw[258]=(uint8_t)count;
+}
+typedef struct {
+ finish_fixture_t base;
+ unsigned sw_captures;
+ bool fail_after_commit;
+} finish_sw_fixture_t;
+static bool finish_capture_sw(void *context,c3_sched_program_snapshot_t *out)
+{
+ finish_sw_fixture_t *sw=context;finish_fixture_t *f=&sw->base;
+ sw->sw_captures++;
+ if(sw->fail_after_commit&&f->commits)return false;
+ *out=f->x.hardware;return true;
 }
 static void finish_tests(void)
 {
@@ -485,6 +497,22 @@ static void finish_tests(void)
   assert(!c3_sched_program_capture_native_commit(NULL,NULL));
   assert(!c3_sched_program_capture_native_idle(NULL));
   assert(!c3_sched_program_capture_native_observe_empty(NULL));
+ }
+ {
+  finish_sw_fixture_t sw={0};finish_init(&sw.base,1,0);
+  sw.base.driver=(c3_sched_finish_driver_t){&sw,finish_capture,finish_invoke,finish_commit,finish_idle,finish_capture_sw};
+  sw.base.hardware[0]=3u<<3;
+  assert(c3_sched_finish_run(&sw.base.finish,&sw.base.x.e,C3_FINISH_END,&sw.base.driver)==C3_FINISH_RETIRED);
+  assert(sw.base.calls==1&&sw.base.commits==1&&sw.base.idles==1&&sw.base.captures==1&&sw.sw_captures==4);
+  finish_sw_fixture_t skip={0};finish_init(&skip.base,2,3);
+  skip.base.driver=(c3_sched_finish_driver_t){&skip,finish_capture,finish_invoke,finish_commit,finish_idle,finish_capture_sw};
+  assert(c3_sched_finish_run(&skip.base.finish,&skip.base.x.e,C3_FINISH_SKIP,&skip.base.driver)==C3_FINISH_RETIRED);
+  assert(skip.base.calls==2&&skip.base.commits==2&&skip.base.idles==1&&skip.base.captures==4&&skip.sw_captures==7);
+  finish_sw_fixture_t fail={0};finish_init(&fail.base,1,0);
+  fail.base.driver=(c3_sched_finish_driver_t){&fail,finish_capture,finish_invoke,finish_commit,finish_idle,finish_capture_sw};
+  fail.fail_after_commit=true;fail.base.hardware[0]=3u<<3;
+  assert(c3_sched_finish_run(&fail.base.finish,&fail.base.x.e,C3_FINISH_END,&fail.base.driver)==C3_FINISH_UNCONFIRMED);
+  assert(fail.base.finish.uncertain&&fail.base.x.e.fault);
  }
 }
 typedef struct {
@@ -564,6 +592,65 @@ static void publication_tests(void)
   assert(f.publication.uncertain&&f.x.e.fault&&!f.publication.busy);
   if(mode==1||mode==5||mode==6)assert(!f.writes);
   unsigned writes=f.writes;assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));assert(writes==f.writes);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ACL);
+  c3_sched_key_t k0=publication_admit(&f,0);(void)k0;
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  unsigned writes=f.writes;
+  put(f.nodes[0]+16,9180);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.writes==writes);
+  assert(c3_sched_engine_valid(&f.x.e));
+  assert(f.x.e.bridge.calendar.pending[0].request.duration_hus==9180);
+  assert(get(f.nodes[0]+16)==9180);
+  put(f.nodes[0]+16,4000);
+  c3_sched_key_t k1=publication_admit(&f,1);(void)k1;
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.writes==writes+1);
+  assert(c3_sched_engine_valid(&f.x.e));
+  assert(f.x.e.bridge.calendar.pending[0].request.duration_hus==4000);
+  assert(get(f.nodes[0]+16)==4000);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ADV);
+  publication_admit(&f,0);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  put(f.nodes[0]+16,2000);
+  assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ACL);
+  publication_admit(&f,0);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  put(f.nodes[0]+16,624);
+  assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ACL);
+  publication_admit(&f,0);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  put(f.nodes[0]+16,400001);
+  assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ACL);
+  publication_admit(&f,0);publication_admit(&f,1);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  put(f.nodes[0]+16,20000);
+  assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault);
+ }
+ {
+  publication_fixture_t f;publication_init(&f,C3_SCHED_ACL);
+  publication_admit(&f,0);
+  assert(c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  put(f.nodes[0]+16,4000);f.nodes[0][24]^=1;
+  assert(!c3_sched_publication_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault);
  }
  c3_sched_publication_native_t native={0};c3_sched_publication_driver_t d={0},saved=d;
  assert(!c3_sched_publication_native_bind(&native,&d));assert(!memcmp(&d,&saved,sizeof d));

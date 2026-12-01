@@ -54,17 +54,68 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
         if(!generation || s->generation!=generation)return false;
         const c3_iso_sched_entry_t *a=&s->entries[0],*b=&s->entries[1];
         uint64_t distance=elapsed(b->request.start_hus,a->request.start_hus);
+        bool same_bis_pair=a->request.bis>=1u && a->request.bis<=2u && b->request.bis==a->request.bis &&
+            a->request.copy==0u && b->request.copy==2u &&
+            (a->request.duration_hus==625u || a->request.duration_hus==3000u) &&
+            b->request.duration_hus==3000u;
+        bool stereo_bis_pair=a->request.bis==1u && b->request.bis==2u &&
+            a->request.copy<3u && b->request.copy<3u &&
+            (a->request.duration_hus==1900u || a->request.duration_hus==3000u) &&
+            (b->request.duration_hus==1900u || b->request.duration_hus==3000u);
+        uint64_t min_dist=(a->request.duration_hus==1900u && b->request.duration_hus==1900u)?1900u:3000u;
         if(a->state!=C3_ISO_JOB_PENDING || b->state!=C3_ISO_JOB_PENDING ||
            a->request.token!=1u || b->request.token!=2u ||
-           a->request.bis<1u || a->request.bis>2u || b->request.bis!=a->request.bis ||
-           a->request.copy!=0u || b->request.copy!=2u ||
+           (!same_bis_pair && !stereo_bis_pair) ||
            a->request.payload_count>=(UINT64_C(1)<<39) ||
            b->request.payload_count!=a->request.payload_count ||
-           (a->request.duration_hus!=625u && a->request.duration_hus!=3000u) || b->request.duration_hus!=3000u ||
            a->request.start_hus>=C3_ISO_SCHED_WRAP || b->request.start_hus>=C3_ISO_SCHED_WRAP ||
-           distance<3000u || distance>20000u)return false;
+           distance<min_dist || distance>20000u)return false;
         *first=0u;*omitted=0u;return true;
     }
+    if(s->count==3u || s->count==4u || s->count==6u) {
+        if(!generation || s->generation!=generation)return false;
+        const c3_iso_sched_entry_t *e=s->entries;
+        uint8_t bis=e[0].request.bis;
+        if(bis<1u || bis>2u || e[0].request.payload_count>=(UINT64_C(1)<<39))goto split_check;
+        bool narrow=true;
+        for(unsigned i=0u;i<3u && narrow;++i) {
+            if(e[i].state!=C3_ISO_JOB_PENDING || e[i].request.bis!=bis ||
+               e[i].request.copy!=i || e[i].request.token!=i+1u ||
+               e[i].request.duration_hus!=1900u ||
+               e[i].request.payload_count!=e[0].request.payload_count ||
+               e[i].request.start_hus>=C3_ISO_SCHED_WRAP)narrow=false;
+            if(i>0u && narrow) {
+                uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
+                if(dist<1900u || dist>6000u)narrow=false;
+            }
+        }
+        if(narrow && s->count==4u) {
+            uint64_t dist32=elapsed(e[3].request.start_hus,e[2].request.start_hus);
+            uint64_t dist30=elapsed(e[3].request.start_hus,e[0].request.start_hus);
+            if(bis!=1u || e[3].state!=C3_ISO_JOB_PENDING || e[3].request.bis!=2u ||
+               e[3].request.copy>=3u || e[3].request.token!=4u ||
+               (e[3].request.duration_hus!=1900u && e[3].request.duration_hus!=3000u) ||
+               e[3].request.payload_count!=e[0].request.payload_count ||
+               e[3].request.start_hus>=C3_ISO_SCHED_WRAP ||
+               dist32<1900u || dist30>20000u)narrow=false;
+        } else if(narrow && s->count==6u) {
+            if(bis!=1u)narrow=false;
+            for(unsigned i=3u;i<6u && narrow;++i) {
+                if(e[i].state!=C3_ISO_JOB_PENDING || e[i].request.bis!=2u ||
+                   e[i].request.copy!=(i-3u) || e[i].request.token!=i+1u ||
+                   e[i].request.duration_hus!=1900u ||
+                   e[i].request.payload_count!=e[0].request.payload_count ||
+                   e[i].request.start_hus>=C3_ISO_SCHED_WRAP)narrow=false;
+                if(narrow) {
+                    uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
+                    if(i==3u ? (dist<1900u || dist>=C3_ISO_SCHED_WRAP/2u) : (dist<1900u || dist>6000u))narrow=false;
+                }
+            }
+            if(narrow && elapsed(e[5].request.start_hus,e[0].request.start_hus)>20000u)narrow=false;
+        }
+        if(narrow){*first=0u;*omitted=0u;return true;}
+    }
+split_check:
     if(s->count!=1u)return c3_iso_scheduler_split_selection(s,generation,first,omitted);
     const c3_iso_sched_entry_t *e=&s->entries[0];
     if(!generation || s->generation!=generation || e->state!=C3_ISO_JOB_PENDING ||
@@ -89,12 +140,16 @@ c3_acl_admission_result_t c3_acl_protection_check_before_anchor(const c3_iso_sch
         return C3_ACL_ADMIT_OWNERSHIP;
     uint64_t cutoff=elapsed(protected.start_hus,now);
     if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return C3_ACL_ADMIT_CUTOFF;
-    /* Event span and publication lead are distinct. Keep one10ms event,
-     * allowing its preparation lead before that event rather than consuming
-     * the event's own horizon. Concrete ACL cutoff always takes precedence. */
-    if(cutoff>20000u+lead)cutoff=20000u+lead;
     uint64_t anchor=s->entries[0].request.start_hus;
     if(anchor>=C3_ISO_SCHED_WRAP)return C3_ACL_ADMIT_GEOMETRY;
+    /* Event span and publication lead are distinct. Keep one 10ms event,
+     * allowing its preparation lead before that event rather than consuming
+     * the event's own horizon. For 6-node dual-3-copy batches whose first node
+     * already sits well inside lead, allow 20000 HUS from that anchor so BIS2
+     * copy 3 is not clipped by lead. Concrete ACL cutoff always takes precedence. */
+    uint64_t anchor_lead=elapsed(anchor,now);
+    uint64_t horizon=(s->count==6u && anchor_lead<20000u)?(20000u+anchor_lead):(20000u+lead);
+    if(cutoff>horizon)cutoff=horizon;
     for(unsigned i=0;i<s->count;++i) {
         const c3_iso_sched_request_t *r=&s->entries[i].request;
         if(r->start_hus>=C3_ISO_SCHED_WRAP || r->duration_hus<625u || r->duration_hus>20000u)return C3_ACL_ADMIT_GEOMETRY;

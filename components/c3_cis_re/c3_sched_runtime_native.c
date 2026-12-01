@@ -15,7 +15,7 @@ static C3_SCHED_RT bool executable(uintptr_t p)
 {return p&&!(p&1u)&&(esp_ptr_in_iram((void *)p)||(p>=SOC_IROM_MASK_LOW&&p<SOC_IROM_MASK_HIGH));}
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
-static C3_SCHED_RT bool params(const c3_sched_runtime_native_t *s)
+static C3_SCHED_RT bool params_links(const c3_sched_runtime_native_t *s)
 {
  if(!range(s,sizeof *s)||s->uncertain||!range(s->callbacks,sizeof *s->callbacks)||!range(s->finish,sizeof *s->finish)||
     !range(s->finish_io,sizeof *s->finish_io)||!range(s->callbacks->engine,sizeof *s->callbacks->engine)||
@@ -23,19 +23,33 @@ static C3_SCHED_RT bool params(const c3_sched_runtime_native_t *s)
     !range(s->callbacks->capture,sizeof *s->callbacks->capture)||!range(s->callbacks->publication,sizeof *s->callbacks->publication)||
     !range(s->callbacks->aux,sizeof *s->callbacks->aux)||
     !executable((uintptr_t)s->verify_context)||!executable((uintptr_t)s->hs->now)||!executable((uintptr_t)s->hs->set)||!executable((uintptr_t)s->hs->read)||
-    !executable((uintptr_t)s->hus->now)||!executable((uintptr_t)s->hus->set)||!executable((uintptr_t)s->hus->read))return false;
+    !executable((uintptr_t)s->hus->now)||!executable((uintptr_t)s->hus->set)||!executable((uintptr_t)s->hus->read)||
+    ((s->finish_observer_begin||s->finish_observer_end)&&
+     (!executable((uintptr_t)s->finish_observer_begin)||!executable((uintptr_t)s->finish_observer_end))))return false;
+ return s->finish_io->capture==s->callbacks->capture&&s->finish_io->callback&&
+  s->finish_io->callback->engine==s->callbacks->engine&&s->finish_io->callback->clock==s->callbacks->clock;
+}
+static C3_SCHED_RT bool params(const c3_sched_runtime_native_t *s)
+{
+ if(!params_links(s))return false;
  const void *p[]={s,s->callbacks,s->finish,s->finish_io,s->hs,s->hus,s->callbacks->engine,
   s->callbacks->capture,s->callbacks->publication,s->finish_io->callback,s->callbacks->aux};
  const size_t n[]={sizeof *s,sizeof *s->callbacks,sizeof *s->finish,sizeof *s->finish_io,sizeof *s->hs,sizeof *s->hus,sizeof *s->callbacks->engine,
   sizeof *s->callbacks->capture,sizeof *s->callbacks->publication,sizeof *s->finish_io->callback,sizeof *s->callbacks->aux};
  for(unsigned i=0;i<11;i++)for(unsigned j=0;j<i;j++)if(overlap(p[i],n[i],p[j],n[j]))return false;
- return s->finish_io->capture==s->callbacks->capture&&s->finish_io->callback&&
-  s->finish_io->callback->engine==s->callbacks->engine&&s->finish_io->callback->clock==s->callbacks->clock;
+ return true;
 }
 static C3_SCHED_RT bool guard(void *context)
 {
  c3_sched_runtime_native_t *s=context;
- return params(s)&&(!s->initialized||c3_sched_rt_clock_irq_ready(s->callbacks->clock))&&s->verify_context(s->context);
+ if(!s||s->uncertain||!s->callbacks||!s->callbacks->engine||!s->callbacks->clock||!s->verify_context)return false;
+ if(s->initialized) {
+  bool ready=s->disarming
+   ?(!xPortInIsrContext()&&c3_sched_rt_clock_excluded_ready(s->callbacks->clock))
+   :c3_sched_rt_clock_irq_ready(s->callbacks->clock);
+  if(!ready)return false;
+ }
+ return s->verify_context(s->context);
 }
 static C3_SCHED_RT bool deliver(void *context,c3_sched_dispatch_t *d,const c3_sched_engine_t *e,c3_sched_dispatch_ticket_t t)
 {c3_sched_runtime_native_t *s=context;return c3_sched_entry_native_transfer_irq(d,e,t,s->callbacks->clock);}
@@ -46,7 +60,7 @@ static C3_SCHED_RT c3_sched_kick_result_t kick(void *context,c3_sched_dispatch_t
 {c3_sched_runtime_native_t *s=context;return c3_sched_kick_native_service(d,e,t,serial,s->callbacks->clock,s->finish,s->finish_io);}
 bool c3_sched_runtime_native_prepare(c3_sched_runtime_native_t *s)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->initialized||s->armed||s->runtime.initialized||
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||s->initialized||s->armed||s->disarming||s->runtime.initialized||
     !c3_sched_engine_native_bind(s->callbacks,&s->driver))return false;
  c3_sched_runtime_driver_t d={.context=s,.guard=guard,.deliver=deliver,.publish=publish,.kick=kick,
   .callbacks=s->driver,.hs=s->hs,.hus=s->hus,.prog_delay=s->prog_delay};
@@ -65,7 +79,7 @@ static C3_SCHED_RT __attribute__((noreturn)) void runtime_native_stop(c3_sched_r
 }
 C3_SCHED_RT c3_sched_runtime_result_t c3_sched_runtime_native_run(c3_sched_runtime_native_t *s,unsigned budget)
 {
- if(!params(s)||!s->initialized||!s->armed||active!=s||!c3_sched_rt_clock_irq_ready(s->callbacks->clock))return C3_RUNTIME_REFUSED;
+ if(!params_links(s)||!s->initialized||!s->armed||s->disarming||active!=s||!c3_sched_rt_clock_irq_ready(s->callbacks->clock))return C3_RUNTIME_REFUSED;
  c3_sched_runtime_result_t r=c3_sched_runtime_run(&s->runtime,budget);
  if(r==C3_RUNTIME_UNCONFIRMED)fail(s);
  return r;
@@ -73,18 +87,30 @@ C3_SCHED_RT c3_sched_runtime_result_t c3_sched_runtime_native_run(c3_sched_runti
 static C3_SCHED_RT void entry(uint8_t bits,c3_sched_finish_kind_t finish)
 {
  c3_sched_runtime_native_t *s=active;
- if(!s||!params(s))runtime_native_stop(NULL);
- if(!s->initialized||!s->armed||!guard(s))runtime_native_stop(s);
+ if(!s||!params_links(s))runtime_native_stop(NULL);
+ unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);__asm__ volatile("":::"memory");
+ if(!s->initialized||!s->armed||s->disarming||!guard(s))runtime_native_stop(s);
  if(finish) {
   if(s->runtime.busy)runtime_native_stop(s);
+  unsigned obs_token=0;
+  if(s->finish_observer_begin)obs_token=s->finish_observer_begin(s->finish_observer_context,finish);
   c3_sched_finish_result_t r=c3_sched_finish_native_run(s->finish,s->callbacks->engine,finish,s->finish_io);
   if(r==C3_FINISH_REFUSED||r==C3_FINISH_UNCONFIRMED)runtime_native_stop(s);
+  if(s->finish_observer_end)s->finish_observer_end(s->finish_observer_context,finish,obs_token,r);
  }
  if(bits&&!c3_sched_dispatch_post(&s->runtime.dispatch,s->callbacks->engine,s->runtime.ticket,bits))runtime_native_stop(s);
- if(!s->runtime.busy) {
-  c3_sched_runtime_result_t r=c3_sched_runtime_native_run(s,3);
-  if(r==C3_RUNTIME_REFUSED||r==C3_RUNTIME_UNCONFIRMED)runtime_native_stop(s);
+ if(!s->runtime.busy && (bits || s->runtime.dispatch.pending || s->runtime.dispatch.rearm ||
+    s->runtime.dispatch.kick_pending || s->callbacks->engine->bridge.calendar.cancel_count ||
+    c3_sched_entry_native_has_pending())) {
+  for(unsigned pass=0;pass<32u;pass++) {
+   c3_sched_runtime_result_t r=c3_sched_runtime_native_run(s,3);
+   if(r==C3_RUNTIME_REFUSED||r==C3_RUNTIME_UNCONFIRMED)runtime_native_stop(s);
+   if(r!=C3_RUNTIME_PROGRESS)break;
+   if(!s->runtime.dispatch.pending&&!s->runtime.dispatch.rearm)break;
+   if(!(s->runtime.result.attempted&~s->runtime.result.blocked))break;
+  }
  }
+ __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");
 }
 static C3_SCHED_RT void hs(void){entry(C3_DISPATCH_HS,0);}
 static C3_SCHED_RT void hus(void){entry(C3_DISPATCH_HUS,0);}
@@ -94,21 +120,24 @@ static C3_SCHED_RT void skip(void){entry(0,C3_FINISH_SKIP);}
 C3_SCHED_RT bool c3_sched_runtime_native_finish_dispatch(c3_sched_finish_kind_t kind)
 {
  extern uintptr_t *r_ip_funcs_p;
+ unsigned saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);__asm__ volatile("":::"memory");
  c3_sched_runtime_native_t *s=active;
  const volatile uintptr_t *table=*(uintptr_t *volatile *)&r_ip_funcs_p;
- if(!s||!params(s)||!s->initialized||!s->armed||!guard(s)||!table)return false;
- if(kind==C3_FINISH_END && table[0x6c0u/sizeof(uintptr_t)]==(uintptr_t)end) {
-  end();return true;
+ bool ok=false;
+ if(s&&params_links(s)&&s->initialized&&s->armed&&!s->disarming&&guard(s)&&table) {
+  if(kind==C3_FINISH_END && table[0x6c0u/sizeof(uintptr_t)]==(uintptr_t)end) {
+   end();ok=true;
+  } else if(kind==C3_FINISH_SKIP && table[0x6d0u/sizeof(uintptr_t)]==(uintptr_t)skip) {
+   skip();ok=true;
+  }
  }
- if(kind==C3_FINISH_SKIP && table[0x6d0u/sizeof(uintptr_t)]==(uintptr_t)skip) {
-  skip();return true;
- }
- return false;
+ __asm__ volatile("":::"memory");RV_SET_CSR(mstatus,saved&MSTATUS_MIE);__asm__ volatile("":::"memory");
+ return ok;
 }
 C3_SCHED_RT bool c3_sched_runtime_native_reconcile(void)
 {
  c3_sched_runtime_native_t *s=active;
- if(!s||!params(s)||!s->initialized||!s->armed||!guard(s)||s->runtime.busy||
+ if(!s||!params(s)||!s->initialized||!s->armed||s->disarming||!guard(s)||s->runtime.busy||
     s->finish->busy)return false;
  c3_sched_program_capture_image_t *image=&s->finish->image;
  for(unsigned i=0;i<=16u;i++) {
@@ -140,7 +169,7 @@ bool c3_sched_runtime_native_targets(c3_sched_runtime_native_targets_t *out)
 }
 bool c3_sched_runtime_native_arm(c3_sched_runtime_native_t *s,c3_sched_runtime_native_targets_t *out)
 {
- if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||!s->initialized||s->armed||s->retired||active||
+ if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||!params(s)||!s->initialized||s->armed||s->disarming||s->retired||active||
     !range(out,sizeof *out)||overlap(s,sizeof *s,out,sizeof *out)||
     overlap(out,sizeof *out,s->callbacks,sizeof *s->callbacks)||overlap(out,sizeof *out,s->finish,sizeof *s->finish)||
     overlap(out,sizeof *out,s->callbacks->engine,sizeof *s->callbacks->engine)||
@@ -159,9 +188,12 @@ bool c3_sched_runtime_native_disarm(c3_sched_runtime_native_t *s,
  const c3_sched_timer_quiescence_t *hs_evidence,const c3_sched_timer_quiescence_t *hus_evidence)
 {
  if(xPortInIsrContext()||!xTaskGetCurrentTaskHandle()||(RV_READ_CSR(mstatus)&MSTATUS_MIE)||
-    !params(s)||!s->initialized||!s->armed||s->retired||active!=s||
-    !c3_sched_init_entry_empty(s->callbacks->engine)||
-    !c3_sched_runtime_pause(&s->runtime,hs_evidence,hus_evidence))return false;
+    !params(s)||!s->initialized||!s->armed||s->disarming||s->retired||active!=s||
+    !c3_sched_init_entry_empty(s->callbacks->engine))return false;
+ s->disarming=true;
+ bool paused=c3_sched_runtime_pause(&s->runtime,hs_evidence,hus_evidence);
+ s->disarming=false;
+ if(!paused)return false;
  if(!c3_sched_entry_native_disarm(s->runtime.ticket)) {
   /* A refused mailbox disarm preserves its state. Undo only our pause. */
   s->runtime.paused=false;

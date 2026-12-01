@@ -1,0 +1,76 @@
+#pragma once
+#include "c3_bis_plan.h"
+#include "c3_rmt_sequencer.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#define C3_RMT_REC_TAG_DEADLINE_BASE 0x1000u
+#define C3_RMT_REC_DEFAULT_RX_DEADLINE_US 580u
+#define C3_RMT_REC_COPY_DURATION_HUS 1900u
+#define C3_RMT_REC_MIN_HOP_US 500u
+
+typedef enum {
+    C3_RMT_REC_ACT_NONE = 0,
+    C3_RMT_REC_ACT_ABORT_RX,
+    C3_RMT_REC_ACT_REARM_NEXT,
+    C3_RMT_REC_ACT_STOP_AND_DONE,
+    C3_RMT_REC_ACT_SKIP_RF,
+} c3_rmt_rec_action_t;
+
+typedef struct {
+    c3_rmt_seq_program_t rmt_prog;
+    uint8_t channels[3];
+    uint8_t copy_indices[3];
+    uint8_t copy_count;
+    uint32_t safety_timeout_us;
+    bool valid;
+} c3_rmt_copy_recovery_plan_t;
+
+typedef struct {
+    uint8_t active_idx;
+    uint8_t last_em_idx;
+    uint8_t retired_mask;
+    bool active;
+    bool recovered;
+    bool finished;
+    uint32_t started;
+    uint32_t copy1_good;
+    uint32_t copy2_recovered;
+    uint32_t copy3_recovered;
+    uint32_t all_missed;
+    uint32_t deadlines_fired;
+    uint32_t rearms_applied;
+    uint32_t skips_after_win;
+    uint32_t skips_late;
+    uint32_t early_cancels;
+} c3_rmt_copy_recovery_state_t;
+
+bool c3_rmt_copy_recovery_build(const c3_bis_plan_t *plan,
+                                uint8_t start_copy,
+                                uint32_t initial_lead_us,
+                                uint32_t rx_deadline_us,
+                                c3_rmt_copy_recovery_plan_t *out);
+
+void c3_rmt_rec_begin(c3_rmt_copy_recovery_state_t *st,
+                      const c3_rmt_copy_recovery_plan_t *plan);
+
+c3_rmt_rec_action_t c3_rmt_rec_on_hop(c3_rmt_copy_recovery_state_t *st,
+                                      const c3_rmt_copy_recovery_plan_t *plan,
+                                      uint16_t hop_tag);
+
+c3_rmt_rec_action_t c3_rmt_rec_on_copy_eof(c3_rmt_copy_recovery_state_t *st,
+                                           const c3_rmt_copy_recovery_plan_t *plan,
+                                           bool packet_good);
+
+c3_rmt_rec_action_t c3_rmt_rec_on_copy_retired(c3_rmt_copy_recovery_state_t *st,
+                                               const c3_rmt_copy_recovery_plan_t *plan,
+                                               uint8_t *out_next_idx,
+                                               uint8_t *out_from_em_idx);
+
+void c3_rmt_rec_note_em_armed(c3_rmt_copy_recovery_state_t *st, uint8_t em_idx);
+void c3_rmt_rec_note_canceled(c3_rmt_copy_recovery_state_t *st, unsigned count);
+
+c3_rmt_rec_action_t c3_rmt_rec_on_slot_start(c3_rmt_copy_recovery_state_t *st,
+                                             const c3_rmt_copy_recovery_plan_t *plan,
+                                             uint8_t copy_idx,
+                                             bool lead_ok);

@@ -58,13 +58,23 @@ bool SCHED_IRAM c3_iso_scheduler_native_timer_target(uint32_t c,uint32_t f,
     }
     *out=result;return true;
 }
+static void SCHED_IRAM split_hus(uint64_t hus,uint32_t *coarse,uint32_t *fine)
+{
+    uint32_t hi=(uint32_t)(hus>>16);
+    uint32_t q_hi=hi/625u,r_hi=hi%625u;
+    uint32_t rem=(r_hi<<16)|(uint32_t)(hus&0xffffu);
+    uint32_t q_lo=rem/625u;
+    *coarse=(q_hi<<16)+q_lo;
+    *fine=rem-q_lo*625u;
+}
 bool SCHED_IRAM c3_iso_scheduler_native_conflict(const c3_iso_sched_request_t *a,
     const c3_iso_sched_request_t *b,c3_iso_native_relation_t *out)
 {
     if(!a || !b || !out || a->start_hus>=C3_ISO_SCHED_WRAP || b->start_hus>=C3_ISO_SCHED_WRAP ||
        a->duration_hus<625u || a->duration_hus>400000u ||
        b->duration_hus<625u || b->duration_hus>400000u)return false;
-    uint32_t coarse_distance=((uint32_t)(b->start_hus/625u)-(uint32_t)(a->start_hus/625u))&0x0fffffffu;
+    uint32_t ac,af,bc,bf;split_hus(a->start_hus,&ac,&af);split_hus(b->start_hus,&bc,&bf);(void)af;(void)bf;
+    uint32_t coarse_distance=(bc-ac)&0x0fffffffu;
     if(coarse_distance==0x08000000u)return false;
     int64_t start=delta(b->start_hus,a->start_hus);
     int64_t end=start+b->duration_hus;

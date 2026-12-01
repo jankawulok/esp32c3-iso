@@ -1,0 +1,278 @@
+#include "c3_acl_epoch.h"
+#include "c3_acl_protection.h"
+#include "c3_bis_isr_rearm.h"
+#include "c3_rmt_copy_recovery.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void test_recovery_build(void)
+{
+    const uint64_t wrap = C3_BT_CLOCK_WRAP_HUS;
+    uint64_t anchor = wrap - 1000u;
+
+    c3_bis_plan_t plan = {
+        .anchor_hus = anchor,
+        .payload_count = 777u,
+        .access_address = 0x12345678u,
+        .crc_init = 0xABCDEFu,
+        .event_counter = 10u,
+        .bis_index = 1u,
+        .count = 3u,
+        .channel = {4u, 17u, 29u},
+        .start_hus = {
+            anchor,
+            (anchor + 2396u) % wrap,
+            (anchor + 4792u) % wrap,
+        },
+    };
+
+    c3_rmt_copy_recovery_plan_t rec;
+    assert(c3_rmt_copy_recovery_build(&plan, 0u, 1600u, 650u, &rec));
+    assert(rec.valid);
+    assert(rec.copy_count == 3u);
+    assert(rec.rmt_prog.count == 3u);
+    assert(rec.rmt_prog.loop_count == 1u);
+    assert(rec.rmt_prog.hops[0].tag == (C3_RMT_REC_TAG_DEADLINE_BASE | 0u));
+    assert(rec.rmt_prog.hops[0].delay_us == 2250u);
+    assert(rec.rmt_prog.hops[1].tag == (C3_RMT_REC_TAG_DEADLINE_BASE | 1u));
+    assert(rec.rmt_prog.hops[1].delay_us == 1198u);
+    assert(rec.rmt_prog.hops[2].tag == (C3_RMT_REC_TAG_DEADLINE_BASE | 2u));
+    assert(rec.rmt_prog.hops[2].delay_us == 1198u);
+    assert(rec.safety_timeout_us == 1600u + 2396u + 650u + 400u);
+    assert(rec.channels[0] == 4u && rec.channels[1] == 17u && rec.channels[2] == 29u);
+
+    /* 2-copy plan starting from copy 1 */
+    assert(c3_rmt_copy_recovery_build(&plan, 1u, 1500u, 650u, &rec));
+    assert(rec.copy_count == 2u && rec.rmt_prog.count == 2u);
+    assert(rec.copy_indices[0] == 1u && rec.copy_indices[1] == 2u);
+
+    /* 1-copy plan starting from copy 2 */
+    assert(c3_rmt_copy_recovery_build(&plan, 2u, 1500u, 650u, &rec));
+    assert(rec.copy_count == 1u && rec.rmt_prog.count == 1u);
+
+    /* Negative bounds */
+    assert(!c3_rmt_copy_recovery_build(NULL, 0u, 1500u, 650u, &rec));
+    assert(!c3_rmt_copy_recovery_build(&plan, 3u, 1500u, 650u, &rec));
+    assert(!c3_rmt_copy_recovery_build(&plan, 0u, 1500u, 199u, &rec));
+
+    c3_bis_plan_t tight = plan;
+    tight.start_hus[1] = (anchor + 800u) % wrap; /* 400 us < 500 us min hop */
+    assert(!c3_rmt_copy_recovery_build(&tight, 0u, 1500u, 650u, &rec));
+}
+
+static void test_recovery_state_machine_paths(void)
+{
+    c3_bis_plan_t plan = {
+        .bis_index = 1u,
+        .count = 3u,
+        .channel = {2u, 15u, 28u},
+        .start_hus = {10000u, 12396u, 14792u},
+    };
+    c3_rmt_copy_recovery_plan_t rec;
+    assert(c3_rmt_copy_recovery_build(&plan, 0u, 1500u, 650u, &rec));
+
+    c3_rmt_copy_recovery_state_t st;
+    memset(&st, 0, sizeof(st));
+
+    /* Path A: Copy 1 good -> early cancel -> Copy 2/3 skip */
+    c3_rmt_rec_begin(&st, &rec);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, true) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    uint8_t next = 99u, from_em = 99u;
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(!st.active && st.recovered && st.finished);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 1u, true) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 2u, true) == C3_RMT_REC_ACT_SKIP_RF);
+    c3_rmt_rec_note_canceled(&st, 2u);
+    assert(st.copy1_good == 1u && st.early_cancels == 1u && st.skips_after_win == 4u);
+
+    /* Path B: Copy 1 miss -> RMT deadline -> Copy 2 recovers -> Copy 3 skips */
+    c3_rmt_rec_begin(&st, &rec);
+    assert(c3_rmt_rec_on_hop(&st, &rec, C3_RMT_REC_TAG_DEADLINE_BASE | 0u) == C3_RMT_REC_ACT_ABORT_RX);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    assert(next == 1u && from_em == 0u);
+    c3_rmt_rec_note_em_armed(&st, 1u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 1u, true) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, true) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 2u, true) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(st.copy2_recovered == 1u && st.deadlines_fired == 1u && st.rearms_applied == 1u);
+
+    /* Path C: Copy 1 & 2 miss -> Copy 3 recovers */
+    c3_rmt_rec_begin(&st, &rec);
+    assert(c3_rmt_rec_on_hop(&st, &rec, C3_RMT_REC_TAG_DEADLINE_BASE | 0u) == C3_RMT_REC_ACT_ABORT_RX);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    assert(next == 1u && from_em == 0u);
+    c3_rmt_rec_note_em_armed(&st, 1u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 1u, true) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_hop(&st, &rec, C3_RMT_REC_TAG_DEADLINE_BASE | 1u) == C3_RMT_REC_ACT_ABORT_RX);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    assert(next == 2u && from_em == 1u);
+    c3_rmt_rec_note_em_armed(&st, 2u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 2u, true) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, true) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(st.copy3_recovered == 1u && st.last_em_idx == 2u);
+
+    /* Path D: All 3 miss */
+    c3_rmt_rec_begin(&st, &rec);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_rec_note_em_armed(&st, 1u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 1u, true) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_rec_note_em_armed(&st, 2u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 2u, true) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(st.all_missed == 1u && st.finished && !st.active);
+
+    /* Path E: Copy 2 skipped late -> Copy 3 still runs cleanly; stale hop ignored */
+    c3_rmt_rec_begin(&st, &rec);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_rec_note_em_armed(&st, 1u);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 1u, false) == C3_RMT_REC_ACT_SKIP_RF);
+    /* Stale hop for copy 1 is ignored because active_idx advanced to 2 */
+    assert(c3_rmt_rec_on_hop(&st, &rec, C3_RMT_REC_TAG_DEADLINE_BASE | 1u) == C3_RMT_REC_ACT_NONE);
+    assert(c3_rmt_rec_on_slot_start(&st, &rec, 2u, true) == C3_RMT_REC_ACT_NONE);
+    assert(st.last_em_idx == 1u);
+    assert(c3_rmt_rec_on_hop(&st, &rec, C3_RMT_REC_TAG_DEADLINE_BASE | 2u) == C3_RMT_REC_ACT_ABORT_RX);
+    assert(c3_rmt_rec_on_copy_eof(&st, &rec, false) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(c3_rmt_rec_on_copy_retired(&st, &rec, &next, &from_em) == C3_RMT_REC_ACT_STOP_AND_DONE);
+    assert(st.skips_late == 1u && st.all_missed == 2u);
+}
+
+static void test_multistep_em_rearm(void)
+{
+    uint16_t rec[45], exp[45], saved[45], rx_reset[3] = {0x1111u, 0x2222u, 0x3333u};
+    for (unsigned i = 0u; i < 45u; ++i) {
+        rec[i] = exp[i] = saved[i] = (uint16_t)(0x100u + i);
+    }
+    rec[1] = exp[1] = 0x55AAu;
+    rec[6] = exp[6] = 0x3456u;
+    rec[7] = exp[7] = 0x1234u;
+    rec[8] = exp[8] = 0xDEF0u;
+    rec[9] = exp[9] = 0x42BCu;
+    rec[11] = exp[11] = (uint16_t)(0x0400u | 5u);
+    rec[43] = exp[43] = saved[43] = 0x0000u;
+
+    uint16_t virt0[45], virt1[45], virt2[45];
+    memcpy(virt0, exp, sizeof(virt0));
+    memcpy(virt1, exp, sizeof(virt1));
+    virt1[11] = (uint16_t)((virt1[11] & ~63u) | 18u);
+    memcpy(virt2, exp, sizeof(virt2));
+    virt2[11] = (uint16_t)((virt2[11] & ~63u) | 31u);
+
+    c3_bis_isr_rearm_t s01, s12, s02, chain2;
+    assert(c3_bis_isr_rearm_prepare((uintptr_t)rec, virt0, saved, rx_reset, 0x12343456u, 0xBCDEF0u, 18u, &s01));
+    assert(c3_bis_isr_rearm_prepare((uintptr_t)rec, virt1, saved, rx_reset, 0x12343456u, 0xBCDEF0u, 31u, &s12));
+    assert(c3_bis_isr_rearm_prepare((uintptr_t)rec, virt0, saved, rx_reset, 0x12343456u, 0xBCDEF0u, 31u, &s02));
+    assert(c3_bis_isr_rearm_prepare((uintptr_t)rec, virt2, saved, rx_reset, 0xAABBCCDDu, 0x112233u, 9u, &chain2));
+
+    assert(c3_bis_isr_rearm_apply(&s01, rec, exp));
+    assert((rec[11] & 63u) == 18u);
+    assert(c3_bis_isr_rearm_apply(&s12, rec, exp));
+    assert((rec[11] & 63u) == 31u);
+    assert(c3_bis_isr_rearm_apply(&chain2, rec, exp));
+    assert((rec[11] & 63u) == 9u && rec[6] == 0xCCDDu && rec[7] == 0xAABBu);
+    (void)s02;
+}
+
+static void test_acl_protection_three_copy(void)
+{
+    c3_iso_scheduler_t s = {0};
+    c3_iso_sched_request_t req[4] = {
+        {.start_hus = 66000u, .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 99u},
+        {.start_hus = 68396u, .duration_hus = 1900u, .token = 2u, .bis = 1u, .copy = 1u, .payload_count = 99u},
+        {.start_hus = 70792u, .duration_hus = 1900u, .token = 3u, .bis = 1u, .copy = 2u, .payload_count = 99u},
+        {.start_hus = 73188u, .duration_hus = 3000u, .token = 4u, .bis = 2u, .copy = 0u, .payload_count = 99u},
+    };
+    uint8_t first = 99u, omitted = 99u;
+    assert(c3_iso_scheduler_load(&s, 1u, req, 3u, NULL, 0u, 62500u, 3075u));
+    assert(c3_acl_protection_selection(&s, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+
+    assert(c3_iso_scheduler_load(&s, 2u, req, 4u, NULL, 0u, 62500u, 3075u));
+    assert(c3_acl_protection_selection(&s, 2u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    s.entries[3].request.duration_hus = 1900u;
+    assert(c3_acl_protection_selection(&s, 2u, &first, &omitted));
+    s.entries[3].request.duration_hus = 3000u;
+
+    /* 6-node dual-3-copy stereo batch */
+    c3_iso_sched_request_t req6[6] = {
+        {.start_hus = 66000u, .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 99u},
+        {.start_hus = 68396u, .duration_hus = 1900u, .token = 2u, .bis = 1u, .copy = 1u, .payload_count = 99u},
+        {.start_hus = 70792u, .duration_hus = 1900u, .token = 3u, .bis = 1u, .copy = 2u, .payload_count = 99u},
+        {.start_hus = 73188u, .duration_hus = 1900u, .token = 4u, .bis = 2u, .copy = 0u, .payload_count = 99u},
+        {.start_hus = 75584u, .duration_hus = 1900u, .token = 5u, .bis = 2u, .copy = 1u, .payload_count = 99u},
+        {.start_hus = 77980u, .duration_hus = 1900u, .token = 6u, .bis = 2u, .copy = 2u, .payload_count = 99u},
+    };
+    c3_iso_scheduler_t s6 = {0};
+    assert(c3_iso_scheduler_load(&s6, 1u, req6, 6u, NULL, 0u, 62500u, 3075u));
+    assert(c3_acl_protection_selection(&s6, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    s6.entries[4].request.duration_hus = 3000u;
+    assert(!c3_acl_protection_selection(&s6, 1u, &first, &omitted));
+    s6.entries[4].request.duration_hus = 1900u;
+    s6.entries[5].request.bis = 1u;
+    assert(!c3_acl_protection_selection(&s6, 1u, &first, &omitted));
+    s6.entries[5].request.bis = 2u;
+    s6.entries[4].request.payload_count = 100u;
+    assert(!c3_acl_protection_selection(&s6, 1u, &first, &omitted));
+    s6.entries[4].request.payload_count = 99u;
+    s6.entries[5].request.start_hus = s6.entries[4].request.start_hus + 1000u;
+    assert(!c3_acl_protection_selection(&s6, 1u, &first, &omitted));
+
+    /* 6-node horizon: anchor_lead=10000 HUS places out[5] end at now+23880 HUS (> 23075 HUS) */
+    const uint64_t now = 62500u;
+    const uint64_t a0 = now + 10000u;
+    c3_iso_sched_request_t req6_h[6] = {
+        {.start_hus = a0,          .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 99u},
+        {.start_hus = a0 + 2396u,  .duration_hus = 1900u, .token = 2u, .bis = 1u, .copy = 1u, .payload_count = 99u},
+        {.start_hus = a0 + 4792u,  .duration_hus = 1900u, .token = 3u, .bis = 1u, .copy = 2u, .payload_count = 99u},
+        {.start_hus = a0 + 7188u,  .duration_hus = 1900u, .token = 4u, .bis = 2u, .copy = 0u, .payload_count = 99u},
+        {.start_hus = a0 + 9584u,  .duration_hus = 1900u, .token = 5u, .bis = 2u, .copy = 1u, .payload_count = 99u},
+        {.start_hus = a0 + 11980u, .duration_hus = 1900u, .token = 6u, .bis = 2u, .copy = 2u, .payload_count = 99u},
+    };
+    c3_iso_scheduler_t s6_h = {0};
+    assert(c3_iso_scheduler_load(&s6_h, 1u, req6_h, 6u, NULL, 0u, now, 3075u));
+    c3_acl_timing_snapshot_t snap_a = {
+        .captured_coarse = 100u, .captured_fine = 0u,
+        .scheduled_coarse = 140u, .scheduled_fine = 0u, .duration_hus = 2000u,
+        .start_callback = 1u, .cancel_callback = 2u, .frame_callback = 3u,
+    };
+    snap_a.identity = (c3_coex_identity_t){
+        .count = 5u, .flags = 7u, .manager = 0x1000u,
+        .link_env = 0x2000u, .record = 0x3000u, .link_mask = 2u, .link_id = 1u, .record_id = 0x801u,
+        .arbiter_pending = 0x2000u,
+    };
+    snap_a.identity.states[1] = 9u;
+    assert(c3_acl_epoch_current(&snap_a.lifecycle_epoch));
+    c3_acl_timing_snapshot_t snap_b = snap_a;
+    assert(c3_acl_protection_check_before_anchor(&s6_h, 1u, &snap_a, &snap_b, 1u, now, 2000u, 500u, 500u, 3075u) == C3_ACL_ADMIT_OK);
+    snap_a.scheduled_coarse = snap_b.scheduled_coarse = 132u; /* now + 20000 HUS: ACL overlap still wins */
+    assert(c3_acl_protection_check_before_anchor(&s6_h, 1u, &snap_a, &snap_b, 1u, now, 2000u, 500u, 500u, 3075u) == C3_ACL_ADMIT_OVERLAP);
+
+    /* Reject bad duration or copy order */
+    s.entries[1].request.duration_hus = 3000u;
+    assert(!c3_acl_protection_selection(&s, 2u, &first, &omitted));
+    s.entries[1].request.duration_hus = 1900u;
+    s.entries[3].request.payload_count = 100u;
+    assert(!c3_acl_protection_selection(&s, 2u, &first, &omitted));
+}
+
+int main(void)
+{
+    test_recovery_build();
+    test_recovery_state_machine_paths();
+    test_multistep_em_rearm();
+    test_acl_protection_three_copy();
+    puts("rmt_copy_recovery: PASS");
+    return 0;
+}

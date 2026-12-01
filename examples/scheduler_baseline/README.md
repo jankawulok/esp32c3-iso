@@ -219,9 +219,42 @@ hook proof at BEFORE_STORE. The expected receipt is
 `prepared=1 startup=1 refused=1 stage=2 untouched=1`. This proves the
 native pre-store rejection path. Add `-DC3_SAMPLE_SCHED_ADV_ROUTE=ON`
 to test stock advertising after the refusal.
+
+### Live no-radio takeover test
+
+Build with `-DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`
+(which automatically includes `sdkconfig.defaults.exclusion`). It installs the
+replacement route table via `c3_sched_route_handoff_native_install`, transfers
+both HS and HUS timers to `C3_TIMER_COMPONENT` (epoch 2), schedules one
+no-radio HS alarm through `IP+0x70c` (`coarse + 160`), lets `IP+0x710` fire
+once into `live_no_radio_alarm_cb`, verifies empty radio programmer queue, and
+retires cleanly back to stock timer ownership (epoch 3) and the exact stock
+table. On C3 v0.4 (ELF `d5f1bdfd...`, `.bin` `a4ac9350...`), it passed with
+`pass=1 live_wired=1 prepared=1 installed=1 live_ok=1 clock_ok=1 armed=1 cb_calls=1 cb_in_isr=1 cb_arg_ok=1 cb_clock_ok=1 target_hs=0000090c fired_hs=0000090e/568 delta_hs=2 engine_alarms=1 runtime_passes=1 cb_returns=1 starts=0 cancels=0 fault=0 hs_disabled=1 hus_disabled=1 queue=0/0/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1440`
+and returned cleanly from `app_main()`.
+
+### Live ACL + GATT takeover test
+
+Build with `-DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_ACL=ON`
+(which automatically includes `sdkconfig.defaults.exclusion` with `-O2` and
+`CONFIG_FREERTOS_ISR_STACKSIZE=3072`). After NimBLE host synchronization, it
+assigns a static random address (`BLE_OWN_ADDR_RANDOM`), installs the full
+replacement scheduler table, registers `0xFFF0`/`0xFFF1` GATT read/write
+handlers, advertises as `C3-Sched-ACL`, handles two connections with read/write
+verification and peripheral connection-parameter update, and retires cleanly back
+to stock timer ownership and the exact original route table.
+
+On ESP32-C3 v0.4 (ELF `b3c1c527...`, `.bin` `7775a697...`, `0x95560` bytes)
+with a macOS CoreBluetooth `bleak` central (`LIVE_ACL_CENTRAL PASS sessions=2 reads=31 writes=30`),
+it passed with
+`live ACL takeover pass=1 ... connects=2 disconnects=2 gatt_reads=31 gatt_writes=30 param_upd_req=1 param_updates=1 upd_status=0 conn_itvl=9 adv_inserts=32 con_inserts=261 removes=295 pushes=293 starts=293 cancels=0 alarms=0 finish_completed=293 frame_returns=293 slice_completed=18 plan_completed=7 runtime_passes=586 cb_returns=293 fault=0 pre_retire_idle=1 hs_disabled=1 hus_disabled=1 queue=5/5/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1384`
+and returned cleanly from `app_main()`. BIG/BIS/ISO streams are not enabled in this mode.
+
 # ACL callback target probe
 
-To capture the live IP+0x860 target during a normal ACL connection, configure
+To capture the live IP+0x860 target during a normal ACL connection (separate
+from ROM `r_lld_con_frm_cbk`, whose `lw t1,860(a5)` is decimal `+860` =
+`IP+0x35c` `r_lld_con_frm_isr` rather than `IP+0x860`), configure
 this example with `-D C3_SAMPLE_ACL_HOOK_TRACE=ON`. This option starts a
 connectable NimBLE peripheral and the fixed-ring ACL trace task. It only reads
 the current hook word before forwarding ROM frame callbacks; records are

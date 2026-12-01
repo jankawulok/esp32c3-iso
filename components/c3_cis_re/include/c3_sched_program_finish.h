@@ -28,6 +28,7 @@ typedef struct {
   * mean a partial write; the owner stops and never rolls back/reuses a lease. */
  bool (*commit)(void *,const c3_sched_finish_plan_t *);
  bool (*idle)(void *); /* native sleep-prevent clear(512), only for empty queue */
+ bool (*capture_software)(void *,c3_sched_program_snapshot_t *);
 } c3_sched_finish_driver_t;
 typedef struct {
  c3_sched_frame_command_t frame;

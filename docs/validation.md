@@ -1,5 +1,59 @@
 # Packaging validation
 
+## Live ACL + GATT scheduler takeover — 2026-11-24
+
+Final receipt: ESP32-C3 v0.4 (`/dev/cu.usbmodem1101`) live BLE advertising + peripheral ACL + GATT takeover PASS (`pass=1`, `connects=2`, `disconnects=2`, `gatt_reads=31`, `gatt_writes=30`, `param_upd_req=1`, `param_updates=1`, `upd_status=0` (`itvl=9 -> 36`), `adv_inserts=32`, `con_inserts=261`, `removes=295`, `pushes=293`, `starts=293`, `finish_completed=293`, `frame_returns=293`, `slice_completed=18`, `plan_completed=7`, `runtime_passes=586`, `cb_returns=293`, `fault=0`, `pre_retire_idle=1`, `hs_disabled=1`, `hus_disabled=1`, `queue=5/5/0`, `retired=1`, `can_disable=1`, `restored_exact=1`, `owners=1:3/1:3`, `post_idle=1`, `step=9/9`, `rel=1/1`, `stack_hwm=1384`, zero panics/traps/IWDT/resets); Mac `bleak` central PASS (`LIVE_ACL_CENTRAL PASS sessions=2 reads=31 writes=30`); complete receiver host gate (`tools/check_receiver_host.py`) PASS (radio not tested, including 6 positive/negative in-place ACL duration sync tests in `tests/test_sched_engine.c`); all 3 sibling `examples/scheduler_baseline` CMake configurations (`-O2`, `CONFIG_FREERTOS_ISR_STACKSIZE=3072`) built cleanly; strict direct-transfer audit (`audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`) PASS (`Direct scheduler transfers {'app': 1, 'rom': 39}`, 1 approved transfer `push -> 0x40001540 r_sch_prog_push`, `unapproved_app_transfers: []`, `rom_ip_0x860_loads: []`); 39-root RT IRAM closure audit (`check_scheduler_rt_closure.py`) PASS (`direct_code_placement_pass: true`, 276 ELF functions / 83,134 bytes, `failures: []`, `rom_targets` contains only `__call_memset`, `__call_r_emi_get_mem_addr_by_offset`, `__call_r_sdk_config_get_opts`, zero `__call___udivdi3`/`__call___umoddi3`).
+
+Firmware artifacts (outside Git, IDF `fff9895c82d744c7237be8847347bdd1b07c6643` `v6.1-dirty`, controller `[51d9dfd]`, pinned ROM `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`):
+- Live ACL (`C3_SAMPLE_SCHED_LIVE_ACL=ON`): ELF `b3c1c527deb1ce8485a00a2e0f443b57e142720e6c8d854dca6fd9959beb7c93`, `.bin` `7775a6979becd7eb148899a3c13b597d8e747d48c63fa9aa2fab10c206b85173` (`0x95560` / 611,680 bytes).
+- Live no-radio (`C3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`): ELF `e02a8c5102106a081105ce164ecedee1e4f6b52ed73d0c4c1ec9e96ec1f8f5cb`, `.bin` `a337c73277202982597787b9eeea6084e996fbe7cba6bd41c11317f55fef64ef` (601,744 bytes).
+- Installer preflight refusal (`C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON`): ELF `f83268591a89655f7d4f5faeef8e4ac0c80c37735cfac36e1bb11735c0e20b97`, `.bin` `616d31e684ac56644bb6aa9723ba18046772435bb77cdb7f42c84c9b69049b27` (583,840 bytes).
+
+
+## Live no-radio scheduler takeover — 2026-11-21
+
+Final receipt: ESP32-C3 v0.4 hardware run PASS (`pass=1`, `installed=1`,
+`cb_calls=1`, `cb_in_isr=1`, `delta_hs=2`, `engine_alarms=1`, `runtime_passes=1`,
+`cb_returns=1`, `starts=0`, `cancels=0`, `fault=0`, `queue=0/0/0`, `retired=1`,
+`can_disable=1`, `restored_exact=1`, `owners=1:3/1:3`, `post_idle=1`, `step=9/9`,
+`rel=1/1`, `stack_hwm=1440`, zero panics/traps/resets); `build-installer-next`
+(`C3_SAMPLE_SCHED_LIVE_NO_RADIO=OFF`) C3 build PASS; complete receiver host gate
+(`tools/check_receiver_host.py`) PASS (radio not tested); strict-warning Clang
+ASan/UBSan (`-Wall -Wextra -Werror -fsanitize=address,undefined`) suites
+(`sched_route_handoff`, `sched_dispatch`, `sched_alarm_entry`,
+`sched_init_entry`, `sched_entry_catalog`) PASS; strict direct-transfer audit
+(`audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`)
+on both ELFs PASS with 1 approved application transfer (`push -> 0x40001540
+r_sch_prog_push`), 0 unapproved application transfers, 39 ROM veneer transfers,
+`rom_ip_0x860_loads: []`, and verified `r_lld_con_frm_cbk` `lw t1,860(a5)` =
+`IP+0x35c` (`r_lld_con_frm_isr` = `0x400010d0`) for statuses 0 and 1; ISR/callback
+RT direct placement closure (`check_scheduler_rt_closure.py` across 21
+IRAM/callback roots) PASS (`direct_code_placement_pass: true`, 236 ELF
+functions / 48222 bytes, 0 failures; task-only `c3_sched_bootstrap_timer_capture`
+and `check_installer_live_startup` run cache-on under `vTaskSuspendAll()`;
+indirect sites/data residency/ROM internals remain open bounds).
+
+Firmware artifacts (outside Git, IDF `fff9895c82d744c7237be8847347bdd1b07c6643`
+`v6.1-dirty`, controller `[51d9dfd]`, pinned ROM
+`19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`):
+- Live no-radio (`C3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`): ELF
+  `d5f1bdfd4b5078fb37e67b352e474a4fb458b0e75463631f590556a8f4b43d2b`, `.bin`
+  `a4ac9350d89497d244d4a612b3fa2eefe27f91990f1f2c437d07a529a4ece3c4` (`0x94920` bytes).
+- Refusal build (`C3_SAMPLE_SCHED_LIVE_NO_RADIO=OFF`): ELF
+  `3ffb72c41be6cb66e678d7622931fccf651f05fb53b217d07991259761213cb7`, `.bin`
+  `3affe0c395b125443217b9cef57f76654d72bc641d0ee4bf875f9ff58b6fa981` (`0x908f0` bytes).
+
+Fixes landed and verified:
+- `c3_sched_runtime_native.c`: clear/restore `MSTATUS_MIE` in `entry()` around
+  `guard()` / `c3_sched_runtime_native_run()` (IDF `_interrupt_handler` sets
+  `MIE=1` before C ISRs); add `disarming` flag in
+  `c3_sched_runtime_native_disarm()` around `c3_sched_runtime_pause()`.
+- `c3_sched_bootstrap_services.c`: add `IRAM_ATTR` on ESP target
+  `c3_sched_bootstrap_services_prepare` (`0x4038225c`).
+- `examples/scheduler_baseline/main/main.c`: move `live_after_routes` /
+  `live_after_receipt` off the 3584-byte main stack to static DRAM and guard
+  refusal-only helpers under `#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO`.
+
 ## Frozen route-publication mechanism — 2026-11-16
 
 Final receipt: focused strict-warning Clang ASan/UBSan handoff and INIT/idle

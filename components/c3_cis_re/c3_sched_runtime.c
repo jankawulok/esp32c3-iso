@@ -2,14 +2,16 @@
 #include "c3_sched_rt.h"
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
-static C3_SCHED_RT bool owner(const c3_sched_runtime_t *s)
+static C3_SCHED_RT bool owner_light(const c3_sched_runtime_t *s)
 {
- return s&&s->initialized&&!s->uncertain&&!s->dispatch.uncertain&&s->engine&&c3_sched_engine_valid(s->engine)&&!s->engine->fault&&
+ return s&&s->initialized&&!s->uncertain&&!s->dispatch.uncertain&&s->engine&&!s->engine->fault&&
   s->dispatch.ticket.generation==s->ticket.generation&&s->dispatch.ticket.hs_epoch==s->ticket.hs_epoch&&s->dispatch.ticket.hus_epoch==s->ticket.hus_epoch&&
   s->ticket.generation==s->engine->bridge.events.generation&&
   c3_sched_timer_owner_matches(&s->engine->hs_owner,s->ticket.hs_epoch,C3_TIMER_COMPONENT)&&
   c3_sched_timer_owner_matches(&s->engine->hus_owner,s->ticket.hus_epoch,C3_TIMER_COMPONENT);
 }
+static C3_SCHED_RT bool owner(const c3_sched_runtime_t *s)
+{return owner_light(s)&&c3_sched_engine_valid(s->engine);}
 static C3_SCHED_RT c3_sched_runtime_result_t fault(c3_sched_runtime_t *s)
 {
  s->uncertain=true;s->busy=false;s->dispatch.uncertain=true;s->engine->fault=true;
@@ -30,7 +32,7 @@ static C3_SCHED_RT c3_sched_runtime_result_t kick(c3_sched_runtime_t *s)
  uint32_t serial=s->dispatch.kick_serial;
  c3_sched_kick_result_t r=s->driver.kick(s->driver.context,&s->dispatch,s->engine,s->ticket,serial);
  if(r==C3_SCHED_KICK_SKIP_PENDING&&s->dispatch.kick_pending&&s->dispatch.kick_serial==serial)return C3_RUNTIME_KICK_HELD;
- if(r!=C3_SCHED_KICK_COMPLETED||s->dispatch.kick_pending||!owner(s))return fault(s);
+ if(r!=C3_SCHED_KICK_COMPLETED||s->dispatch.kick_pending||!owner_light(s))return fault(s);
  return C3_RUNTIME_PROGRESS;
 }
 C3_SCHED_RT c3_sched_runtime_result_t c3_sched_runtime_run(c3_sched_runtime_t *s,unsigned budget)
@@ -38,16 +40,16 @@ C3_SCHED_RT c3_sched_runtime_result_t c3_sched_runtime_run(c3_sched_runtime_t *s
  if(!s||!s->initialized||s->busy||s->paused||s->uncertain||!budget||budget>3||s->passes==UINT32_MAX)return C3_RUNTIME_REFUSED;
  if(!owner(s))return fault(s);
  s->busy=true;
- if(!s->driver.guard(s->driver.context)||!s->driver.deliver(s->driver.context,&s->dispatch,s->engine,s->ticket)||!owner(s))return fault(s);
+ if(!s->driver.guard(s->driver.context)||!s->driver.deliver(s->driver.context,&s->dispatch,s->engine,s->ticket)||!owner_light(s))return fault(s);
  c3_sched_runtime_result_t held=kick(s);
  if(held==C3_RUNTIME_UNCONFIRMED)return held;
  if(held==C3_RUNTIME_KICK_HELD) {
-  if(!s->driver.publish(s->driver.context)||!s->driver.guard(s->driver.context)||!owner(s))return fault(s);
+  if(!s->driver.publish(s->driver.context)||!s->driver.guard(s->driver.context)||!owner_light(s))return fault(s);
   s->busy=false;return held;
  }
- if(!c3_sched_dispatch_run(&s->dispatch,s->engine,&s->driver.callbacks,s->driver.prog_delay,budget,&s->result)||s->result.fault||!owner(s))return fault(s);
+ if(!c3_sched_dispatch_run(&s->dispatch,s->engine,&s->driver.callbacks,s->driver.prog_delay,budget,&s->result)||s->result.fault||!owner_light(s))return fault(s);
  held=kick(s);if(held==C3_RUNTIME_UNCONFIRMED)return held;
- if(!s->driver.publish(s->driver.context)||!owner(s)||!s->driver.guard(s->driver.context))return fault(s);
+ if(!s->driver.publish(s->driver.context)||!owner_light(s)||!s->driver.guard(s->driver.context))return fault(s);
  if(held!=C3_RUNTIME_KICK_HELD&&
     (!c3_sched_dispatch_apply_timers(&s->dispatch,s->engine,s->driver.hs,s->driver.hus,s->driver.prog_delay,&s->timers)||s->timers.fault))return fault(s);
  if(!owner(s)||!s->driver.guard(s->driver.context))return fault(s);

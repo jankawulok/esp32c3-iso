@@ -11,9 +11,14 @@
 #include "c3_acl_epoch.h"
 #include "c3_acl_protection.h"
 #endif
+#ifndef C3_CIS_RE_LEAN_BUILD
+#define C3_CIS_RE_LEAN_BUILD 0
+#endif
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_rx_ring_probe.h"
+#endif
 #include "c3_bt_probe.h"
-#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
+#if C3_CIS_RE_ACL_BIS_SINGLE_PROBE && !C3_CIS_RE_LEAN_BUILD
 #include "c3_acl_bis_single.h"
 #endif
 
@@ -21,6 +26,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -96,6 +102,7 @@ void c3_allocator_observer_start(void);
 extern const char c3_cis_re_llcp_rsp_format[5];
 #endif
 
+#if !C3_CIS_RE_LEAN_BUILD
 typedef struct {
     int64_t esp_time_us;
     uint64_t controller_time_us;
@@ -129,12 +136,14 @@ typedef struct {
     uint16_t hci_handle;
     uint16_t lld_link_id;
 } probe_record_t;
+#endif
 
 static StaticTask_t s_sample_task_tcb;
-static StaticTask_t s_log_task_tcb;
 static StackType_t s_sample_task_stack[PROBE_SAMPLE_TASK_STACK_BYTES / sizeof(StackType_t)];
-static StackType_t s_log_task_stack[PROBE_LOG_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_sample_task;
+#if !C3_CIS_RE_LEAN_BUILD
+static StaticTask_t s_log_task_tcb;
+static StackType_t s_log_task_stack[PROBE_LOG_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_log_task;
 
 static probe_record_t s_ring[PROBE_RING_CAPACITY];
@@ -142,6 +151,7 @@ static uint8_t s_ring_head;
 static uint8_t s_ring_tail;
 static uint32_t s_ring_dropped;
 static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 static uint16_t s_hci_handle = NO_CONNECTION_HANDLE;
 static portMUX_TYPE s_link_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -223,7 +233,7 @@ llcp_handler_table_probe(void)
  * undocumented ROM symbol. The RISC-V machine ABI and values are documented
  * in notes/controller_abi.md and notes/rom_symbols.md.
  */
-static inline void
+static inline void IRAM_ATTR
 controller_time_read(uint32_t *coarse, uint32_t *fine)
 {
     register uint32_t a0_value __asm__("a0");
@@ -241,11 +251,12 @@ controller_time_read(uint32_t *coarse, uint32_t *fine)
     *fine = a1_value;
 }
 
-void c3_bt_probe_time_read(uint32_t *coarse, uint32_t *fine)
+void IRAM_ATTR c3_bt_probe_time_read(uint32_t *coarse, uint32_t *fine)
 {
     controller_time_read(coarse, fine);
 }
 
+#if !C3_CIS_RE_LEAN_BUILD
 /* One integer argument in a0, integer result in a0; no guessed C prototype. */
 static inline uint32_t
 connection_event_counter_read(uint32_t link_id)
@@ -299,6 +310,7 @@ ring_pop(probe_record_t *record, uint32_t *dropped)
 
     return available;
 }
+#endif
 
 static uint16_t
 connected_handle_get(void)
@@ -312,6 +324,7 @@ connected_handle_get(void)
     return handle;
 }
 
+#if !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 static uint16_t s_freeze_handle=NO_CONNECTION_HANDLE;
 static unsigned s_freeze_wait, s_freeze_remaining;
@@ -521,13 +534,11 @@ static void epoch_geometry_sample(uint16_t handle,probe_record_t *record)
     if(readable)s_epoch_previous=current;
 }
 #endif
+#endif
 
 static void
 sample_task(void *arg)
 {
-    TickType_t wake = xTaskGetTickCount();
-    const TickType_t period = pdMS_TO_TICKS(PROBE_SAMPLE_PERIOD_MS);
-
     (void)arg;
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     ESP_LOGI(TAG,"experimental stream owner ready; no per-packet HCI wake");
@@ -536,7 +547,9 @@ sample_task(void *arg)
         c3_acl_controller_stream_wake();
         (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1));
     }
-#endif
+#else
+    TickType_t wake = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(PROBE_SAMPLE_PERIOD_MS);
     ESP_LOGI(TAG, "read-only sample task started; waiting for ACL");
 
     for (;;) {
@@ -606,8 +619,10 @@ sample_task(void *arg)
 
         vTaskDelayUntil(&wake, period);
     }
+#endif
 }
 
+#if !C3_CIS_RE_LEAN_BUILD
 static void
 log_task(void *arg)
 {
@@ -758,13 +773,20 @@ log_task(void *arg)
         }
     }
 }
+#endif
 
 void
 c3_bt_probe_start(void)
 {
+#if C3_CIS_RE_LEAN_BUILD
+    if (s_sample_task != NULL) {
+        return;
+    }
+#else
     if (s_sample_task != NULL || s_log_task != NULL) {
         return;
     }
+#endif
 
 #if CONFIG_C3_CIS_RE_LLCP_FORMAT_ANCHOR
     /* This task-side diagnostic reference retains the descriptor in the ELF. */
@@ -779,21 +801,29 @@ c3_bt_probe_start(void)
     c3_allocator_observer_start();
 #endif
 
-#if C3_CIS_RE_RX_RING_PROBE
+#if C3_CIS_RE_RX_RING_PROBE && !C3_CIS_RE_LEAN_BUILD
     c3_rx_ring_probe_init();
 #endif
 
+#if !C3_CIS_RE_LEAN_BUILD
     s_log_task = xTaskCreateStatic(log_task, "c3_probe_log",
                                    sizeof(s_log_task_stack), NULL,
                                    PROBE_TASK_PRIORITY, s_log_task_stack,
                                    &s_log_task_tcb);
+#endif
     s_sample_task = xTaskCreateStatic(sample_task, "c3_probe_sample",
                                       sizeof(s_sample_task_stack), NULL,
                                       C3_CIS_RE_ACL_CONTROLLER_STREAM?8u:PROBE_TASK_PRIORITY, s_sample_task_stack,
                                       &s_sample_task_tcb);
+#if C3_CIS_RE_LEAN_BUILD
+    if (s_sample_task == NULL) {
+        ESP_LOGE(TAG, "static task creation failed");
+    }
+#else
     if (s_log_task == NULL || s_sample_task == NULL) {
         ESP_LOGE(TAG, "static task creation failed");
     }
+#endif
 }
 
 void

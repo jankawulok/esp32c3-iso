@@ -3,7 +3,14 @@
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
 static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
-{const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;}
+{
+ if(!(((uintptr_t)a|(uintptr_t)b|(uintptr_t)n)&3u)) {
+  const uint32_t *x=a,*y=b;
+  for(size_t i=0;i<n/4u;i++)if(x[i]!=y[i])return false;
+  return true;
+ }
+ const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
+}
 static C3_SCHED_RT bool image_equal(const c3_sched_aux_image_t *a,const c3_sched_aux_image_t *b)
 {return equal(a->alarm,b->alarm,8)&&equal(a->plan,b->plan,8)&&equal(a->slice,b->slice,96)&&equal(a->params,b->params,8)&&a->msb==b->msb&&a->conflict==b->conflict;}
 static C3_SCHED_RT void put(uint8_t *p,uint32_t v)
@@ -12,13 +19,15 @@ static C3_SCHED_RT void half(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_
 static C3_SCHED_RT uint32_t get(const uint8_t *p)
 {return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static C3_SCHED_RT unsigned size(c3_sched_aux_kind_t kind){return kind==C3_AUX_ALARM?12:28;}
-static C3_SCHED_RT bool current(const c3_sched_engine_t *e,const c3_sched_aux_plan_t *p)
+static C3_SCHED_RT bool current_light(const c3_sched_engine_t *e,const c3_sched_aux_plan_t *p)
 {
- return e&&p&&p->count<=C3_SCHED_AUX_NODES&&c3_sched_engine_valid(e)&&!e->fault&&p->generation==e->bridge.events.generation&&
+ return e&&p&&p->count<=C3_SCHED_AUX_NODES&&!e->fault&&p->generation==e->bridge.events.generation&&
   p->alarm_revision==e->alarms.revision&&p->plan_revision==e->plans.revision&&p->slice_revision==e->slices.revision&&
   c3_sched_timer_owner_matches(&e->hs_owner,p->hs_epoch,C3_TIMER_COMPONENT)&&
   c3_sched_timer_owner_matches(&e->hus_owner,p->hus_epoch,C3_TIMER_COMPONENT);
 }
+static C3_SCHED_RT bool current(const c3_sched_engine_t *e,const c3_sched_aux_plan_t *p)
+{return current_light(e,p)&&c3_sched_engine_valid(e);}
 static C3_SCHED_RT int find(const c3_sched_aux_plan_t *p,c3_sched_aux_kind_t kind,uint32_t id)
 {for(unsigned i=0;i<p->count;i++)if(p->nodes[i].source.kind==kind&&p->nodes[i].source.id==id)return (int)i;return -1;}
 static C3_SCHED_RT bool conflict(const c3_sched_engine_t *e,uintptr_t cookie)
@@ -154,6 +163,19 @@ C3_SCHED_RT bool c3_sched_aux_sync(c3_sched_aux_publication_t *s,c3_sched_engine
  if(!s||!e||!d||!d->read||!d->write||!s->initialized||s->busy||s->uncertain||s->commits==UINT32_MAX||
     s->generation!=e->bridge.events.generation||overlap(s,sizeof *s,e,sizeof *e)||overlap(s,sizeof *s,d,sizeof *d)||overlap(e,sizeof *e,d,sizeof *d))return false;
  c3_sched_aux_driver_t driver=*d;s->busy=true;unsigned count=0;
+ if(s->commits&&s->plan.generation==e->bridge.events.generation&&s->plan.alarm_revision==e->alarms.revision&&
+    s->plan.plan_revision==e->plans.revision&&s->plan.slice_revision==e->slices.revision&&
+    s->plan.hs_epoch==e->hs_owner.epoch&&s->plan.hus_epoch==e->hus_owner.epoch&&
+    s->plan.after.msb==(e->plans.time_msb?1:0)&&s->plan.after.conflict==s->conflict) {
+  if(!current_light(e,&s->plan)||!driver.read(driver.context,&s->image,s->sources,C3_SCHED_AUX_NODES,&count)||
+     !image_equal(&s->image,&s->expected)||count!=s->plan.count)return fault(s,e);
+  for(unsigned i=0;i<count;i++) {
+   int at=find(&s->plan,s->sources[i].kind,s->sources[i].id);
+   if(at<0||s->sources[i].cookie!=s->plan.nodes[at].source.cookie||!equal(s->sources[i].raw,s->plan.nodes[at].after,size(s->sources[i].kind)))return fault(s,e);
+   for(unsigned j=0;j<i;j++)if(s->sources[i].kind==s->sources[j].kind&&s->sources[i].id==s->sources[j].id)return fault(s,e);
+  }
+  s->commits++;s->busy=false;return true;
+ }
  if(!driver.read(driver.context,&s->image,s->sources,C3_SCHED_AUX_NODES,&count)||
     !image_equal(&s->image,&s->expected)||
     !c3_sched_aux_build(e,&s->image,s->sources,count,s->conflict,&s->plan)||!driver.write(driver.context,&s->plan)||

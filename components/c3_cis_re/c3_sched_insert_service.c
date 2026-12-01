@@ -2,16 +2,18 @@
 #include "c3_sched_rt.h"
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
-static C3_SCHED_RT bool ready(const c3_sched_insert_service_t *s)
+static C3_SCHED_RT bool ready_light(const c3_sched_insert_service_t *s)
 {
  return s&&s->initialized&&s->engine&&!overlap(s,sizeof *s,s->engine,sizeof *s->engine)&&
   s->driver.guard&&s->driver.now&&s->driver.publish&&s->driver.write_candidate&&s->driver.rearm&&s->driver.request_sw&&
-  c3_sched_engine_valid(s->engine)&&!s->engine->fault&&s->engine->bridge.events.generation==s->generation&&
+  !s->engine->fault&&s->engine->bridge.events.generation==s->generation&&
   c3_sched_timer_owner_matches(&s->engine->hs_owner,s->hs_epoch,C3_TIMER_COMPONENT)&&
   c3_sched_timer_owner_matches(&s->engine->hus_owner,s->hus_epoch,C3_TIMER_COMPONENT);
 }
+static C3_SCHED_RT bool ready(const c3_sched_insert_service_t *s)
+{return ready_light(s)&&c3_sched_engine_valid(s->engine);}
 static C3_SCHED_RT bool current(c3_sched_insert_service_t *s)
-{return s->driver.guard(s->driver.context)&&ready(s)&&!s->uncertain&&s->engine->bridge.calendar.revision==s->revision;}
+{return s->driver.guard(s->driver.context)&&ready_light(s)&&!s->uncertain&&s->engine->bridge.calendar.revision==s->revision;}
 static C3_SCHED_RT c3_sched_insert_service_result_t fault(c3_sched_insert_service_t *s)
 {s->uncertain=true;s->busy=false;s->engine->fault=true;s->engine->hs_owner.uncertain=true;s->engine->hus_owner.uncertain=true;return C3_INSERT_SERVICE_FAULT;}
 bool c3_sched_insert_service_init(c3_sched_insert_service_t *s,c3_sched_engine_t *e,const c3_sched_insert_driver_t *d,uint8_t delay)
@@ -65,7 +67,7 @@ C3_SCHED_RT c3_sched_insert_service_result_t c3_sched_insert_service_run(c3_sche
    if(s->retry.software_interrupt_needed&&(!s->driver.request_sw(s->driver.context)||!current(s)))goto failed;
   }
  }
- if(!current(s))goto failed;
+ if(!ready_light(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision)goto failed;
  s->completed++;s->busy=false;*out=s->translated.raw_status;return C3_INSERT_SERVICE_DONE;
  failed:return fault(s);
 }

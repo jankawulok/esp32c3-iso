@@ -45,6 +45,7 @@ bool c3_sched_program_capture_native_prepare(c3_sched_program_capture_t *,
  * binding/source latches uncertainty. False preserves output; scratch changes.
  * Caller must capture exactly at each retirement boundary, not after a scan. */
 bool c3_sched_program_capture_native_read(c3_sched_program_capture_t *,c3_sched_program_capture_image_t *);
+bool c3_sched_program_capture_native_read_software(c3_sched_program_capture_t *,c3_sched_program_snapshot_t *);
 /* c3_sched_frame_driver_t.capture adapter, same qualification requirements.
  * OFF preserves both outputs and never calls the verifier or mapper. */
 bool c3_sched_program_capture_native_frame(void *,c3_sched_program_snapshot_t *,bool *exclusive);

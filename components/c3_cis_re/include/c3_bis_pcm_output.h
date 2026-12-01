@@ -28,7 +28,13 @@ esp_err_t c3_bis_pcm_output_abort_for_reanchor(void);
  * underruns counts10ms silence writes when the PCM queue was empty, not proven
  * DMA starvation. No log in writer/ISR; call at a low cadence from normal task. */
 void c3_bis_pcm_output_log_progress(void);
+void c3_bis_pcm_output_log_summary(void);
+void c3_bis_pcm_output_check_health(void);
 
 /* Single-producer task advisory; enables bounded backpressure before push.
  * Not an ISR API and not a DMA presentation timestamp. */
 bool c3_bis_pcm_output_can_push(void);
+
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL
+bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm);
+#endif

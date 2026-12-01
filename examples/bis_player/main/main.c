@@ -33,7 +33,16 @@
 #include "c3_bis_acquisition.h"
 #include "c3_bis_frame_sink.h"
 #include "decode_worker.h"
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_SAMPLE_CONTROLLER_AUDIO
+#include "controller_stream_audio.h"
+#endif
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+#include "c3_activity_guard.h"
+#if C3_CIS_RE_LEAN_BUILD
+#include "c3_acl_controller_preflight.h"
+#endif
+#endif
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
 #include "c3_native_iso_probe.h"
 #endif
@@ -64,9 +73,11 @@ static c3_native_discovery_t receiver_discovery;
 #include <string.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -83,6 +94,7 @@ static c3_native_discovery_t receiver_discovery;
 #include "c3_bis_pcm_output.h"
 #endif
 #include "c3_sched.h"
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_dtm_probe.h"
 #if C3_CIS_RE_RX_STATIC_OWNER
 #include "c3_rx_owner.h"
@@ -93,18 +105,21 @@ static c3_native_discovery_t receiver_discovery;
 #if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
 #include "c3_rx_param_probe.h"
 #endif
+#endif
 #include "c3_sync_probe.h"
 #include "c3_bis_handoff.h"
 #include "c3_bis_acquisition_handoff.h"
-#define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
-#define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
-#define C3_BIS_COMPONENT_OWNER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
-#define C3_BIS_COMPONENT_ROUTER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && C3_CIS_RE_BIG_CONTROL_RX_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED)
+#define C3_BIS_COMPONENT_HANDOFF (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_NRF_NATIVE_SOURCE)
+#define C3_BIS_COMPONENT_RX_START (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_RX_PARAM_PROBE && (CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST || C3_CIS_RE_NATIVE_PAYLOAD_ONLY))
+#define C3_BIS_COMPONENT_OWNER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST)
+#define C3_BIS_COMPONENT_ROUTER (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD && !C3_CIS_RE_NATIVE_CONTRACT_PROBE && C3_CIS_RE_BIG_CONTROL_RX_PROBE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED)
 #define C3_BIS_COMPONENT_ENCODED (C3_BIS_COMPONENT_RX_START && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NRF_NATIVE_SOURCE)
-#define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
+#define C3_BIS_COMPONENT_PROFILE (C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD && CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED && !C3_CIS_RE_NATIVE_CONTRACT_PROBE)
 #include "c3_base.h"
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_bis_rx_loop.h"
 #include "c3_bis_rx_policy.h"
+#endif
 #include "c3_broadcast_select.h"
 #include "c3_adv_reassembly.h"
 #include "c3_task_handoff.h"
@@ -130,13 +145,22 @@ static c3_native_discovery_t receiver_discovery;
 #endif
 
 #define C3_TEST_SERVICE_UUID 0xFFF0
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "c3_acl_controller_rx.h"
+#include "c3_acl_controller_noop.h"
+#include "mixed_sched_activator.h"
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#endif
+#endif
+#include "ble_console.h"
 #if C3_SAMPLE_BAP_FRONTEND
 #include "c3_bap_receiver.h"
 #endif
 #define C3_TEST_VALUE_UUID 0xFFF1
 
 static const char *TAG = "c3_cis_baseline";
-#if C3_CIS_RE_NATIVE_BACKEND
+#if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_NATIVE_CONTRACT_PROBE
 static c3_native_receiver_client_t receiver_native_client;
 #define receiver_native_application receiver_native_client.application
@@ -167,11 +191,24 @@ static uint8_t own_addr_type;
 static uint16_t connection_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t test_value_handle;
 static uint32_t test_read_count;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+#define C3_RECOVERY_RTC_MAGIC UINT32_C(0xc3b150e1)
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic;
+    uint32_t restarts;
+    uint32_t reason;
+    uint32_t clean;
+    uint32_t frames;
+    uint32_t rx_ev;
+    uint32_t noop_flags;
+    uint32_t rx_flags;
+} s_recovery_rtc;
+#endif
 #if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
 static c3_bis_acquisition_t periodic_acquisition;
 static void start_periodic_sync_probe(void);
 #endif
-#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !C3_CIS_RE_LEAN_BUILD
 static bool dtm_test_active;
 static unsigned rx_session_number = 1u;
 #endif
@@ -437,11 +474,17 @@ static void observe_periodic_report(const c3_bis_periodic_report_t *record,void 
     }
     ++observer->payloads_drained;
 }
+static atomic_uint observed_base_frame_bytes=100u;
+static atomic_uint observed_base_presentation_delay_us=20000u;
 static void observe_candidate(c3_bis_rx_candidate_result_t result,const c3_bis_rx_candidate_t *candidate,void *context)
 {
     (void)context;
     if(result==C3_BIS_RX_CANDIDATE_ACCEPTED && candidate) {
         const c3_base_selection_t *selection=&candidate->base;
+        if(selection->frame_bytes>=20u && selection->frame_bytes<=128u)
+            atomic_store_explicit(&observed_base_frame_bytes,selection->frame_bytes,memory_order_release);
+        if(selection->presentation_delay_us<=0xffffffu)
+            atomic_store_explicit(&observed_base_presentation_delay_us,selection->presentation_delay_us,memory_order_release);
         ESP_LOGI(TAG,"BASE BIS=%u rate=%" PRIu32 " frame=%u presentation_delay_us=%" PRIu32,
             selection->bis_index,selection->sample_rate_hz,selection->frame_bytes,selection->presentation_delay_us);
     } else if(result==C3_BIS_RX_CANDIDATE_MALFORMED) ESP_LOGW(TAG,"Malformed periodic AdvData rejected");
@@ -539,7 +582,7 @@ start_periodic_sync_probe(void)
 }
 #endif
 
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && !C3_CIS_RE_LEAN_BUILD
 /* Called only from the main acquisition wait, never from the GAP callback or
  * logger. Main cannot simultaneously be handing off that PA slot to RX. */
 static bool acquisition_acl_idle(void *context)
@@ -548,7 +591,7 @@ static bool acquisition_acl_idle(void *context)
     return connection_handle == BLE_HS_CONN_HANDLE_NONE;
 }
 #endif
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_NATIVE_BACKEND
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && C3_CIS_RE_RX_SESSIONS == 0 && !C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_LEAN_BUILD
 static bool acquisition_restart_scan(void *context)
 {
     (void)context;
@@ -564,7 +607,7 @@ static bool service_reacquire_lost_sync(void)
 }
 #endif
 
-#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TEST && CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_LEAN_BUILD
 /* Main task only: logger receipt excludes an in-flight CreateSync call. */
 static bool cancel_periodic_acquisition(void)
 {
@@ -597,6 +640,60 @@ log_connection_parameters(uint16_t handle, const char *event_name, bool new_sess
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
 static atomic_uint single_acl_handle=BLE_HS_CONN_HANDLE_NONE;
 #endif
+static uint8_t acl_conn_upd_retries;
+
+static void
+request_acl_conn_update(uint16_t handle)
+{
+    /* A 420 ms central timeout covers fewer than nine ACL intervals.
+     * Request a normal BLE timeout with more margin for RF gaps.
+     * The audio coexistence diagnostic separately requests its
+     * configured interval and zero latency through normal GAP. */
+    struct ble_gap_conn_desc desc;
+#if C3_CIS_RE_STANDALONE_STREAM
+    if (ble_gap_conn_find(handle, &desc) == 0 &&
+        (desc.supervision_timeout < 400u || desc.conn_itvl < 160u ||
+         desc.conn_itvl > 260u || desc.conn_latency != 0u)) {
+        struct ble_gap_upd_params params = {
+            .itvl_min = 204u,
+            .itvl_max = 228u,
+            .latency = 0u,
+            .supervision_timeout = desc.supervision_timeout < 600u ? 600u : desc.supervision_timeout,
+            .min_ce_len = 0u,
+            .max_ce_len = 0u,
+        };
+        int rc = ble_gap_update_params(handle, &params);
+        ESP_LOGI(TAG, "request ACL interval=204..228*1.25ms latency=0 timeout=%u*10ms; rc=%d",
+            params.supervision_timeout, rc);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "request ACL update rc=%d", rc);
+        }
+    }
+#else
+    if (ble_gap_conn_find(handle, &desc) == 0 &&
+        (desc.supervision_timeout < 400u ||
+         ((C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM) &&
+          (desc.conn_itvl != (C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:C3_CIS_RE_ACL_BIS_INTERVAL_UNITS) || desc.conn_latency != 0u)))) {
+        struct ble_gap_upd_params params = {
+            .itvl_min = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
+            .itvl_max = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
+            .latency = (C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM)?0u:desc.conn_latency,
+            .supervision_timeout = desc.supervision_timeout<400u?400u:desc.supervision_timeout,
+            .min_ce_len = 0u,
+            .max_ce_len = 0u,
+        };
+        int rc = ble_gap_update_params(handle, &params);
+        ESP_LOGI(TAG, "request ACL interval=%u*1.25ms latency=%u timeout=%u*10ms; rc=%d",
+            params.itvl_min,params.latency,params.supervision_timeout,rc);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        if (rc != 0) {
+            ESP_LOGW(TAG, "request ACL update rc=%d", rc);
+        }
+#endif
+    }
+#endif
+}
+
 static int
 gap_event(struct ble_gap_event *event, void *arg)
 {
@@ -606,9 +703,29 @@ gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             connection_handle = event->connect.conn_handle;
+            acl_conn_upd_retries = 0u;
+            ble_console_on_connect(connection_handle);
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
             atomic_store(&single_acl_handle,connection_handle);
 #endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            {
+                struct ble_gap_conn_desc init_desc = {0};
+                if (ble_gap_conn_find(connection_handle, &init_desc) != 0) {
+                    init_desc.conn_itvl = 0u;
+                }
+                ESP_LOGW(TAG, "ACL connected handle=%u itvl=%u",
+                         (unsigned)connection_handle, (unsigned)init_desc.conn_itvl);
+            }
+            log_connection_parameters(connection_handle, "ACL parameters", true);
+#if (CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST || C3_CIS_RE_ACL_IDENTITY_PROBE) && CONFIG_BT_NIMBLE_EXT_ADV
+            /* Advertising has completed as a consequence of this connection.
+             * Remove its now-unused set before allocating scan/sync state. */
+            (void)ble_gap_ext_adv_remove(0);
+#endif
+            c3_bt_probe_link_up(connection_handle);
+            c3_sched_test_link_up();
+#else
             c3_bt_probe_link_up(connection_handle);
             c3_sched_test_link_up();
             ESP_LOGI(TAG, "ACL connected; public HCI handle=%u",
@@ -629,27 +746,8 @@ gap_event(struct ble_gap_event *event, void *arg)
 #if CONFIG_C3_CIS_RE_PASSIVE_SCAN_TEST
             start_passive_scan_test();
 #endif
-            /* A 420 ms central timeout covers fewer than nine ACL intervals.
-             * Request a normal BLE timeout with more margin for RF gaps.
-             * The audio coexistence diagnostic separately requests its
-             * configured interval and zero latency through normal GAP. */
-            struct ble_gap_conn_desc desc;
-            if (ble_gap_conn_find(connection_handle, &desc) == 0 &&
-                (desc.supervision_timeout < 400u ||
-                 ((C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM) &&
-                  (desc.conn_itvl != (C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:C3_CIS_RE_ACL_BIS_INTERVAL_UNITS) || desc.conn_latency != 0u)))) {
-                struct ble_gap_upd_params params = {
-                    .itvl_min = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
-                    .itvl_max = C3_CIS_RE_ACL_CONTROLLER_STREAM?C3_SAMPLE_STREAM_ACL_INTERVAL:(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?C3_CIS_RE_ACL_BIS_INTERVAL_UNITS:desc.conn_itvl),
-                    .latency = (C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM)?0u:desc.conn_latency,
-                    .supervision_timeout = desc.supervision_timeout<400u?400u:desc.supervision_timeout,
-                    .min_ce_len = 0u,
-                    .max_ce_len = 0u,
-                };
-                int rc = ble_gap_update_params(connection_handle, &params);
-                ESP_LOGI(TAG, "request ACL interval=%u*1.25ms latency=%u timeout=%u*10ms; rc=%d",
-                    params.itvl_min,params.latency,params.supervision_timeout,rc);
-            }
+            request_acl_conn_update(connection_handle);
+#endif
         } else {
             ESP_LOGW(TAG, "connection failed; status=%d",
                      event->connect.status);
@@ -661,23 +759,86 @@ gap_event(struct ble_gap_event *event, void *arg)
         c3_llcp_link_policy_publish(BLE_HS_CONN_HANDLE_NONE, 0u, false, true);
         c3_bt_probe_link_down();
         c3_sched_test_link_down();
+        ble_console_on_disconnect();
         ESP_LOGI(TAG, "ACL disconnected; handle=%u reason=%u",
                  (unsigned)event->disconnect.conn.conn_handle,
                  (unsigned)event->disconnect.reason);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        ESP_LOGW(TAG, "ACL disconnected handle=%u reason=%u",
+                 (unsigned)event->disconnect.conn.conn_handle,
+                 (unsigned)event->disconnect.reason);
+#endif
         connection_handle = BLE_HS_CONN_HANDLE_NONE;
+        acl_conn_upd_retries = 0u;
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
         atomic_store(&single_acl_handle,BLE_HS_CONN_HANDLE_NONE);
 #endif
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+        {
+            bool stream_clean = false;
+#if C3_CIS_RE_STANDALONE_STREAM
+            if (!c3_acl_controller_stream_done(&stream_clean)) {
+                start_advertising();
+            }
+#elif C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            if (!c3_acl_controller_stream_done(&stream_clean) &&
+                !c3_activity_guard_acl_radio_active()) {
+                start_advertising();
+            }
+#else
+            if (!c3_acl_controller_stream_done(&stream_clean)) {
+                start_advertising();
+            }
+#endif
+        }
+#else
         start_advertising();
+#endif
         return 0;
 
     case BLE_GAP_EVENT_CONN_UPDATE:
         ESP_LOGI(TAG, "connection parameters updated; handle=%u status=%d",
                  (unsigned)event->conn_update.conn_handle,
                  event->conn_update.status);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        {
+            struct ble_gap_conn_desc upd_desc;
+            bool upd_found = ble_gap_conn_find(event->conn_update.conn_handle, &upd_desc) == 0;
+            ESP_LOGW(TAG, "ACL params updated handle=%u status=%d itvl=%u",
+                     (unsigned)event->conn_update.conn_handle,
+                     event->conn_update.status,
+                     upd_found ? (unsigned)upd_desc.conn_itvl : 0u);
+        }
+#endif
         if (event->conn_update.status == 0) {
             log_connection_parameters(event->conn_update.conn_handle,
                                       "updated ACL parameters", false);
+#if C3_SAMPLE_CONTROLLER_AUDIO || C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+#if C3_SAMPLE_CONTROLLER_AUDIO
+                if (desc.conn_itvl >= 48u) {
+                    controller_stream_audio_allow_start();
+                }
+#endif
+#if (C3_CIS_RE_ACL_BIS_AUDIO_PROBE || C3_CIS_RE_ACL_CONTROLLER_STREAM) && C3_CIS_RE_ACL_STREAM_SECONDS != 0
+                if (acl_conn_upd_retries < 3u) {
+                    const uint16_t target_itvl =
+                        C3_CIS_RE_ACL_CONTROLLER_STREAM ? C3_SAMPLE_STREAM_ACL_INTERVAL
+                                                        : C3_CIS_RE_ACL_BIS_INTERVAL_UNITS;
+                    if (desc.conn_itvl != target_itvl || desc.conn_latency != 0u) {
+                        ++acl_conn_upd_retries;
+                        request_acl_conn_update(event->conn_update.conn_handle);
+                    }
+                }
+#endif
+            }
+#endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS != 0
+        } else if (acl_conn_upd_retries < 3u) {
+            ++acl_conn_upd_retries;
+            request_acl_conn_update(event->conn_update.conn_handle);
+#endif
         }
         return 0;
 
@@ -687,14 +848,35 @@ gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
-#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !C3_CIS_RE_LEAN_BUILD
         if (dtm_test_active) {
             ESP_LOGI(TAG, "advertising stopped for DTM RX test");
             return 0;
         }
 #endif
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+        if (event->adv_complete.reason == 0 || connection_handle != BLE_HS_CONN_HANDLE_NONE) {
+            return 0;
+        }
+        {
+            bool stream_clean = false;
+            if (c3_acl_controller_stream_done(&stream_clean)) {
+                ESP_LOGI(TAG, "advertising complete after stream end; staying idle");
+                return 0;
+            }
+        }
+#endif
         ESP_LOGI(TAG, "advertising complete; restarting");
         start_advertising();
+        return 0;
+
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        ble_console_on_subscribe(event->subscribe.attr_handle,
+                                 event->subscribe.cur_notify != 0);
+        return 0;
+
+    case BLE_GAP_EVENT_MTU:
+        ble_console_on_mtu(event->mtu.value);
         return 0;
 
     default:
@@ -706,19 +888,35 @@ static void
 start_advertising(void)
 {
 #if CONFIG_BT_NIMBLE_EXT_ADV
+#if C3_SAMPLE_BLE_CONSOLE
+    static const uint8_t adv_data[] = {
+        0x02, 0x01, 0x06,
+        0x03, 0x03, 0xf0, 0xff,
+        0x0d, 0x09, 'C', '3', '-', 'B', 'I', 'S', '-',
+        'A', 'u', 'd', 'i', 'o',
+    };
+    static const uint8_t rsp_data[] = {
+        0x11, 0x07,
+        0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0,
+        0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e,
+    };
+    (void)ble_gap_ext_adv_stop(0);
+    (void)ble_gap_ext_adv_remove(0);
+#else
     static const uint8_t adv_data[] = {
         0x02, 0x01, 0x06,
         0x03, 0x03, 0xf0, 0xff,
         0x10, 0x09, 'C', '3', '-', 'C', 'I', 'S', '-',
         'b', 'a', 's', 'e', 'l', 'i', 'n', 'e',
     };
+#endif
     const struct ble_gap_ext_adv_params ext_params = {
         .connectable = 1,
         .scannable = 1,
         .legacy_pdu = 1,
-        .itvl_min = BLE_GAP_ADV_FAST_INTERVAL1_MIN,
-        .itvl_max = BLE_GAP_ADV_FAST_INTERVAL1_MAX,
-        .channel_map = 0x07,
+        .itvl_min = C3_CIS_RE_STANDALONE_STREAM ? 160u : BLE_GAP_ADV_FAST_INTERVAL1_MIN,
+        .itvl_max = C3_CIS_RE_STANDALONE_STREAM ? 200u : BLE_GAP_ADV_FAST_INTERVAL1_MAX,
+        .channel_map = C3_CIS_RE_STANDALONE_STREAM ? 0x01 : 0x07,
         .own_addr_type = own_addr_type,
         .primary_phy = BLE_HCI_LE_PHY_1M,
         .secondary_phy = BLE_HCI_LE_PHY_1M,
@@ -742,6 +940,19 @@ start_advertising(void)
         return;
     }
     rc = ble_gap_ext_adv_set_data(0, data);
+#if C3_SAMPLE_BLE_CONSOLE
+    if (rc == 0) {
+        struct os_mbuf *rsp = os_msys_get_pkthdr(sizeof(rsp_data), 0);
+        if (rsp == NULL || os_mbuf_append(rsp, rsp_data, sizeof(rsp_data)) != 0) {
+            if (rsp != NULL) {
+                os_mbuf_free_chain(rsp);
+            }
+            ESP_LOGE(TAG, "allocating extended scan response data failed");
+            return;
+        }
+        rc = ble_gap_ext_adv_rsp_set_data(0, rsp);
+    }
+#endif
     if (rc == 0) {
         rc = ble_gap_ext_adv_start(0, 0, 0);
     }
@@ -836,40 +1047,308 @@ done:
 
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #include "c3_acl_controller_rx.h"
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#include "mixed_sched_activator.h"
+#endif
 #if C3_SAMPLE_CONTROLLER_AUDIO
 #include "controller_stream_audio.h"
 #endif
 #include "c3_sync_probe.h"
 #include "c3_bis_handoff.h"
 static StaticTask_t controller_source_tcb;
-static StackType_t controller_source_stack[4096/sizeof(StackType_t)];
+static StackType_t controller_source_stack[3072/sizeof(StackType_t)];
+#if C3_SAMPLE_BLE_CONSOLE
+static void console_status_cb(void)
+{
+    uint32_t frames = 0u, valid[2] = {0}, plc[2] = {0}, dropped = 0u, avg_dec = 0u, max_dec = 0u;
+#if C3_SAMPLE_CONTROLLER_AUDIO
+    controller_stream_audio_get_stats(&frames, valid, plc, &dropped, &avg_dec, &max_dec);
+#endif
+    int32_t ppm = 0;
+    (void)c3_acl_controller_rx_clock_ppm(&ppm);
+    uint32_t ev = 0u, rgood[2] = {0}, rmiss[2] = {0}, cgood[3] = {0};
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    c3_acl_controller_rx_get_stats(&ev, rgood, rmiss, cgood);
+#endif
+    uint32_t rt_ins = 0u, rt_max_us = 0u;
+#if C3_CIS_RE_RT_SCHED
+    const c3_rt_sched_t *rt = c3_rt_sched_state();
+    rt_ins = rt->inserts;
+    rt_max_us = rt->insert_cycles_max / 160u;
+#endif
+    uint16_t acl_itvl = 0u;
+    uint16_t h = connection_handle;
+    if (h != BLE_HS_CONN_HANDLE_NONE) {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(h, &desc) == 0) {
+            acl_itvl = desc.conn_itvl;
+        }
+    }
+    ble_console_printf(
+        "[STAT] frames=%" PRIu32 " valid=%" PRIu32 "/%" PRIu32 " plc=%" PRIu32 "/%" PRIu32
+        " drop=%" PRIu32 " dec=%" PRIu32 "/%" PRIu32 "us ppm=%" PRId32 " ram=%u\n",
+        frames, valid[0], valid[1], plc[0], plc[1], dropped, avg_dec, max_dec, ppm,
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    ble_console_printf(
+        "[STAT] rx_ev=%" PRIu32 " good=%" PRIu32 "/%" PRIu32 " miss=%" PRIu32 "/%" PRIu32
+        " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32 " rt_max=%" PRIu32
+        "us acl_itvl=%u\n",
+        ev, rgood[0], rgood[1], rmiss[0], rmiss[1], cgood[0], cgood[1], cgood[2],
+        rt_ins, rt_max_us, (unsigned)acl_itvl);
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    uint32_t ndiag[6] = {0}, rdiag[6] = {0};
+    c3_acl_controller_noop_get_diag(ndiag);
+    c3_acl_controller_rx_get_diag(rdiag);
+    uint32_t restarts = 0u;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    restarts = (s_recovery_rtc.magic == C3_RECOVERY_RTC_MAGIC) ? s_recovery_rtc.restarts : 0u;
+#endif
+    ble_console_printf(
+        "[DIAG] lease=%" PRIu32 " batch=%" PRIu32 " fault=%" PRIu32 "/%" PRIu32
+        " planned=%02" PRIx32 " st=%07" PRIx32 " late=%" PRIu32 "/%" PRIu32
+        " miss_all=%" PRIu32 "/%" PRIu32 " restarts=%" PRIu32 "\n",
+        ndiag[0], ndiag[1] & 0xffu, (ndiag[1] >> 8) & 0xffu, rdiag[0],
+        (ndiag[1] >> 16) & 0xffu, ndiag[2], rdiag[2], rdiag[3],
+        rdiag[4], rdiag[5], restarts);
+    c3_acl_rmt_diag_t rmtd = {0};
+    c3_acl_controller_rx_get_rmt_diag(&rmtd);
+    ble_console_printf(
+        "[RMT] rx_hi=%" PRIu32 "us gap_min=%" PRIu32 "us bursts=%" PRIu32
+        " drift=%" PRId32 "%s rej=%" PRIu32 " seq=%" PRIu32
+        " wdog=%" PRIu32 "/%" PRIu32 " max=%" PRIu32 "us%s\n",
+        rmtd.rx_on_high_max_us, rmtd.rx_on_low_min_us, rmtd.rx_on_bursts,
+        rmtd.drift_ppm, rmtd.drift_valid ? "" : "?", rmtd.drift_rejected,
+        rmtd.seq_hops, rmtd.wdog_pets, rmtd.wdog_timeouts,
+        rmtd.wdog_max_gap_us, rmtd.wdog_timed_out ? " TIMEOUT" : "");
+#endif
+}
+#endif
 static void controller_source_task(void *arg)
 {
     (void)arg;c3_biginfo_t info;c3_bis_plan_t plan;bool have=false;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    unsigned wait_ticks=0u;
+    while(!have) {
+        have=c3_sync_probe_get_bis_candidate(&info,&plan);
+        if(have)break;
+        ++wait_ticks;
+        if((wait_ticks%1000u)==0u) {
+            ESP_LOGW(TAG,"waiting for BIS broadcast... (%us)",wait_ticks/100u);
+        }
+        bool task_failed=atomic_load_explicit(&periodic_acquisition.task.failed,memory_order_acquire);
+        bool scan_active=ble_gap_disc_active()!=0;
+        bool sync_est=atomic_load_explicit(&periodic_acquisition.owner.sync_established,memory_order_acquire);
+        if(task_failed || (wait_ticks>=1000u && (wait_ticks%1000u)==0u && !scan_active && !sync_est)) {
+            if(s_recovery_rtc.magic==C3_RECOVERY_RTC_MAGIC) {
+                ++s_recovery_rtc.restarts;
+                s_recovery_rtc.reason=3u;
+                s_recovery_rtc.clean=0u;
+                s_recovery_rtc.frames=0u;
+                s_recovery_rtc.rx_ev=0u;
+                s_recovery_rtc.noop_flags=(uint32_t)task_failed;
+                s_recovery_rtc.rx_flags=0u;
+            }
+            ESP_LOGW(TAG,"PA acquisition stalled (failed=%u scan=%u sync=%u); restarting",(unsigned)task_failed,(unsigned)scan_active,(unsigned)sync_est);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+#else
     for(unsigned i=0;i<3000u && !have;++i) {
         have=c3_sync_probe_get_bis_candidate(&info,&plan);
         if(!have)vTaskDelay(pdMS_TO_TICKS(10));
     }
+#endif
     bool canceled=have && connection_handle==BLE_HS_CONN_HANDLE_NONE &&
         c3_bis_acquisition_cancel_owned(&periodic_acquisition);
     if(canceled)(void)c3_sync_probe_get_bis_candidate(&info,&plan);
     bool reset=canceled && c3_bis_handoff_controller_reset(&plan);
+    bool sched_active=reset;
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+    sched_active=reset && mixed_sched_activate();
+#endif
+    unsigned frame_bytes=atomic_load_explicit(&observed_base_frame_bytes,memory_order_acquire);
+    uint32_t pres_delay_us=atomic_load_explicit(&observed_base_presentation_delay_us,memory_order_acquire);
     bool audio=true;
 #if C3_SAMPLE_CONTROLLER_AUDIO
-    audio=reset && info.num_bis==2u && info.iso_interval==8u && info.sdu_interval_us==10000u &&
-        info.max_sdu>=100u && controller_stream_audio_begin();
+    c3_bis_timing_t stream_timing={0};
+    bool timing_ok=c3_bis_timing_build(&info,pres_delay_us,&stream_timing);
+    ESP_LOGI(TAG, "Controller BIS timing BIG_sync_us=%u presentation_delay_us=%u extra_trim_us=%u",
+             (unsigned)stream_timing.big_sync_delay_us,
+             (unsigned)stream_timing.presentation_delay_us,
+             (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US);
+    ESP_LOGI(TAG, "Controller BIS pre-audio frame_bytes=%u free_internal=%u largest=%u",
+             frame_bytes,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    audio=sched_active && timing_ok && info.num_bis==2u && info.iso_interval==8u && info.sdu_interval_us==10000u &&
+        info.max_sdu>=frame_bytes && controller_stream_audio_begin(frame_bytes,&stream_timing);
+    ESP_LOGI(TAG, "Controller BIS post-audio ok=%u free_internal=%u largest=%u",
+             (unsigned)audio,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+#else
+    (void)pres_delay_us;
 #endif
-    bool accepted=reset && audio && c3_acl_controller_rx_source_set(&info,&plan);
+    bool accepted=sched_active && audio && c3_acl_controller_rx_set_frame_bytes(frame_bytes) &&
+        c3_acl_controller_rx_source_set(&info,&plan);
     if(!accepted) {
 #if C3_SAMPLE_CONTROLLER_AUDIO
         if(audio)c3_acl_controller_stream_finish(false);
 #endif
-        ESP_LOGE(TAG,"Controller BIS source failed have=%u cancel=%u reset=%u accept=%u; no ACL/RX started",
-            have,canceled,reset,accepted);
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+        if(sched_active)(void)mixed_sched_retire();
+#endif
+        ESP_LOGE(TAG,"Controller BIS source failed have=%u cancel=%u reset=%u sched=%u accept=%u; no ACL/RX started",
+            have,canceled,reset,sched_active,accepted);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        if(s_recovery_rtc.magic==C3_RECOVERY_RTC_MAGIC) {
+            ++s_recovery_rtc.restarts;
+            s_recovery_rtc.reason=4u;
+            s_recovery_rtc.clean=0u;
+            s_recovery_rtc.frames=0u;
+            s_recovery_rtc.rx_ev=0u;
+            s_recovery_rtc.noop_flags=((uint32_t)have<<0)|((uint32_t)canceled<<1)|((uint32_t)reset<<2)|((uint32_t)sched_active<<3)|((uint32_t)accepted<<4);
+            s_recovery_rtc.rx_flags=0u;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+#endif
     } else {
         ESP_LOGI(TAG,"Controller BIS cached source BIS=%u AA=%08" PRIx32 " max_pdu=%u max_sdu=%u; cache age limited to15s",
             plan.bis_index,plan.access_address,info.max_pdu,info.max_sdu);
+#if C3_CIS_RE_STANDALONE_STREAM
+        for(unsigned w=0u;w<400u && !c3_acl_controller_noop_lease_ready();++w) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        if(!c3_acl_controller_noop_lease_ready()) {
+            ESP_LOGE(TAG,"Standalone BIS lease readiness timed out");
+        }
+#if C3_SAMPLE_CONTROLLER_AUDIO
+        controller_stream_audio_allow_start();
+#endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0 && C3_SAMPLE_CONTROLLER_AUDIO
+        ESP_LOGW(TAG, "BIS standalone ready: frame=%uB BIG_sync=%uus pres=%uus trim=%uus free_ram=%uB ble_console=%u",
+                 frame_bytes,
+                 (unsigned)stream_timing.big_sync_delay_us,
+                 (unsigned)stream_timing.presentation_delay_us,
+                 (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)C3_SAMPLE_BLE_CONSOLE);
+#endif
+#elif C3_CIS_RE_ACL_STREAM_SECONDS == 0 && C3_SAMPLE_CONTROLLER_AUDIO
+        ESP_LOGW(TAG, "BIS continuous ready: frame=%uB BIG_sync=%uus pres=%uus trim=%uus free_ram=%uB",
+                 frame_bytes,
+                 (unsigned)stream_timing.big_sync_delay_us,
+                 (unsigned)stream_timing.presentation_delay_us,
+                 (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+#endif
         start_advertising();
+#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+        bool clean=false;
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        unsigned upd_wait = 0u, upd_tries = 0u;
+#if C3_CIS_RE_LEAN_BUILD
+        unsigned drain_wait = 0u;
+#endif
+        while (!c3_acl_controller_stream_done(&clean)) {
+            uint16_t h = connection_handle;
+            ble_console_poll(h);
+            if (h == BLE_HS_CONN_HANDLE_NONE) {
+                upd_wait = 0u;
+                upd_tries = 0u;
+            } else if (upd_tries < 5u) {
+                struct ble_gap_conn_desc desc;
+                bool itvl_ok = false;
+                if (ble_gap_conn_find(h, &desc) == 0) {
+                    itvl_ok = C3_CIS_RE_STANDALONE_STREAM
+                        ? (desc.conn_itvl >= 160u && desc.conn_itvl <= 260u && desc.conn_latency == 0u && desc.supervision_timeout >= 400u)
+                        : (desc.conn_itvl >= 48u);
+                }
+                if (itvl_ok) {
+                    upd_tries = 5u;
+                } else {
+                    ++upd_wait;
+                    if (upd_wait >= (upd_tries == 0u ? 6u : 12u)) {
+                        upd_wait = 0u;
+                        ++upd_tries;
+                        request_acl_conn_update(h);
+                    }
+                }
+            }
+#if C3_CIS_RE_LEAN_BUILD
+            if (++drain_wait >= 20u) {
+                drain_wait = 0u;
+                c3_acl_controller_preflight_drain();
+            }
+#endif
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+#else
+        for(unsigned wait=0;wait<2000u && !c3_acl_controller_stream_done(&clean);++wait)
+            vTaskDelay(pdMS_TO_TICKS(20));
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        uint32_t end_frames = 0u, end_ev = 0u;
+        uint32_t ndiag[6] = {0}, rdiag[6] = {0};
+#if C3_SAMPLE_CONTROLLER_AUDIO
+        controller_stream_audio_get_stats(&end_frames, NULL, NULL, NULL, NULL, NULL);
+#endif
+        c3_acl_controller_rx_get_stats(&end_ev, NULL, NULL, NULL);
+        c3_acl_controller_noop_get_diag(ndiag);
+        c3_acl_controller_rx_get_diag(rdiag);
+        if (s_recovery_rtc.magic == C3_RECOVERY_RTC_MAGIC) {
+            ++s_recovery_rtc.restarts;
+            s_recovery_rtc.reason = clean ? 1u : 2u;
+            s_recovery_rtc.clean = clean ? 1u : 0u;
+            s_recovery_rtc.frames = end_frames;
+            s_recovery_rtc.rx_ev = end_ev;
+            s_recovery_rtc.noop_flags = ndiag[1];
+            s_recovery_rtc.rx_flags = rdiag[1] | ((rdiag[0] & 1u) << 31);
+        }
+        ESP_LOGW(TAG, "BIS stream ended clean=%u (frames=%" PRIu32 " rx_ev=%" PRIu32 "); restarting to re-acquire",
+                 (unsigned)clean, end_frames, end_ev);
+        for (unsigned fp = 0u; fp < 4u; ++fp) {
+            ble_console_poll(connection_handle);
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+#if C3_SAMPLE_CONTROLLER_AUDIO
+        for (unsigned sw = 0u; sw < 25u && !controller_stream_audio_is_stopped(); ++sw) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+#endif
+        if (connection_handle != BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_terminate(connection_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        for (unsigned wait = 0u; wait < 100u && connection_handle != BLE_HS_CONN_HANDLE_NONE; ++wait) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+#else
+        if(!clean && connection_handle!=BLE_HS_CONN_HANDLE_NONE)
+            (void)ble_gap_terminate(connection_handle,BLE_ERR_REM_USER_CONN_TERM);
+        for(unsigned wait=0;wait<250u && connection_handle!=BLE_HS_CONN_HANDLE_NONE;++wait)
+            vTaskDelay(pdMS_TO_TICKS(20));
+        if(connection_handle!=BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_terminate(connection_handle,BLE_ERR_REM_USER_CONN_TERM);
+            for(unsigned wait=0;wait<100u && connection_handle!=BLE_HS_CONN_HANDLE_NONE;++wait)
+                vTaskDelay(pdMS_TO_TICKS(20));
+        }
+#endif
+        vTaskDelay(pdMS_TO_TICKS(200));
+#if CONFIG_BT_NIMBLE_EXT_ADV
+        (void)ble_gap_ext_adv_stop(0);
+        (void)ble_gap_ext_adv_remove(0);
+#else
+        if(ble_gap_adv_active())(void)ble_gap_adv_stop();
+#endif
+        (void)mixed_sched_retire();
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+#endif
+#endif
     }
     for(;;)vTaskSuspend(NULL);
 }
@@ -894,10 +1373,18 @@ on_sync(void)
              (unsigned long)__atomic_load_n(&startup_vhci_sends, __ATOMIC_RELAXED));
 #endif
 
-    int rc = ble_hs_id_infer_auto(0, &own_addr_type);
-    if (rc != 0) {
-        ESP_LOGE(TAG, "address type inference failed: %d", rc);
-        return;
+#if C3_SAMPLE_BLE_CONSOLE
+    ble_addr_t rnd_addr = {0};
+    if (ble_hs_id_gen_rnd(0, &rnd_addr) == 0 && ble_hs_id_set_rnd(rnd_addr.val) == 0) {
+        own_addr_type = BLE_OWN_ADDR_RANDOM;
+    } else
+#endif
+    {
+        int rc = ble_hs_id_infer_auto(0, &own_addr_type);
+        if (rc != 0) {
+            ESP_LOGE(TAG, "address type inference failed: %d", rc);
+            return;
+        }
     }
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE || C3_CIS_RE_ACL_CONTROLLER_BIS
     start_periodic_sync_probe();
@@ -931,7 +1418,7 @@ host_task(void *arg)
     nimble_port_freertos_deinit();
 }
 
-#if CONFIG_C3_CIS_RE_DTM_RX_TEST
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !C3_CIS_RE_LEAN_BUILD
 #if CONFIG_C3_CIS_RE_RX_PARAM_PROBE
 #if C3_CIS_RE_RX_BIS_PROBE
 #include "c3_bis_pdu.h"
@@ -2226,7 +2713,7 @@ run_dtm_rx_test(void)
 }
 #endif
 
-#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_LEAN_BUILD
 #if !C3_CIS_RE_NRF_NATIVE_SOURCE && (!C3_CIS_RE_NATIVE_BACKEND || C3_CIS_RE_APP_CANCEL_PENDING || C3_CIS_RE_APP_CANCEL_ACQUISITION)
 typedef struct { bool started;uint32_t passes; } receiver_selection_wait_t;
 static c3_bis_acquisition_wait_result_t receiver_selection_service(void *context)
@@ -2778,7 +3265,7 @@ static bool run_bis_handoff_test(void)
 }
 #endif
 
-#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_LEAN_BUILD
 static void receiver_application_lifecycle(const c3_bis_receiver_status_t *status,void *context)
 {
     (void)context;
@@ -3073,7 +3560,7 @@ static bool receiver_backend_rearm(void *context)
 
 #endif
 
-#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_LEAN_BUILD
 static bool receiver_application_initialize(void *context)
 {
     (void)context;
@@ -3334,6 +3821,22 @@ app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
+#if C3_SAMPLE_BLE_CONSOLE
+    ble_console_init(console_status_cb);
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    if (esp_reset_reason() == ESP_RST_SW && s_recovery_rtc.magic == C3_RECOVERY_RTC_MAGIC) {
+        ESP_LOGW(TAG, "recovered restart=#%" PRIu32 " reason=%" PRIu32 " clean=%" PRIu32
+                 " prev_frames=%" PRIu32 " prev_rx_ev=%" PRIu32 " noop=%08" PRIx32 " rx=%08" PRIx32,
+                 s_recovery_rtc.restarts, s_recovery_rtc.reason, s_recovery_rtc.clean,
+                 s_recovery_rtc.frames, s_recovery_rtc.rx_ev,
+                 s_recovery_rtc.noop_flags, s_recovery_rtc.rx_flags);
+    } else {
+        memset(&s_recovery_rtc, 0, sizeof(s_recovery_rtc));
+        s_recovery_rtc.magic = C3_RECOVERY_RTC_MAGIC;
+    }
+#endif
+
 #if CONFIG_C3_CIS_RE_LC3_SMOKE_TEST && !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
     run_lc3_decoder_smoke_test();
     extern void c3_lc3_stereo_probe_run(void);
@@ -3398,6 +3901,10 @@ app_main(void)
 #endif
     ESP_ERROR_CHECK(ble_gatts_count_cfg(test_gatt_services));
     ESP_ERROR_CHECK(ble_gatts_add_svcs(test_gatt_services));
+#if C3_SAMPLE_BLE_CONSOLE
+    ESP_ERROR_CHECK(ble_gatts_count_cfg(ble_console_gatt_svcs));
+    ESP_ERROR_CHECK(ble_gatts_add_svcs(ble_console_gatt_svcs));
+#endif
     c3_bt_probe_start();
     c3_sched_test_start();
 #if CONFIG_C3_CIS_RE_ACL_TRACE
@@ -3420,10 +3927,10 @@ app_main(void)
     xTaskCreateStatic(single_bis_task,"c3_single",sizeof(single_stack),NULL,
         tskIDLE_PRIORITY+(C3_CIS_RE_ACL_BIS_AUDIO_PROBE?8:2),single_stack,&single_tcb);
 #endif
-#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST
+#if CONFIG_C3_CIS_RE_DTM_RX_TEST && !CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_LEAN_BUILD
     run_dtm_rx_test();
 #endif
-#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_ACL_IDENTITY_PROBE
+#if CONFIG_C3_CIS_RE_BIS_HANDOFF_TEST && !C3_CIS_RE_ACL_IDENTITY_PROBE && !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_NATIVE_BACKEND && !C3_CIS_RE_NATIVE_CONTRACT_PROBE
     if(!c3_bis_owner_task_start(receiver_service_entry,NULL,tskIDLE_PRIORITY+1))
         ESP_LOGE(TAG,"Static receiver owner launch refused");

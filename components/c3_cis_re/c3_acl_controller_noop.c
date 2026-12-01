@@ -1,4 +1,6 @@
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
 #include "c3_sched_insert_native.h"
 #include "c3_sched_remove_native.h"
 #endif
@@ -6,6 +8,11 @@
 #include "c3_acl_controller_rx.h"
 #endif
 #include "c3_acl_controller_noop.h"
+#include "c3_acl_timing.h"
+#if defined(ESP_PLATFORM)
+#include "esp_cpu.h"
+#include "riscv/csr.h"
+#endif
 #if C3_CIS_RE_ARBITER_RECEIPT_REPLAY
 #include "c3_iso_arbiter_shadow.h"
 extern uint8_t rwip_prog_delay;
@@ -16,7 +23,7 @@ static c3_iso_shadow_calendar_t receipt_replay_scratch;
 #include "c3_activity_guard.h"
 #include "c3_backing_observation.h"
 #endif
-#include "c3_rx_param_probe.h"
+#include "c3_bt_probe.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -37,6 +44,9 @@ static portMUX_TYPE stream_stop_mux=portMUX_INITIALIZER_UNLOCKED;
  * Same fixed-time flag mask as c3_split_radio. Optional RX delegates one
  * programmer event to c3_acl_controller_rx; ordinary nodes remain no-radio. */
 extern uint8_t sch_arb_env[],sch_prog_env[];
+#if C3_CIS_RE_STANDALONE_STREAM
+extern uint8_t rwip_priority[];
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP_BATCH
 #define NOOP_SLOTS 7u
 #else
@@ -70,6 +80,8 @@ typedef struct {
 } noop_receipt_t;
 static DRAM_ATTR noop_receipt_t receipts[NOOP_SLOTS];
 static uint32_t insertion_rc[NOOP_SLOTS],publication_lead[NOOP_SLOTS];
+static DRAM_ATTR uint32_t submit_us[NOOP_SLOTS];
+static DRAM_ATTR uint32_t submit_us_max;
 static atomic_bool submit_logged[NOOP_SLOTS],receipt_logged[NOOP_SLOTS];
 static bool fault_logged;
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
@@ -114,6 +126,11 @@ static void final_admission_record(final_admission_t *v,const c3_iso_scheduler_t
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
 static atomic_uint pair_started,pair_retired,pair_absent_checks,pair_expired;
 #endif
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+static DRAM_ATTR uint8_t rmt_rec_copy_slots;
+static DRAM_ATTR int8_t rmt_rec_bis2_slot=-1;
+static DRAM_ATTR uint8_t rmt_rec_bis2_slots;
+#endif
 static int IRAM_ATTR slot_of(uintptr_t object)
 {
     for(unsigned i=0;i<NOOP_SLOTS;++i)if(object==(uintptr_t)nodes[i])return (int)i;
@@ -128,7 +145,9 @@ static uint32_t IRAM_ATTR queue_word(void)
 static uint32_t IRAM_ATTR remove_own(uintptr_t object)
 {
     c3_acl_epoch_transition_begin();
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    const uint32_t result=c3_rt_sched_remove(object,1u);
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     const uint32_t result=c3_sched_remove_native_dispatch((uint32_t)object,1u);
 #else
     register uintptr_t a0 __asm__("a0")=object;
@@ -164,7 +183,7 @@ static void IRAM_ATTR started(uintptr_t object)
 #if C3_CIS_RE_ARBITER_RECEIPT_REPLAY
     r->prog_delay=rwip_prog_delay;
 #endif
-    c3_rx_param_probe_time(&r->callback_c,&r->callback_f);
+    c3_bt_probe_time_read(&r->callback_c,&r->callback_f);
     r->before=*(volatile uint32_t *)(sch_arb_env+8u);
     r->queue_before=queue_word();r->remove_rc=UINT32_MAX;
     /* Do not touch a foreign active object or a live packet programmer. */
@@ -180,6 +199,39 @@ static void IRAM_ATTR started(uintptr_t object)
     if(receive && slot==1 && !empty && r->before==(uintptr_t)node &&
        c3_acl_controller_rx_pair_defer(object)) {
         r->kind=4u;return; /* Accepted, not programmed: native head still first. */
+    }
+#endif
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+    if(receive && atomic_load_explicit(&fault,memory_order_acquire))receive=false;
+    if(receive && slot>0 && slot<(int)rmt_rec_copy_slots) {
+        if(!empty && r->before==(uintptr_t)node &&
+           c3_acl_controller_rx_rmt_copy_defer(0u,(unsigned)slot,object)) {
+            r->kind=4u;return;
+        }
+        if(!c3_acl_controller_rx_rmt_copy_should_run(0u,(unsigned)slot,object))receive=false;
+    }
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+    if(receive && rmt_rec_bis2_slot>=0 && slot==(int)rmt_rec_bis2_slot && r->before==(uintptr_t)node &&
+       (!empty || !c3_acl_controller_rx_chain_ready()) &&
+       c3_acl_controller_rx_chain_defer(object)) {
+        r->kind=4u;return;
+    }
+    if(receive && rmt_rec_bis2_slot>=0 && rmt_rec_bis2_slots>1u &&
+       slot>(int)rmt_rec_bis2_slot && slot<(int)(rmt_rec_bis2_slot+rmt_rec_bis2_slots)) {
+        unsigned bis2_copy=(unsigned)(slot-(int)rmt_rec_bis2_slot);
+        if(!empty && r->before==(uintptr_t)node &&
+           c3_acl_controller_rx_rmt_copy_defer(1u,bis2_copy,object)) {
+            r->kind=4u;return;
+        }
+        if(!c3_acl_controller_rx_rmt_copy_should_run(1u,bis2_copy,object))receive=false;
+    }
+#endif
+#elif C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    if(slot==1 && atomic_load_explicit(&fault,memory_order_acquire))receive=false;
+    if(receive && slot==1 && r->before==(uintptr_t)node &&
+       (!empty || !c3_acl_controller_rx_chain_ready()) &&
+       c3_acl_controller_rx_chain_defer(object)) {
+        r->kind=4u;return;
     }
 #endif
     if(receive && r->before==(uintptr_t)node && empty) {
@@ -201,6 +253,18 @@ static void IRAM_ATTR started(uintptr_t object)
     atomic_fetch_or_explicit(&ready,1u<<(unsigned)slot,memory_order_release);
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
     if(clean){atomic_fetch_add(&pair_retired,1u);pair_notify_owner();}
+#elif C3_CIS_RE_ACL_CONTROLLER_STREAM && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(clean && stream_owner) {
+        unsigned planned=atomic_load_explicit(&planned_mask,memory_order_acquire);
+        bool all_done=planned!=0u;
+        for(unsigned i=0;i<NOOP_SLOTS && all_done;++i)
+            if((planned&(1u<<i)) && atomic_load_explicit(&states[i],memory_order_acquire)!=4u)
+                all_done=false;
+        if(all_done) {
+            BaseType_t wake=pdFALSE;vTaskNotifyGiveFromISR(stream_owner,&wake);
+            if(wake)portYIELD_FROM_ISR();
+        }
+    }
 #endif
 }
 static void IRAM_ATTR canceled(uintptr_t object)
@@ -208,7 +272,7 @@ static void IRAM_ATTR canceled(uintptr_t object)
     int slot=slot_of(object);
     if(slot>=0) {
         noop_receipt_t *r=&receipts[slot];r->kind=3u;
-        c3_rx_param_probe_time(&r->callback_c,&r->callback_f);
+        c3_bt_probe_time_read(&r->callback_c,&r->callback_f);
         r->before=*(volatile uint32_t *)(sch_arb_env+8u);
         r->queue_before=queue_word();
         atomic_store_explicit(&states[slot],5u,memory_order_release);
@@ -216,13 +280,13 @@ static void IRAM_ATTR canceled(uintptr_t object)
     atomic_store_explicit(&fault,true,memory_order_release);
     /* Never infer ownership absence from a cancel/defer callback. */
 }
-static void prepare_node(unsigned slot,uint64_t target,uint32_t flags)
+static void prepare_node(unsigned slot,uint64_t target,uint32_t duration_hus,uint32_t flags)
 {
     uint32_t *node=nodes[slot];
     for(unsigned i=0;i<33u;++i)node[i]=0;
-    node[1]=target/625u;node[2]=target%625u;node[4]=625u;
+    node[1]=target/625u;node[2]=target%625u;node[4]=duration_hus?duration_hus:625u;
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-    if(C3_CIS_RE_ACL_STREAM_PAIR_PROBE?(C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST || slot==1):(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0))
+    if(!duration_hus && (C3_CIS_RE_ACL_STREAM_PAIR_PROBE?(C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST || slot==1):(C3_CIS_RE_ACL_CONTROLLER_REPEAT || slot==0)))
         node[4]=C3_CIS_RE_ACL_CONTROLLER_BIS?3000u:2300u;
 #endif
     node[5]=flags&0xffff3fffu;
@@ -234,7 +298,9 @@ static bool submit_node(unsigned slot,uint64_t target)
     uint32_t *node=nodes[slot];unsigned expected;
     atomic_fetch_or_explicit(&called_mask,1u<<slot,memory_order_relaxed);
     c3_acl_epoch_transition_begin();
-#if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_CIS_RE_RT_SCHED
+    insertion_rc[slot]=c3_rt_sched_insert((uintptr_t)node);
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     insertion_rc[slot]=c3_sched_insert_native_dispatch((uint32_t)(uintptr_t)node);
 #else
     register uintptr_t a0 __asm__("a0")=(uintptr_t)node;
@@ -258,6 +324,182 @@ bool c3_acl_controller_noop_ready(uint16_t *handle)
     if(!handle || atomic_load_explicit(&lease_state,memory_order_acquire)!=1u ||
        atomic_load_explicit(&batch_claimed,memory_order_acquire) || atomic_load(&fault))return false;
     *handle=stream_handle;return true;
+}
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM
+bool c3_acl_controller_noop_lease_ready(void)
+{
+    return atomic_load_explicit(&lease_state,memory_order_acquire)==1u &&
+        !atomic_load_explicit(&fault,memory_order_acquire);
+}
+void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool allow_acl_defer)
+{
+    uint8_t first=0u,omitted=0u;uint32_t c=0u,f=0u;
+    final_admission_t *trace=final_admission_for(model);
+    if(trace)atomic_fetch_add(&trace->entered,1u);
+    if(atomic_load_explicit(&lease_state,memory_order_acquire)!=1u ||
+       !c3_activity_guard_standalone_active()) {
+        if(trace)atomic_fetch_add(&trace->lease_refused,1u);
+        return;
+    }
+    if(!model || atomic_load_explicit(&fault,memory_order_acquire) ||
+       atomic_load_explicit(&batch_claimed,memory_order_acquire) ||
+       !c3_acl_protection_selection(model,model->generation,&first,&omitted) ||
+       omitted!=0u) {
+        if(trace)atomic_fetch_add(&trace->state_refused,1u);
+        return;
+    }
+    (void)first;
+    bool expected_batch=false;
+    if(!atomic_compare_exchange_strong_explicit(&batch_claimed,&expected_batch,true,
+        memory_order_acq_rel,memory_order_relaxed)) {
+        if(trace)atomic_fetch_add(&trace->claim_refused,1u);
+        return;
+    }
+    unsigned planned=(1u<<model->count)-1u;
+    atomic_store_explicit(&planned_mask,planned,memory_order_release);
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+    rmt_rec_copy_slots=model->count>=3u?3u:1u;
+    rmt_rec_bis2_slot=(model->count==4u || model->count==6u)?3:((model->count==2u && C3_CIS_RE_ACL_STREAM_ISR_CHAIN)?1:-1);
+    rmt_rec_bis2_slots=(model->count==6u)?3u:((rmt_rec_bis2_slot>=0)?1u:0u);
+    if(!c3_acl_controller_rx_bind_rmt_recovery(UINT16_MAX,model->entries,model->count)) {
+        atomic_store(&fault,true);return;
+    }
+#elif C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    if(!c3_acl_controller_rx_bind_chain(UINT16_MAX,&model->entries[0].request,
+           model->count==2u?&model->entries[1].request:NULL)) {
+        atomic_store(&fault,true);return;
+    }
+#else
+    if(!c3_acl_controller_rx_bind(UINT16_MAX,&model->entries[0].request,false)) {
+        atomic_store(&fault,true);return;
+    }
+#endif
+    uint32_t flags=(250u<<16);
+    for(unsigned i=0u;i<7u;++i)if(planned&(1u<<i)) {
+        atomic_store_explicit(&states[i],1u,memory_order_relaxed);
+        prepare_node(i,model->entries[i].request.start_hus,model->entries[i].request.duration_hus,flags);
+    }
+#if defined(ESP_PLATFORM)
+    unsigned mie_saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+    bool live_ok=!*(volatile uint8_t *)(sch_prog_env+258u) &&
+        *(volatile uint8_t *)(sch_prog_env+256u)==*(volatile uint8_t *)(sch_prog_env+257u) &&
+        *(volatile uintptr_t *)(sch_arb_env+8u)==0u &&
+        *(volatile uintptr_t *)(sch_arb_env+12u)==0u &&
+        c3_activity_guard_standalone_slots_free();
+    c3_bt_probe_time_read(&c,&f);
+    if(c>0x0fffffffu || f>=625u)live_ok=false;
+    uint64_t now_live=(uint64_t)c*625u+f;
+    uintptr_t live_wait=*(volatile uintptr_t *)(sch_arb_env+0u);
+    bool has_cutoff=false;uint64_t cutoff=0u;
+    bool acl_deferred_one=false;
+    bool defer_ok=allow_acl_defer
+#if C3_CIS_RE_RT_SCHED
+        && c3_rt_sched_acl_defer_allowed()
+#endif
+        ;
+    unsigned hop=0u;
+    while(live_ok && live_wait!=0u && hop<8u) {
+        ++hop;
+        if(live_wait<0x3fc80000u || live_wait>0x3fce0000u-36u || (live_wait&3u)) {
+            live_ok=false;
+            break;
+        }
+        uint32_t wc=*(volatile uint32_t *)(live_wait+4u);
+        uint32_t wf=*(volatile uint32_t *)(live_wait+8u);
+        if(wc>0x0fffffffu || wf>=625u) {
+            live_ok=false;
+            break;
+        }
+        uint64_t wait_start=(uint64_t)wc*625u+wf;
+        uint64_t wlead=wait_start>=now_live?wait_start-now_live:C3_ISO_SCHED_WRAP-(now_live-wait_start);
+        uint8_t wmode=(uint8_t)(*(volatile uint16_t *)(live_wait+20u)>>14);
+        uint8_t wprio=*(volatile uint8_t *)(live_wait+22u);
+        if(wmode!=0u && wprio<250u && wlead>=2600u && wlead<C3_ISO_SCHED_WRAP/2u) {
+            live_wait=*(volatile uintptr_t *)live_wait;
+            continue;
+        }
+        if(defer_ok && !acl_deferred_one && wmode==0u && wprio<250u &&
+           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u) {
+            acl_deferred_one=true;
+            live_wait=*(volatile uintptr_t *)live_wait;
+            continue;
+        }
+        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
+        uint64_t guarded=wait_start>=wait_guard
+            ?wait_start-wait_guard
+            :C3_ISO_SCHED_WRAP-(wait_guard-wait_start);
+        cutoff=guarded>=now_live?guarded-now_live:C3_ISO_SCHED_WRAP-(now_live-guarded);
+        if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        else has_cutoff=true;
+        break;
+    }
+    if(hop==8u && live_wait!=0u)live_ok=false;
+    for(unsigned i=0u;i<model->count && live_ok;++i) {
+        uint64_t st=model->entries[i].request.start_hus;
+        uint64_t lead=st>=now_live?st-now_live:C3_ISO_SCHED_WRAP-(now_live-st);
+        if(lead<3200u || lead>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        if(has_cutoff && (lead>cutoff || model->entries[i].request.duration_hus>cutoff-lead))live_ok=false;
+    }
+    if(!live_ok) {
+        for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+        atomic_store(&planned_mask,0u);
+        atomic_store_explicit(&batch_claimed,false,memory_order_release);
+        goto standalone_restore_mie;
+    }
+    for(int idx=6;idx>=0;--idx)if(planned&(1u<<(unsigned)idx)) {
+        unsigned i=(unsigned)idx;
+        c3_bt_probe_time_read(&c,&f);
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[i].request.start_hus;
+        uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
+        publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
+        uint32_t min_lead=3075u;
+        if(lead<min_lead || lead>=C3_ISO_SCHED_WRAP/2u) {
+            bool unpublished=!atomic_load(&called_mask) && !atomic_load(&accepted_mask) &&
+                c3_acl_controller_rx_unpublished();
+            for(unsigned j=0;j<NOOP_SLOTS && unpublished;++j) {
+                uintptr_t own=(uintptr_t)nodes[j];unsigned st=atomic_load(&states[j]);
+                if((st!=0u && st!=1u) || *(volatile uintptr_t *)(sch_arb_env+0u)==own ||
+                   *(volatile uintptr_t *)(sch_arb_env+8u)==own ||
+                   *(volatile uintptr_t *)(sch_arb_env+12u)==own)unpublished=false;
+            }
+            if(unpublished) {
+                for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+                atomic_store(&planned_mask,0u);
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+                atomic_fetch_add(&pair_expired,1u);
+#endif
+                atomic_store_explicit(&batch_claimed,false,memory_order_release);
+                goto standalone_restore_mie;
+            }
+            atomic_store_explicit(&states[i],5u,memory_order_release);
+            atomic_store_explicit(&fault,true,memory_order_release);
+            goto standalone_restore_mie;
+        }
+#if defined(ESP_PLATFORM)
+        uint32_t t0=esp_cpu_get_cycle_count();
+#endif
+        bool submitted=submit_node(i,target);
+#if defined(ESP_PLATFORM)
+        uint32_t dt=(esp_cpu_get_cycle_count()-t0)/160u;
+        submit_us[i]=dt;
+        if(dt>submit_us_max)submit_us_max=dt;
+#endif
+        if(!submitted) {
+            if(trace)atomic_fetch_add(&trace->insert_refused,1u);
+            goto standalone_restore_mie;
+        }
+    }
+    if(trace)atomic_fetch_add(&trace->inserted,1u);
+standalone_restore_mie:
+#if defined(ESP_PLATFORM)
+    __asm__ volatile("":::"memory");
+    RV_SET_CSR(mstatus,mie_saved&MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+    return;
 }
 #endif
 void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
@@ -286,7 +528,7 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
 #endif
         return;
     }
-    c3_rx_param_probe_time(&c,&f);
+    c3_bt_probe_time_read(&c,&f);
     c3_acl_admission_result_t admission=c3_acl_protection_check_before_anchor(model,model->generation,timing,timing,
         timing->identity.link_id,(uint64_t)c*625u+f,2000u,
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
@@ -312,7 +554,7 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     if(omitted&1u){atomic_store(&fault,true);return;}
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
     if(rx_slot>=NOOP_SLOTS){atomic_store(&fault,true);return;}
-    planned=C3_CIS_RE_ACL_STREAM_PAIR_PROBE?((1u<<model->count)-1u):1u<<rx_slot;
+    planned=(C3_CIS_RE_ACL_STREAM_PAIR_PROBE || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY)?((1u<<model->count)-1u):1u<<rx_slot;
 #else
     planned=1u;
 #endif
@@ -323,29 +565,76 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     atomic_fetch_or_explicit(&planned_mask,planned,memory_order_release);
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+    rmt_rec_copy_slots=model->count>=3u?3u:1u;
+    rmt_rec_bis2_slot=(model->count==4u || model->count==6u)?3:((model->count==2u && C3_CIS_RE_ACL_STREAM_ISR_CHAIN)?1:-1);
+    rmt_rec_bis2_slots=(model->count==6u)?3u:((rmt_rec_bis2_slot>=0)?1u:0u);
+    if(!c3_acl_controller_rx_bind_rmt_recovery(timing->identity.link_id,model->entries,model->count)) {
+        atomic_store(&fault,true);return;
+    }
+#elif C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    if(!c3_acl_controller_rx_bind_chain(timing->identity.link_id,
+           &model->entries[0].request,
+           model->count==2u?&model->entries[1].request:NULL)) {
+        atomic_store(&fault,true);return;
+    }
+#else
     if(!c3_acl_controller_rx_bind(timing->identity.link_id,&model->entries[(C3_CIS_RE_ACL_STREAM_PAIR_PROBE && !C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST)?1u:0u].request,
         C3_CIS_RE_ACL_STREAM_PAIR_PROBE && model->count==2u)) {
         atomic_store(&fault,true);return;
     }
 #endif
+#endif
     uint32_t flags=*(volatile uint32_t *)(timing->identity.link_env+20u);
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
+        unsigned ei=(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE && !C3_CIS_RE_ACL_STREAM_ISR_CHAIN && !C3_CIS_RE_RMT_COPY_RECOVERY)?0u:i;
         atomic_store_explicit(&states[i],1u,memory_order_relaxed);
-        prepare_node(i,model->entries[(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE)?0u:i].request.start_hus,flags);
+        prepare_node(i,model->entries[ei].request.start_hus,model->entries[ei].request.duration_hus,flags);
+    }
+#if defined(ESP_PLATFORM)
+    unsigned mie_saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+    c3_acl_timing_snapshot_t live_timing;
+    uint32_t live_setup=
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        C3_CIS_RE_ACL_STREAM_SETUP_HUS;
+#else
+        2500u;
+#endif
+    uint32_t live_tail=
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        C3_CIS_RE_ACL_STREAM_TAIL_HUS;
+#else
+        2500u;
+#endif
+    if(!c3_coex_acl_timing_capture(timing->identity.link_id,&live_timing) ||
+       c3_acl_protection_check_before_anchor(model,model->generation,&live_timing,&live_timing,
+           timing->identity.link_id,(uint64_t)live_timing.captured_coarse*625u+live_timing.captured_fine,
+           2000u,live_setup,live_tail,3075u)!=C3_ACL_ADMIT_OK) {
+        for(unsigned j=0;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+        atomic_store(&planned_mask,0u);
+        atomic_store_explicit(&batch_claimed,false,memory_order_release);
+        goto restore_mie;
     }
     for(unsigned i=0;i<7u;++i)if(planned&(1u<<i)) {
-        c3_rx_param_probe_time(&c,&f);
-        uint64_t now=(uint64_t)c*625u+f,target=model->entries[(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE)?0u:i].request.start_hus;
+        c3_bt_probe_time_read(&c,&f);
+        unsigned ei=(C3_CIS_RE_ACL_CONTROLLER_REPEAT && !C3_CIS_RE_ACL_STREAM_PAIR_PROBE && !C3_CIS_RE_ACL_STREAM_ISR_CHAIN && !C3_CIS_RE_RMT_COPY_RECOVERY)?0u:i;
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[ei].request.start_hus;
         uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
         publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
-        if(lead<3075u || lead>=C3_ISO_SCHED_WRAP/2u) {
+        uint32_t min_lead=3075u;
+#if C3_CIS_RE_RMT_COPY_RECOVERY && !C3_CIS_RE_RT_SCHED
+        if(i==0u && rmt_rec_copy_slots>=3u)min_lead=4500u;
+#endif
+        if(lead<min_lead || lead>=C3_ISO_SCHED_WRAP/2u) {
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
             if(trace)atomic_fetch_add(&trace->publish_expired,1u);
 #endif
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
             bool unpublished=i==0u && !atomic_load(&called_mask) && !atomic_load(&accepted_mask) &&
                 c3_acl_controller_rx_unpublished();
-            for(unsigned j=0;j<2u && unpublished;++j) {
+            for(unsigned j=0;j<NOOP_SLOTS && unpublished;++j) {
                 uintptr_t own=(uintptr_t)nodes[j];
                 unsigned st=atomic_load(&states[j]);
                 if((st!=0u && st!=1u) || *(volatile uintptr_t *)(sch_arb_env+0u)==own ||
@@ -355,24 +644,45 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
             if(unpublished) {
                 /* No insert call occurred, including an ambiguous refusal.
                  * Staged backing remains leased and checked for the next bind. */
-                atomic_store(&states[0],0u);atomic_store(&states[1],0u);
-                atomic_store(&planned_mask,0u);atomic_fetch_add(&pair_expired,1u);
-                atomic_store_explicit(&batch_claimed,false,memory_order_release);return;
+                for(unsigned j=0;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+                atomic_store(&planned_mask,0u);
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+                atomic_fetch_add(&pair_expired,1u);
+#endif
+                atomic_store_explicit(&batch_claimed,false,memory_order_release);
+                goto restore_mie;
             }
 #endif
             atomic_store_explicit(&states[i],5u,memory_order_release);
-            atomic_store_explicit(&fault,true,memory_order_release);return;
+            atomic_store_explicit(&fault,true,memory_order_release);
+            goto restore_mie;
         }
-        if(!submit_node(i,target)) {
+#if defined(ESP_PLATFORM)
+        uint32_t t0=esp_cpu_get_cycle_count();
+#endif
+        bool submitted=submit_node(i,target);
+#if defined(ESP_PLATFORM)
+        uint32_t dt=(esp_cpu_get_cycle_count()-t0)/160u;
+        submit_us[i]=dt;
+        if(dt>submit_us_max)submit_us_max=dt;
+#endif
+        if(!submitted) {
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
             if(trace)atomic_fetch_add(&trace->insert_refused,1u);
 #endif
-            return;
+            goto restore_mie;
         }
     }
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     if(trace)atomic_fetch_add(&trace->inserted,1u);
 #endif
+restore_mie:
+#if defined(ESP_PLATFORM)
+    __asm__ volatile("":::"memory");
+    RV_SET_CSR(mstatus,mie_saved&MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+    return;
 #else
     unsigned expected=0u,slot=0;
     if(atomic_load_explicit(&fault,memory_order_acquire))return;
@@ -382,14 +692,14 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
        !c3_acl_protection_selection(model,model->generation,&first,&omitted) ||
        !atomic_compare_exchange_strong_explicit(&states[slot],&expected,1u,
         memory_order_acquire,memory_order_relaxed))return;
-    c3_rx_param_probe_time(&c,&f);
+    c3_bt_probe_time_read(&c,&f);
     if(!c3_acl_protection_before_anchor(model,model->generation,timing,timing,
         timing->identity.link_id,(uint64_t)c*625u+f,2000u,2500u,2500u,3075u)) {
         /* No native call; leave this slot unused. */
         atomic_store_explicit(&states[slot],0u,memory_order_release);return;
     }
     uint64_t target=model->entries[first].request.start_hus;
-    prepare_node(slot,target,*(volatile uint32_t *)(timing->identity.link_env+20u));
+    prepare_node(slot,target,0u,*(volatile uint32_t *)(timing->identity.link_env+20u));
     (void)submit_node(slot,target);
 #endif
 }
@@ -400,6 +710,7 @@ void c3_acl_controller_noop_drain(void)
     bool clean;
     if(!final_admission_logged && c3_acl_controller_stream_done(&clean)) {
         final_admission_logged=true;
+        ESP_LOGI("c3_acl_ctrl_noop","submit_us_max=%" PRIu32,submit_us_max);
         for(unsigned b=0;b<2u;++b)for(unsigned c=0;c<3u;++c) {
             const final_admission_t *v=&final_admission[b][c];
             if(!atomic_load(&v->entered))continue;
@@ -443,8 +754,8 @@ void c3_acl_controller_noop_drain(void)
         fault_logged=true;
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
         for(unsigned i=0;i<NOOP_SLOTS;++i) {
-            ESP_LOGE("c3_acl_ctrl_noop","fault slot=%u state=%u insert=%" PRIu32 " lead=%" PRIu32 " node=%08" PRIxPTR " requested=%" PRIu32 ",%" PRIu32,
-                i,atomic_load(&states[i]),insertion_rc[i],publication_lead[i],(uintptr_t)nodes[i],nodes[i][1],nodes[i][2]);
+            ESP_LOGE("c3_acl_ctrl_noop","fault slot=%u state=%u insert=%" PRIu32 " lead=%" PRIu32 " sub_us=%" PRIu32 " node=%08" PRIxPTR " requested=%" PRIu32 ",%" PRIu32,
+                i,atomic_load(&states[i]),insertion_rc[i],publication_lead[i],submit_us[i],(uintptr_t)nodes[i],nodes[i][1],nodes[i][2]);
             const noop_receipt_t *r=&receipts[i];
             ESP_LOGE("c3_acl_ctrl_noop","fault receipt slot=%u kind=%" PRIu32
                 " callback=%" PRIu32 ",%" PRIu32 " active=%08" PRIx32 "->%08" PRIx32
@@ -453,6 +764,9 @@ void c3_acl_controller_noop_drain(void)
                 r->queue_before,r->queue_after,r->remove_rc);
         }
         c3_acl_controller_stream_finish(false);
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+        c3_acl_controller_rx_drain();
+#endif
 #endif
     }
 #if !C3_CIS_RE_ACL_CONTROLLER_STREAM
@@ -501,6 +815,25 @@ void c3_acl_controller_noop_drain(void)
 }
 
 #if C3_CIS_RE_ACL_CONTROLLER_LEASE
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+static bool batch_wait_armed;
+static uint32_t batch_wait_since_tick;
+void c3_acl_controller_noop_get_diag(uint32_t out[6])
+{
+    if(!out)return;
+    out[0]=(uint32_t)atomic_load_explicit(&lease_state,memory_order_acquire);
+    out[1]=(uint32_t)atomic_load_explicit(&batch_claimed,memory_order_acquire) |
+        ((uint32_t)atomic_load_explicit(&fault,memory_order_acquire)<<8) |
+        ((uint32_t)atomic_load_explicit(&planned_mask,memory_order_acquire)<<16);
+    uint32_t st=0u;
+    for(unsigned i=0u;i<NOOP_SLOTS && i<7u;++i)
+        st|=(atomic_load_explicit(&states[i],memory_order_acquire)&0xfu)<<(i*4u);
+    out[2]=st;
+    out[3]=*(volatile uint32_t *)(sch_arb_env+0u);
+    out[4]=*(volatile uint32_t *)(sch_arb_env+8u);
+    out[5]=queue_word();
+}
+#endif
 void c3_acl_controller_noop_owner_poll(uint16_t handle)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_RX
@@ -508,6 +841,8 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
     unsigned state=atomic_load_explicit(&lease_state,memory_order_acquire);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(state!=1u || !atomic_load_explicit(&batch_claimed,memory_order_acquire))
+        batch_wait_armed=false;
     if(state==1u && !atomic_load_explicit(&batch_claimed,memory_order_acquire) &&
        (c3_acl_controller_stream_stopping() || !c3_acl_controller_rx_source_ready())) {
         /* Close the software admission gate before examining any native node.
@@ -525,13 +860,42 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         }
         portEXIT_CRITICAL(&stream_stop_mux);
         if(claim) {
+#if C3_CIS_RE_STANDALONE_STREAM
+            bool restored=absent && c3_acl_controller_stream_cancel_idle() && c3_coex_backing_stage_standalone(true);
+            bool released=restored && c3_activity_guard_release_standalone();
+#else
             bool restored=absent && c3_acl_controller_stream_cancel_idle() && c3_coex_backing_stage(handle,true);
             bool released=restored && c3_activity_guard_abort_acl_unstarted();
+#endif
             atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
             c3_acl_controller_stream_finish(released);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            ESP_LOGW("c3_acl_ctrl_lease","idle release=%u all_nodes_absent=%u restored=%u",released,absent,restored);
+#else
             ESP_LOGI("c3_acl_ctrl_lease","idle release=%u all_nodes_absent=%u restored=%u",released,absent,restored);
+#endif
             return;
         }
+    }
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM
+    if(state==0u) {
+        (void)handle;
+        if(!c3_acl_controller_rx_source_ready())return;
+        static const uint8_t ids[7]={2,3,8,4,5,6,7};
+        if(c3_activity_guard_acquire_standalone(ids)) {
+            bool staged=c3_coex_backing_stage_standalone(false) && c3_acl_controller_rx_prepare();
+            stream_handle=UINT16_MAX;stream_owner=xTaskGetCurrentTaskHandle();
+            atomic_store_explicit(&lease_state,staged?1u:3u,memory_order_release);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            ESP_LOGW("c3_acl_ctrl_lease","standalone acquired mask=1f8 stage_ok=%u rx_enabled=%u",
+                staged,C3_CIS_RE_ACL_CONTROLLER_RX);
+#else
+            ESP_LOGI("c3_acl_ctrl_lease","standalone acquired mask=1f8 stage_ok=%u rx_enabled=%u",
+                staged,C3_CIS_RE_ACL_CONTROLLER_RX);
+#endif
+        }
+        return;
     }
 #endif
     if(state==0u && handle!=UINT16_MAX) {
@@ -556,13 +920,44 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         }
     } else if(state==1u && atomic_load_explicit(&batch_claimed,memory_order_acquire) &&
               !atomic_load_explicit(&fault,memory_order_acquire)) {
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        if(!batch_wait_armed) {
+            batch_wait_since_tick=(uint32_t)xTaskGetTickCount();
+            batch_wait_armed=true;
+        }
+#endif
         unsigned planned=atomic_load_explicit(&planned_mask,memory_order_acquire);
         if(!planned)return;
+        bool batch_ready=true;
         for(unsigned i=0;i<NOOP_SLOTS;++i)if((planned&(1u<<i)) &&
-            atomic_load_explicit(&states[i],memory_order_acquire)!=4u)return;
+            atomic_load_explicit(&states[i],memory_order_acquire)!=4u){batch_ready=false;break;}
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+        bool reported=batch_ready && c3_acl_controller_rx_reported();
+        if(!batch_ready || !reported) {
+            if((uint32_t)(xTaskGetTickCount()-batch_wait_since_tick)>=pdMS_TO_TICKS(3000u)) {
+                ESP_LOGE("c3_acl_ctrl_lease",
+                    "batch watchdog timeout planned=%02x st=%u/%u/%u/%u/%u/%u rx_fault=%u arb=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 " q=%06" PRIx32,
+                    planned,atomic_load(&states[0]),atomic_load(&states[1]),atomic_load(&states[2]),
+                    atomic_load(&states[3]),atomic_load(&states[4]),atomic_load(&states[5]),
+                    c3_acl_controller_rx_faulted(),
+                    *(volatile uint32_t *)(sch_arb_env+0u),*(volatile uint32_t *)(sch_arb_env+8u),
+                    *(volatile uint32_t *)(sch_arb_env+12u),queue_word());
+                atomic_store_explicit(&fault,true,memory_order_release);
+                c3_acl_controller_stream_finish(false);
+            }
+            return;
+        }
+#else
+        if(!batch_ready)return;
+#endif
+#if C3_CIS_RE_ACL_STREAM_PROFILE
+        c3_acl_controller_rx_prof_owner(false);
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+#if !C3_CIS_RE_ACL_CONTROLLER_STREAM
         if(!c3_acl_controller_rx_reported())return;
-        unsigned next_slot=C3_CIS_RE_ACL_STREAM_PAIR_REPEAT?0u:
+#endif
+        unsigned next_slot=(C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY)?0u:
             (C3_CIS_RE_ACL_STREAM_PAIR_PROBE?NOOP_SLOTS:rx_slot+1u);
 #if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
@@ -582,14 +977,18 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
                 ESP_LOGE("c3_acl_ctrl_lease","recycle reference check failed; ownership retained");return;
             }
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
-            unsigned tail_state=atomic_load_explicit(&states[1],memory_order_acquire);
-            if((tail_state!=0u && tail_state!=4u) ||
-               (tail_state==4u && !c3_acl_controller_rx_node_absent((uintptr_t)nodes[1]))) {
-                atomic_store_explicit(&lease_state,3u,memory_order_release);
-                ESP_LOGE("c3_acl_ctrl_lease","pair tail recycle reference check failed; ownership retained");return;
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+            for(unsigned ts=1u;ts<NOOP_SLOTS;++ts) {
+                unsigned tail_state=atomic_load_explicit(&states[ts],memory_order_acquire);
+                if((tail_state!=0u && tail_state!=4u) ||
+                   (tail_state==4u && !c3_acl_controller_rx_node_absent((uintptr_t)nodes[ts]))) {
+                    atomic_store_explicit(&lease_state,3u,memory_order_release);
+                    ESP_LOGE("c3_acl_ctrl_lease","pair tail recycle reference check failed; ownership retained");return;
+                }
             }
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
             atomic_fetch_add(&pair_absent_checks,1u);
+#endif
 #endif
             if(!C3_CIS_RE_ACL_CONTROLLER_STREAM)next_slot=0;
         }
@@ -599,13 +998,22 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
            && !c3_acl_controller_stream_stopping()
 #endif
         ) {
+#if C3_CIS_RE_STANDALONE_STREAM
+            bool rearmed=c3_coex_backing_rearm_standalone() && c3_acl_controller_rx_rearm();
+#elif C3_CIS_RE_ACL_CONTROLLER_STREAM
+            bool rearmed=c3_coex_backing_rearm(handle) && c3_acl_controller_rx_rearm();
+#else
             bool rearmed=c3_coex_backing_stage(handle,true) &&
                 c3_acl_controller_rx_rearm() && c3_coex_backing_stage(handle,false);
+#endif
             if(!rearmed) {
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
                 ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
                 c3_acl_controller_stream_finish(false);
+#if C3_CIS_RE_ACL_CONTROLLER_RX
+        c3_acl_controller_rx_drain();
+#endif
 #endif
                 return;
             }
@@ -620,14 +1028,18 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
                 atomic_store(&submit_logged[slot],false);atomic_store(&receipt_logged[slot],false);
                 atomic_fetch_and(&planned_mask,~bit);atomic_fetch_and(&called_mask,~bit);
                 atomic_fetch_and(&accepted_mask,~bit);
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
-                /* Both fixed slots were independently checked absent above.
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+                /* Fixed batch slots were independently checked absent above.
                  * No logger reads mutable pair receipts in repeat mode. */
-                atomic_fetch_and_explicit(&ready,~2u,memory_order_acq_rel);
-                atomic_store_explicit(&states[1],0u,memory_order_release);
-                atomic_store(&submit_logged[1],false);atomic_store(&receipt_logged[1],false);
-                atomic_fetch_and(&planned_mask,~2u);atomic_fetch_and(&called_mask,~2u);
-                atomic_fetch_and(&accepted_mask,~2u);
+                for(unsigned ts=1u;ts<NOOP_SLOTS;++ts) {
+                    if(atomic_load_explicit(&states[ts],memory_order_acquire)!=4u)continue;
+                    unsigned tbit=1u<<ts;
+                    atomic_fetch_and_explicit(&ready,~tbit,memory_order_acq_rel);
+                    atomic_store_explicit(&states[ts],0u,memory_order_release);
+                    atomic_store(&submit_logged[ts],false);atomic_store(&receipt_logged[ts],false);
+                    atomic_fetch_and(&planned_mask,~tbit);atomic_fetch_and(&called_mask,~tbit);
+                    atomic_fetch_and(&accepted_mask,~tbit);
+                }
 #endif
 #if !C3_CIS_RE_ACL_CONTROLLER_STREAM
                 recycled=true;
@@ -636,7 +1048,13 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
             }
 #endif
             rx_slot=next_slot;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+            batch_wait_armed=false;
+#endif
             atomic_store_explicit(&batch_claimed,false,memory_order_release);
+#if C3_CIS_RE_ACL_STREAM_PROFILE
+            c3_acl_controller_rx_prof_owner(true);
+#endif
 #if !C3_CIS_RE_ACL_CONTROLLER_STREAM
             ESP_LOGI("c3_acl_ctrl_lease","rearmed next_slot=%u retained_lease=1 timer_allocations=0",rx_slot);
 #endif
@@ -648,15 +1066,28 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
         restored=c3_acl_controller_rx_cleanup();
 #endif
+#if C3_CIS_RE_STANDALONE_STREAM
+        restored=restored && c3_coex_backing_stage_standalone(true);
+#else
         restored=restored && c3_coex_backing_stage(handle,true);
 #endif
+#endif
+#if C3_CIS_RE_STANDALONE_STREAM
+        bool released=restored && c3_activity_guard_release_standalone();
+#else
         bool released=restored && c3_activity_guard_abort_acl_unstarted();
+#endif
         atomic_store_explicit(&lease_state,released?2u:3u,memory_order_release);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
         c3_acl_controller_stream_finish(released);
 #endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        ESP_LOGW("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 restored=%u stage_enabled=%u rx_enabled=%u",
+            released,restored,C3_CIS_RE_ACL_CONTROLLER_STAGE,C3_CIS_RE_ACL_CONTROLLER_RX);
+#else
         ESP_LOGI("c3_acl_ctrl_lease","release=%u all_nodes_retired=1 restored=%u stage_enabled=%u rx_enabled=%u",
             released,restored,C3_CIS_RE_ACL_CONTROLLER_STAGE,C3_CIS_RE_ACL_CONTROLLER_RX);
+#endif
     }
 }
 #endif
@@ -676,11 +1107,94 @@ void IRAM_ATTR c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean)
 #endif
     atomic_fetch_or_explicit(&ready,1u<<(unsigned)slot,memory_order_release);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
-    if(stream_owner) {
+    bool wake_owner=stream_owner!=NULL;
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+    if(clean) {
+        unsigned planned=atomic_load_explicit(&planned_mask,memory_order_acquire);
+        for(unsigned i=0;i<NOOP_SLOTS && wake_owner;++i)
+            if((planned&(1u<<i)) && atomic_load_explicit(&states[i],memory_order_acquire)!=4u)
+                wake_owner=false;
+    }
+#endif
+    if(wake_owner) {
         BaseType_t wake=pdFALSE;
         vTaskNotifyGiveFromISR(stream_owner,&wake);
         if(wake)portYIELD_FROM_ISR();
     }
 #endif
+}
+#endif
+bool IRAM_ATTR c3_acl_controller_noop_is_own_node(uintptr_t node)
+{
+    return slot_of(node)>=0;
+}
+bool IRAM_ATTR c3_acl_controller_noop_is_node(uintptr_t node, uint32_t start_cbk, uint32_t cancel_cbk)
+{
+    return slot_of(node)>=0 &&
+        start_cbk==(uint32_t)(uintptr_t)started &&
+        cancel_cbk==(uint32_t)(uintptr_t)canceled;
+}
+bool IRAM_ATTR c3_acl_controller_noop_verify_callback(uintptr_t node, uint32_t target, bool is_cancel)
+{
+    return slot_of(node)>=0 &&
+        target==(uint32_t)(uintptr_t)(is_cancel?canceled:started);
+}
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+bool IRAM_ATTR c3_acl_controller_noop_cancel_pending_rmt_copies_for(unsigned bi,unsigned *canceled_count)
+{
+    if(canceled_count)*canceled_count=0u;
+    if(atomic_load_explicit(&fault,memory_order_acquire) || bi>=2u)return false;
+    int first_slot=-1,last_slot=-1;
+    if(bi==0u) {
+        if(rmt_rec_copy_slots>1u){first_slot=1;last_slot=(int)rmt_rec_copy_slots-1;}
+    } else if(rmt_rec_bis2_slot>=0 && rmt_rec_bis2_slots>1u) {
+        first_slot=(int)rmt_rec_bis2_slot+1;
+        last_slot=(int)(rmt_rec_bis2_slot+rmt_rec_bis2_slots)-1;
+    }
+    for(int s=last_slot;s>=first_slot && first_slot>=0;--s) {
+        if(atomic_load_explicit(&states[s],memory_order_acquire)!=2u)continue;
+        uintptr_t obj=(uintptr_t)nodes[s];
+        c3_acl_epoch_transition_begin();
+#if C3_CIS_RE_RT_SCHED
+        const uint32_t rc=c3_rt_sched_remove(obj,0u);
+#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+        const uint32_t rc=c3_sched_remove_native_dispatch((uint32_t)obj,0u);
+#else
+        register uintptr_t a0 __asm__("a0")=obj;
+        register uintptr_t a1 __asm__("a1")=0u;
+        __asm__ volatile("call __real_r_sch_arb_remove":"+r"(a0),"+r"(a1)::
+            "ra","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+        uint32_t rc=(uint32_t)a0;
+#endif
+        c3_acl_epoch_transition_end();
+        receipts[s].kind=4u;
+        receipts[s].remove_rc=rc;
+        if(rc!=0u) {
+            atomic_store_explicit(&states[s],5u,memory_order_release);
+            atomic_store_explicit(&fault,true,memory_order_release);
+            return false;
+        }
+        atomic_store_explicit(&states[s],4u,memory_order_release);
+        atomic_fetch_or_explicit(&ready,1u<<(unsigned)s,memory_order_release);
+        if(canceled_count)++(*canceled_count);
+    }
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(stream_owner) {
+        unsigned planned=atomic_load_explicit(&planned_mask,memory_order_acquire);
+        bool all_done=planned!=0u;
+        for(unsigned i=0;i<NOOP_SLOTS && all_done;++i)
+            if((planned&(1u<<i)) && atomic_load_explicit(&states[i],memory_order_acquire)!=4u)
+                all_done=false;
+        if(all_done) {
+            BaseType_t wake=pdFALSE;vTaskNotifyGiveFromISR(stream_owner,&wake);
+            if(wake)portYIELD_FROM_ISR();
+        }
+    }
+#endif
+    return true;
+}
+bool IRAM_ATTR c3_acl_controller_noop_cancel_pending_rmt_copies(unsigned *canceled_count)
+{
+    return c3_acl_controller_noop_cancel_pending_rmt_copies_for(0u,canceled_count);
 }
 #endif

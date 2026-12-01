@@ -139,9 +139,58 @@ read-only capture with `C3_CIS_RE_SCHED_ROUTE_SNAPSHOT=ON`.
 A follow-up flash sampled four bytes at the pinned hook address twice before
 host startup. Both reads returned `00 00 00 00` on C3 v0.4. This disproves the
 canonical zero-return instruction body for this installed route. NimBLE
-synchronized afterward. The hook was never called by the probe. The current
-full-route activation requires qualification of this slot and remains blocked
-while its caller reachability and intended behavior are unknown.
+synchronized afterward, and subsequent disassembly verification against
+`esp32c3_rev3_rom.elf` confirmed zero ROM callers load `IP+0x860` (an earlier
+note misread GNU objdump's decimal `lw t1,860(a5)` = `IP+0x35c`
+`r_lld_con_frm_isr` in `r_lld_con_frm_cbk` as hex `0x860`). Preserving `IP+0x860`
+at `0x40001ce0` passed the bounded no-radio takeover below; ACL/BIS radio
+takeover remains the next milestone.
+
+
+## Live ACL + GATT scheduler takeover — 2026-11-24
+
+`examples/scheduler_baseline` (`-DC3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_ACL=ON`, `-O2`, `CONFIG_FREERTOS_ISR_STACKSIZE=3072`; ELF SHA-256 `b3c1c527deb1ce8485a00a2e0f443b57e142720e6c8d854dca6fd9959beb7c93`, `.bin` `7775a6979becd7eb148899a3c13b597d8e747d48c63fa9aa2fab10c206b85173`, `0x95560` bytes) executed full replacement-owned BLE advertising and peripheral ACL + GATT traffic on ESP32-C3 v0.4 (`/dev/cu.usbmodem1101`, controller `[51d9dfd]`) against a macOS CoreBluetooth `bleak` central and retired cleanly back to stock ownership.
+
+Hardware fixes validated in this milestone:
+- `c3_sched_timer_service.c`: Clamped `DUE`/`LATE` head timer targets to `now + 400 hus` with `target_ahead()` post-check matching ROM `r_sch_arb_prog_timer`, resolving the `insert_native_entry` trap on `ble_gap_adv_start()`.
+- `c3_sched_native_event.c`, `c3_sched_engine.c`, `sdkconfig.defaults.exclusion`: Reduced frame pressure (`select_callback` noinline), enabled `-O2`, and raised `CONFIG_FREERTOS_ISR_STACKSIZE=3072` to eliminate `MCAUSE=0x1b` ISR stack overflow.
+- RT hot-path latency optimization across the scheduler component (`c3_iso_arbiter_shadow.c`, `c3_iso_scheduler.c`, `c3_sched_arb_native.c`, `c3_sched_retry.c`, `c3_sched_publication.c`, `c3_sched_publication_native.c`, `c3_sched_aux_native.c`, `c3_sched_bridge.c`, `c3_sched_slice.c`, `c3_sched_engine.c`, `c3_sched_engine_native.c`, `c3_sched_program_capture.c`, `c3_sched_insert_native.c`, `c3_sched_remove_native.c`, `c3_sched_runtime_native.c`): Eliminated software 64-bit division (`__udivdi3`/`__umoddi3`) from all `c3_sched_*`/`c3_iso_*` RT paths, removed 1.5 KB bridge double-copies, deduplicated repeated full-engine checks/double EM captures, and used aligned 32-bit word accesses, resolving the advertising IWDT timeout (`MCAUSE=0x18`).
+- `c3_sched_engine.c` + `c3_sched_publication.c`: Added `c3_sched_engine_sync_acl_duration()` and `absorb_acl_duration()` so valid controller in-place `duration_min` (`+16..+19`) updates written by `r_lld_con_evt_time_update` / `r_lld_con_evt_time_update_eco` on arbiter-owned `C3_SCHED_ACL` nodes before `IP+0x72c` (`slice_native_per_add`) synchronize cleanly while non-ACL nodes, invalid durations, overlapping neighbors, or any other prefix changes fail closed.
+- `examples/scheduler_baseline/main/main.c`: Advertises with a per-boot NimBLE static random address (`BLE_OWN_ADDR_RANDOM`) to prevent stale macOS CoreBluetooth GATT handle caching for the public address, exercises initial read + 30 write/readback pairs across two connections and peripheral connection parameter update, retires idle after disconnect, and restores stock routes and `C3_TIMER_NATIVE` ownership.
+
+Hardware receipt: `live ACL takeover pass=1 synced=1 sync_idle=1 live_wired=1 prepared=1 installed=1 live_ok=1 adv_rc=0 connects=2 disconnects=2 gatt_reads=31 gatt_writes=30 param_upd_req=1 param_updates=1 upd_status=0 conn_itvl=9 adv_inserts=32 con_inserts=261 removes=295 pushes=293 starts=293 cancels=0 alarms=0 finish_completed=293 frame_returns=293 slice_completed=18 plan_completed=7 runtime_passes=586 cb_returns=293 fault=0 pre_retire_idle=1 hs_disabled=1 hus_disabled=1 queue=5/5/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1384`, followed by `after_live_acl_retire awake=1 mie_clear=1 captured=1 irq=00000000/00000000 queue=5/5/0 timers_disabled=1/1 roots_empty=1 controls_idle=0 hook_read=1 hook_bytes=00000000` and clean `app_main()` return with zero panics, traps, or resets (`LIVE_ACL_CENTRAL PASS sessions=2 reads=31 writes=30`). Sibling exclusion configurations rebuilt cleanly from the same component tree (`build-live-no-radio` ELF `e02a8c5102106a081105ce164ecedee1e4f6b52ed73d0c4c1ec9e96ec1f8f5cb`, `build-installer-next` ELF `f83268591a89655f7d4f5faeef8e4ac0c80c37735cfac36e1bb11735c0e20b97`). Remaining boundary: BIG/BIS/ISO coexistence (`ACL + two-BIS` under the replacement scheduler) has not been executed yet.
+
+
+## Live no-radio scheduler takeover — 2026-11-21
+
+`examples/scheduler_baseline` built (`C3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`) and
+executed live replacement scheduler takeover and retirement on ESP32-C3 v0.4
+(ESP-IDF `fff9895c82d` `v6.1-dirty`, controller `[51d9dfd]`; ELF SHA-256
+`d5f1bdfd4b5078fb37e67b352e474a4fb458b0e75463631f590556a8f4b43d2b`, `.bin`
+`a4ac9350d89497d244d4a612b3fa2eefe27f91990f1f2c437d07a529a4ece3c4`). Under the
+frozen pre-host window (`vTaskSuspendAll()`, `MSTATUS_MIE` cleared, BLE IRQ 8
+masked), `c3_sched_route_handoff_native_install` installed the replacement
+table, transferred both HS and HUS timers to `C3_TIMER_COMPONENT` (epoch 2),
+armed one no-radio HS alarm (`IP+0x70c` at `coarse + 160` half-slots), and let
+`IP+0x710` fire into the IRAM callback `live_no_radio_alarm_cb`.
+`c3_sched_route_handoff_native_retire` then restored stock timer ownership
+(epoch 3), disabled timers, and exact stock route table before returning
+cleanly from `app_main()`.
+
+Hardware receipt: `pass=1 live_wired=1 prepared=1 installed=1 live_ok=1
+clock_ok=1 armed=1 cb_calls=1 cb_in_isr=1 cb_arg_ok=1 cb_clock_ok=1
+target_hs=0000090c fired_hs=0000090e/568 delta_hs=2 engine_alarms=1
+runtime_passes=1 cb_returns=1 starts=0 cancels=0 fault=0 hs_disabled=1
+hus_disabled=1 queue=0/0/0 retired=1 can_disable=1 restored_exact=1
+owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1440`, with
+`after_live_retire awake=1 mie_clear=1 captured=1 irq=00000000/00000000
+queue=0/0/0 timers_disabled=1/1 roots_empty=1 controls_idle=1 hook_read=1
+hook_bytes=00000000` and zero panics, traps, or resets. Refusal variant
+(`C3_SAMPLE_SCHED_LIVE_NO_RADIO=OFF`) rebuilt cleanly (ELF
+`3ffb72c41be6cb66e678d7622931fccf651f05fb53b217d07991259761213cb7`, `.bin`
+`3affe0c395b125443217b9cef57f76654d72bc641d0ee4bf875f9ff58b6fa981`). No radio
+events (`starts=0`, `cancels=0`, empty programmer queue) were issued; live
+replacement-owned ACL with GATT traffic and ACL + two-BIS streams remain pending.
 
 
 ## Frozen route-publication mechanism — 2026-11-16

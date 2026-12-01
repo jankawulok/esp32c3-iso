@@ -2,15 +2,17 @@
 #include "c3_sched_rt.h"
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
-static C3_SCHED_RT bool owners(const c3_sched_remove_service_t *s)
+static C3_SCHED_RT bool owners_light(const c3_sched_remove_service_t *s)
 {
- return c3_sched_engine_valid(s->engine)&&!s->engine->fault&&s->engine->bridge.events.generation==s->generation&&
+ return !s->engine->fault&&s->engine->bridge.events.generation==s->generation&&
   c3_sched_timer_owner_matches(&s->engine->hs_owner,s->hs_epoch,C3_TIMER_COMPONENT)&&
   c3_sched_timer_owner_matches(&s->engine->hus_owner,s->hus_epoch,C3_TIMER_COMPONENT);
 }
-static C3_SCHED_RT bool valid(const c3_sched_remove_service_t *s)
+static C3_SCHED_RT bool valid_light(const c3_sched_remove_service_t *s)
 {return s&&s->initialized&&s->engine&&!overlap(s,sizeof *s,s->engine,sizeof *s->engine)&&
- s->driver.guard&&s->driver.publish&&s->driver.rearm&&owners(s);}
+ s->driver.guard&&s->driver.publish&&s->driver.rearm&&owners_light(s);}
+static C3_SCHED_RT bool valid(const c3_sched_remove_service_t *s)
+{return valid_light(s)&&c3_sched_engine_valid(s->engine);}
 static C3_SCHED_RT c3_sched_remove_service_result_t fault(c3_sched_remove_service_t *s)
 {
  s->uncertain=true;s->busy=false;s->engine->fault=true;
@@ -32,15 +34,16 @@ C3_SCHED_RT c3_sched_remove_service_result_t c3_sched_remove_service_run(c3_sche
     overlap(out,sizeof *out,s,sizeof *s)||overlap(out,sizeof *out,s->engine,sizeof *s->engine))return C3_REMOVE_SERVICE_REFUSED;
  if(s->busy)return fault(s);
  s->busy=true;s->revision=s->engine->bridge.calendar.revision;
- if(!s->driver.guard(s->driver.context)||!valid(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision||
-    !s->driver.publish(s->driver.context)||!s->driver.guard(s->driver.context)||!valid(s)||s->uncertain||
+ if(!s->driver.guard(s->driver.context)||!valid_light(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision||
+    !s->driver.publish(s->driver.context)||!s->driver.guard(s->driver.context)||!valid_light(s)||s->uncertain||
     s->engine->bridge.calendar.revision!=s->revision)goto failed;
  if(!c3_sched_engine_remove(s->engine,cookie,(uint32_t)mode,&s->receipt))goto failed;
  s->revision=s->engine->bridge.calendar.revision;
  if((s->receipt.raw_status!=0&&s->receipt.raw_status!=2)||!s->driver.publish(s->driver.context)||
-    !s->driver.guard(s->driver.context)||!valid(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision)goto failed;
+    !s->driver.guard(s->driver.context)||!valid_light(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision)goto failed;
  if(s->receipt.timer_rearm&&(!s->driver.rearm(s->driver.context)||!s->driver.guard(s->driver.context)||
-    !valid(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision))goto failed;
+    !valid_light(s)||s->uncertain||s->engine->bridge.calendar.revision!=s->revision))goto failed;
+ if(!valid_light(s))goto failed;
  s->completed++;s->busy=false;*out=s->receipt.raw_status;return C3_REMOVE_SERVICE_DONE;
  failed:return fault(s);
 }

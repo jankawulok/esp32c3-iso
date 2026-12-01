@@ -1,0 +1,33 @@
+[mapping:lc3_dec_iram]
+archive: libesp_audio_codec.a
+entries:
+    esp_lc3_dec (noflash_text)
+    lc3_res_ari_bit (noflash_text)
+    lc3_mdct (noflash_text)
+    lc3_mdct_base (noflash_text)
+    lc3_ltpf (noflash_text)
+    lc3_util (noflash_text)
+    lc3_dec (noflash_text)
+    lc3_dct2 (noflash_text)
+    lc3_sns_dec (noflash_text)
+    lc3_plc_fx (noflash_text)
+    lc3_nf_quant_gain (noflash_text)
+    lc3_global_gain (noflash_text)
+    lc3_tns_dec (noflash_text)
+    lc3_cal_nf_seed (noflash_text)
+    lc3_loop_shift (noflash_text)
+    lc3_find_max (noflash_text)
+    lc3_constant_fx: ac_spec_lookup (noflash_data)
+    lc3_constant_fx: mdct_win_10m_480 (noflash_data)
+    lc3_constant_fx: ac_spec_freq (noflash_data)
+    lc3_constant_fx: ac_spec_cumfreq (noflash_data)
+    lc3_constant_fx: ac_spec_bits (noflash_data)
+    lc3_constant_fx: mpvq_offsets (noflash_data)
+    lc3_constant_fx: sns_lfcb (noflash_data)
+    lc3_constant_fx: sns_hfcb (noflash_data)
+
+[mapping:c3_lc3_wrapper_iram]
+archive: libc3_cis_re.a
+entries:
+    c3_lc3_stereo (noflash_text)
+    c3_lc3_decoder (noflash_text)

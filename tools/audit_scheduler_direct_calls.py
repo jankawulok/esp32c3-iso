@@ -54,12 +54,12 @@ def audit_image(code, index, targets):
     return transfers
 
 
-def audit_rom_hook_dispatch(disassembly):
-    """Recover the pinned ROM callback's indirect IP+0x860 dispatch.
+def audit_rom_frame_cbk_dispatch(disassembly):
+    """Recover the pinned ROM callback's indirect IP+0x35c (+860 decimal) dispatch.
 
-    This intentionally checks instructions and register flow, not only symbol
-    names. It is a narrow witness for the linked ROM profile; it does not
-    prove runtime call frequency or that other callers are absent.
+    In GNU RISC-V objdump, `lw t1,860(a5)` uses decimal +860 = 0x35c
+    (r_lld_con_frm_isr = 0x400010d0), NOT hex 0x860 (r_sch_arb_insert_hook).
+    This check verifies instructions and register flow in the pinned ROM ELF.
     """
     body = []
     in_body = False
@@ -112,17 +112,43 @@ def audit_rom_hook_dispatch(disassembly):
                     status = int(m[1])
                     break
         if call is None or status is None:
-            raise RuntimeError(f"unclassified IP+0x860 indirect dispatch at {insn['address']:#x}")
+            raise RuntimeError(f"unclassified IP+0x35c (+860 decimal) dispatch at {insn['address']:#x}")
         sites.append({"load": hex(insn["address"]), "call": hex(call["address"]),
-                      "status_a2": status, "target_register": "t1"})
+                      "status_a2": status, "offset": "0x35c (+860 decimal)",
+                      "target_symbol": "r_lld_con_frm_isr", "target_address": "0x400010d0",
+                      "target_register": "t1"})
     if sorted(site["status_a2"] for site in sites) != [0, 1]:
-        raise RuntimeError(f"expected hook statuses 0 and 1, got {sites}")
+        raise RuntimeError(f"expected frame callback statuses 0 and 1, got {sites}")
     return {
         "caller": "r_lld_con_frm_cbk",
         "evidence": sites,
-        "finding": "ROM LLD indirectly loads IP+0x860 and jumps through it for callback status 0 and 1",
+        "finding": "ROM LLD indirectly loads IP+0x35c (lw t1,860(a5) = r_lld_con_frm_isr) for callback status 0 and 1, not IP+0x860",
         "scope": "pinned ROM disassembly only; no runtime frequency or global caller completeness claim",
     }
+
+
+def scan_ip_0x860_loads(disassembly):
+    """Scan full disassembly for r_ip_funcs_p loads at +0x860/+0x864 (4096-1952/-1948 or +2144/+2148)."""
+    lines = disassembly.splitlines()
+    fn = "?"
+    matches = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^[0-9a-f]+\s+<([^>]+)>:\s*$", line)
+        if m:
+            fn = m.group(1)
+        if "<r_ip_funcs_p>" not in line:
+            continue
+        for wline in lines[i:i + 12]:
+            if re.search(r"(-1952|-1948|\b2144\(|\b2148\()", wline):
+                pc_match = re.match(r"^\s*([0-9a-f]+):", wline)
+                matches.append({
+                    "function": fn,
+                    "load_ip_pc": line.strip(),
+                    "offset_pc": hex(int(pc_match[1], 16)) if pc_match else None,
+                    "instruction": wline.strip(),
+                })
+                break
+    return matches
 
 
 def main():
@@ -178,8 +204,10 @@ def main():
         "transfers": transfers,
         "allowed_publication": allowed_publication,
         "unapproved_app_transfers": unapproved,
-        "rom_hook_dispatch": audit_rom_hook_dispatch(
+        "rom_frame_cbk_dispatch": audit_rom_frame_cbk_dispatch(
             dump(["-d", "--disassemble=r_lld_con_frm_cbk"], args.rom_elf)),
+        "rom_ip_0x860_loads": scan_ip_0x860_loads(full_disassembly["rom"]),
+        "app_ip_0x860_loads": scan_ip_0x860_loads(full_disassembly["app"]),
         "limits": [
             "Static transfer references do not establish runtime reachability.",
             "Indirect targets, unnamed body aliases and table selection require separate evidence.",

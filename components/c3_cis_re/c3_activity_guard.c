@@ -6,7 +6,9 @@
 #if C3_CIS_RE_ACL_RADIO_SCOPE
 #include "c3_radio_jobs.h"
 #include "c3_rx_owner.h"
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_radio_callback_probe.h"
+#endif
 #endif
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -27,6 +29,12 @@ extern uintptr_t *r_ip_funcs_p;
 static DRAM_ATTR atomic_uint active_count,blocked,in_flight;
 static DRAM_ATTR _Atomic(TaskHandle_t) owner;
 static DRAM_ATTR atomic_bool acl_probe;
+#if C3_CIS_RE_STANDALONE_STREAM
+static DRAM_ATTR atomic_bool standalone_active;
+static DRAM_ATTR uintptr_t standalone_table;
+static DRAM_ATTR uint8_t standalone_count;
+static DRAM_ATTR uint8_t standalone_ids[7];
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE
 extern uint8_t *lld_test_env,*lld_scan_env;
 #endif
@@ -149,6 +157,79 @@ bool c3_activity_guard_abort_acl_unstarted(void)
     atomic_store_explicit(&active_count,0u,memory_order_seq_cst);return true;
 }
 #endif
+#if C3_CIS_RE_STANDALONE_STREAM
+bool c3_activity_guard_acquire_standalone(const uint8_t activities[7])
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !activities ||
+       lld_test_env || lld_scan_env || !c3_sync_probe_activity_released() ||
+       !c3_rx_owner_idle() || atomic_load_explicit(&active_count,memory_order_acquire) ||
+       atomic_load_explicit(&standalone_active,memory_order_acquire))return false;
+#ifdef ESP_PLATFORM
+    uintptr_t ip=(uintptr_t)r_ip_funcs_p;
+    if(ip<0x3fc80000u || ip>0x3fce0000u-1200u || (ip&3u) ||
+       r_ip_funcs_p[1196u/4u]!=(uintptr_t)__wrap_r_llm_activity_free_get)return false;
+#endif
+    uint8_t states[20];uint32_t table_raw=0u;
+    unsigned count=c3_sync_probe_manager_snapshot(states,&table_raw);
+    uintptr_t table=(uintptr_t)table_raw;
+    if(count<9u || count>10u || table<0x3fc80000u || table>0x3fce0000u-count*68u)return false;
+    uint16_t seen=0u;
+    for(unsigned i=0u;i<7u;++i) {
+        uint8_t id=activities[i];
+        if(id<2u || id>=count || (seen&(1u<<id)))return false;
+        seen|=(uint16_t)(1u<<id);
+    }
+    for(unsigned i=0u;i<count;++i)if(states[i]!=0u)return false;
+    standalone_table=table;
+    standalone_count=(uint8_t)count;
+    for(unsigned i=0u;i<7u;++i)standalone_ids[i]=activities[i];
+    owner=xTaskGetCurrentTaskHandle();
+    atomic_store_explicit(&standalone_active,true,memory_order_seq_cst);
+    bool settled=false;
+    for(unsigned w=0u;w<10000u;++w) {
+        if(atomic_load_explicit(&in_flight,memory_order_seq_cst)==0u){settled=true;break;}
+    }
+    uint8_t after_states[20];uint32_t after_table=0u;
+    unsigned after_count=settled?c3_sync_probe_manager_snapshot(after_states,&after_table):0u;
+    bool clean=settled && after_count==count && (uintptr_t)after_table==table &&
+        !lld_test_env && !lld_scan_env && c3_sync_probe_activity_released() && c3_rx_owner_idle();
+    for(unsigned i=0u;i<count && clean;++i)if(after_states[i]!=0u)clean=false;
+    if(!clean) {
+        atomic_store_explicit(&standalone_active,false,memory_order_seq_cst);
+        standalone_table=0u;standalone_count=0u;owner=NULL;return false;
+    }
+    return true;
+}
+bool c3_activity_guard_release_standalone(void)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       !atomic_load_explicit(&standalone_active,memory_order_acquire) ||
+       owner!=xTaskGetCurrentTaskHandle())return false;
+    owner=NULL;
+    atomic_store_explicit(&standalone_active,false,memory_order_seq_cst);
+    standalone_table=0u;standalone_count=0u;
+    return true;
+}
+bool IRAM_ATTR c3_activity_guard_standalone_active(void)
+{
+    return atomic_load_explicit(&standalone_active,memory_order_acquire);
+}
+bool c3_activity_guard_standalone_owned(void)
+{
+    return !xPortInIsrContext() && xTaskGetCurrentTaskHandle() &&
+        atomic_load_explicit(&standalone_active,memory_order_acquire) &&
+        owner==xTaskGetCurrentTaskHandle();
+}
+bool IRAM_ATTR c3_activity_guard_standalone_slots_free(void)
+{
+    if(!atomic_load_explicit(&standalone_active,memory_order_acquire) ||
+       !standalone_table || standalone_count<9u)return false;
+    for(unsigned i=0u;i<7u;++i) {
+        if(*(volatile const uint8_t *)(standalone_table+68u*standalone_ids[i]+64u)!=0u)return false;
+    }
+    return true;
+}
+#endif
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE
 extern uint8_t *lld_test_env, *lld_scan_env;
 bool c3_activity_guard_acquire_acl_probe(uint16_t handle)
@@ -228,10 +309,14 @@ bool c3_activity_guard_release(bool retired)
        !atomic_load_explicit(&active_count,memory_order_acquire))return false;
 #if C3_CIS_RE_ACL_RADIO_SCOPE
     if(acl_radio) {
+#if C3_CIS_RE_LEAN_BUILD
+        return false;
+#else
         /* A preceding stream's stop receipt cannot release this lease. */
         if(!radio_claimed || c3_rx_owner_generation()!=radio_generation+1u ||
            lld_test_env || !c3_rx_owner_idle() || !c3_radio_callback_probe_stop_retired())return false;
         acl_radio=false;radio_claimed=false;constructor_only=false;
+#endif
     }
 #endif
     /* A different fixed task may acquire after count becomes0. Clear owner
@@ -243,6 +328,27 @@ bool c3_activity_guard_release(bool retired)
 unsigned IRAM_ATTR __wrap_r_llm_activity_free_get(uint8_t *id)
 {
     atomic_fetch_add_explicit(&in_flight,1u,memory_order_seq_cst);
+#if C3_CIS_RE_STANDALONE_STREAM
+    if(atomic_load_explicit(&standalone_active,memory_order_seq_cst)) {
+        uintptr_t tbl=standalone_table;
+        unsigned cnt=standalone_count;
+        uint8_t s0=*(volatile const uint8_t *)(tbl+64u);
+        uint8_t s1=*(volatile const uint8_t *)(tbl+68u+64u);
+        if(s0==0u || s1==0u) {
+            unsigned res=__real_r_llm_activity_free_get(id);
+            if(res==0u && id && *id>=2u) {
+                *id=(uint8_t)cnt;
+                res=7u;
+            }
+            atomic_fetch_sub_explicit(&in_flight,1u,memory_order_seq_cst);
+            return res;
+        }
+        *id=(uint8_t)cnt;
+        atomic_fetch_add_explicit(&blocked,1u,memory_order_relaxed);
+        atomic_fetch_sub_explicit(&in_flight,1u,memory_order_seq_cst);
+        return 7u;
+    }
+#endif
     unsigned count=atomic_load_explicit(&active_count,memory_order_seq_cst);
     if(!count) {
         unsigned result=__real_r_llm_activity_free_get(id);

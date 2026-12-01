@@ -67,3 +67,30 @@ int32_t c3_bis_clock_set_lead(c3_bis_clock_t *clock, int32_t trim_hus,
     clock->baseline_hus=target;
     return before-target;
 }
+
+bool c3_bis_clock_estimate_ppm(uint16_t start_counter,uint32_t start_corr_hus,
+    uint16_t end_counter,uint32_t end_corr_hus,uint16_t iso_interval_units,
+    int32_t *out_ppm)
+{
+    if (!out_ppm || iso_interval_units < 4u || iso_interval_units > 3200u) {
+        return false;
+    }
+    uint16_t elapsed = (uint16_t)(end_counter - start_counter);
+    if (elapsed < 100u || elapsed >= 0x8000u) {
+        return false;
+    }
+    int64_t span_hus = (int64_t)elapsed * (int64_t)iso_interval_units * 2500LL;
+    int64_t delta_hus = (int64_t)(int32_t)(end_corr_hus - start_corr_hus);
+    int64_t num = -delta_hus * 1000000LL;
+    int64_t ppm = (num + (num >= 0 ? span_hus / 2 : -span_hus / 2)) / span_hus;
+    if (ppm < -500 || ppm > 500) {
+        return false;
+    }
+    if (ppm < -100) {
+        ppm = -100;
+    } else if (ppm > 100) {
+        ppm = 100;
+    }
+    *out_ppm = (int32_t)ppm;
+    return true;
+}

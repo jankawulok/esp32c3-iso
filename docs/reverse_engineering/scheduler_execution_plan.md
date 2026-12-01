@@ -13,15 +13,18 @@ still open. [Historical plan and evidence](scheduler_replacement_plan.md)
   startup, with modem sleep off and no radio workload. Prove awake state,
   continuous producer exclusion, both disabled timer compares and sleep
   mirrors, empty programmer state and callback retirement across the switch.
-- Qualify the exact pinned ROM insertion profile. The selected ROM LLD has
-  indirect status-0 and status-1 dispatch through IP+0x860; the startup table
-  snapshot points that slot at 0x40001ce0, whose mapped bytes were observed as
-  zero. A live C3 ACL trace now confirms status 0 dispatches through that target
-  and returns 1; status 1 remains unobserved. Preserve the slot byte-for-byte.
-  Before installer preflight can pass, prove the same target remains present
-  through table publication and qualify status 1 or prove it is unreachable in
-  the selected mode. Validate all table words and keep the canonical profile
-  separate.
+- Preserve and qualify `IP+0x860` (`0x40001ce0`, `r_sch_arb_insert_hook`). An
+  earlier static note misread GNU RISC-V objdump's `lw t1, 860(a5)` in
+  `r_lld_con_frm_cbk` (`0x4001b608`/`0x4001b612`) as hex `+0x860`; objdump
+  prints 12-bit signed immediates in decimal, so `+860` decimal is actually
+  `IP+0x35c` (`r_lld_con_frm_isr` = `0x400010d0`). Full ROM and linked-app
+  disassembly scans confirm zero ROM loads of `IP+0x860`, and the startup table
+  snapshot points `IP+0x860` to `0x40001ce0` (four zero bytes). Preserve the
+  slot byte-for-byte, verify the live pointer and bundle word stay unchanged
+  before store/activation, validate all table words, and keep any canonical
+  nonzero profile separate. Live no-radio takeover now qualifies this preserved
+  slot for bounded startup operation; live ACL status-0/status-1 frame dispatch
+  remains tracked separately against `r_lld_con_frm_cbk` (`IP+0x35c`).
 - Use the installed routes for one HS alarm and two HUS no-radio jobs, including
   cancellation and rearm. Require exact callback counts, no programmer entries,
   both timers disabled on exit and full stock table/timer-owner restoration
@@ -627,3 +630,91 @@ against the replacement-table readback. C3 v0.4 reported
 `replacement_timers=1 timer_tickets=1`. Both modeled owner epochs advanced
 together. The original table was restored under exclusion. Live engine
 timer owners were not modified and no replacement callbacks ran.
+
+### Live no-radio scheduler takeover
+
+The pinned ROM hook blocker was disproven against `esp32c3_rev3_rom.elf`
+(`19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`): in
+`r_lld_con_frm_cbk`, GNU RISC-V `objdump` prints `lw t1,860(a5)` at
+`0x4001b608`/`0x4001b612`, which is `+860` **decimal** = `IP+0x35c`
+(`r_lld_con_frm_isr` = `0x400010d0`), not `IP+0x860` (`+2144`, outside a
+12-bit signed immediate). Full disassembly scans (`audit_scheduler_direct_calls.py`)
+confirm `rom_ip_0x860_loads: []` and only the diagnostic pre-store hook check
+in the application ELF.
+
+With `C3_SAMPLE_SCHED_LIVE_NO_RADIO=ON`, `examples/scheduler_baseline` wires
+the permanent activation bindings (`c3_sched_bootstrap_services_prepare`,
+pre-read NVDS tag 23, `C3_PLAN_SET_ARCHIVE_APPEND` vs `C3_PLAN_SET_ROM_COMBINED`
+selection against `r_sch_plan_set_hack`, IRAM deny stubs and alarm source/cb),
+installs the replacement table via `c3_sched_route_handoff_native_install`,
+transfers both HS and HUS timers to `C3_TIMER_COMPONENT` (epoch 2), arms one
+no-radio HS alarm through `IP+0x70c` (`target_hs = coarse + 160`), lets
+`IP+0x710` fire into the IRAM callback `live_no_radio_alarm_cb`, and cleanly
+retires via `c3_sched_route_handoff_native_retire` back to epoch 3 stock
+ownership and the exact original route table.
+
+Three defects resolved on bring-up:
+1. `c3_sched_runtime_native.c` (`entry()`): IDF `_interrupt_handler` sets
+   `MSTATUS_MIE=1` before C ISRs; `entry()` now saves/clears `MSTATUS_MIE`
+   around `guard()` / `c3_sched_runtime_native_run()` and restores it on normal
+   return.
+2. `c3_sched_runtime_native.c` (`c3_sched_runtime_native_disarm()`): sets
+   `s->disarming = true` around `c3_sched_runtime_pause()` so `guard()` accepts
+   `!xPortInIsrContext() && c3_sched_rt_clock_excluded_ready()`, while all
+   prepare/arm/run/entry/finish/reconcile entrypoints reject `s->disarming`.
+3. `c3_sched_bootstrap_services.c` (`c3_sched_bootstrap_services_prepare`):
+   added `IRAM_ATTR` (linked at `0x4038225c`) so `c3_sched_route_handoff_native`
+   `executable()` accepts `s->prepare_bindings`; in `examples/scheduler_baseline/main/main.c`,
+   `live_after_routes` / `live_after_receipt` were moved off the 3584-byte main
+   stack to static DRAM.
+
+Hardware receipt on ESP32-C3 v0.4 (ESP-IDF `fff9895c82d` `v6.1-dirty`,
+controller `[51d9dfd]`, live build ELF SHA-256
+`d5f1bdfd4b5078fb37e67b352e474a4fb458b0e75463631f590556a8f4b43d2b`, `.bin`
+`a4ac9350d89497d244d4a612b3fa2eefe27f91990f1f2c437d07a529a4ece3c4`):
+`live no-radio takeover pass=1 live_wired=1 prepared=1 installed=1 live_ok=1 clock_ok=1 armed=1 cb_calls=1 cb_in_isr=1 cb_arg_ok=1 cb_clock_ok=1 target_hs=0000090c fired_hs=0000090e/568 delta_hs=2 engine_alarms=1 runtime_passes=1 cb_returns=1 starts=0 cancels=0 fault=0 hs_disabled=1 hus_disabled=1 queue=0/0/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1440`,
+followed by `after_live_retire awake=1 mie_clear=1 captured=1 irq=00000000/00000000 queue=0/0/0 timers_disabled=1/1 roots_empty=1 controls_idle=1 hook_read=1 hook_bytes=00000000`
+and clean `app_main()` return with zero panics or resets. Refusal variant
+(`C3_SAMPLE_SCHED_LIVE_NO_RADIO=OFF`) ELF SHA-256
+`3ffb72c41be6cb66e678d7622931fccf651f05fb53b217d07991259761213cb7`, `.bin`
+`3affe0c395b125443217b9cef57f76654d72bc641d0ee4bf875f9ff58b6fa981`.
+
+### Live ACL + GATT scheduler takeover
+
+With `C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT=ON -DC3_SAMPLE_SCHED_LIVE_ACL=ON`
+(`-O2`, `CONFIG_FREERTOS_ISR_STACKSIZE=3072`), `examples/scheduler_baseline`
+runs NimBLE GATT (`0xFFF0`/`0xFFF1`) and peripheral GAP connections under
+full replacement-scheduler ownership (`IP+0x6b0` insert, `IP+0x6b8` remove,
+`IP+0x6f4`/`IP+0x6ec`..`IP+0x708`/`IP+0x72c` plan/slice, start/cancel/frame/finish/runtime),
+then retires cleanly and restores exact stock routes and `C3_TIMER_NATIVE`.
+
+Hardware bring-up resolved four real controller/RT blockers:
+1. `DUE`/`LATE` head timer clamping (`c3_sched_timer_service.c`): clamped targets
+   to `now + 400 hus` matching ROM `r_sch_arb_prog_timer` with `target_ahead()` post-check.
+2. ISR stack overflow (`MCAUSE=0x1b`): raised `CONFIG_FREERTOS_ISR_STACKSIZE=3072`
+   (`sdkconfig.defaults.exclusion`), enabled `-O2`, and isolated `select_callback`.
+3. Advertising IWDT storm (`MCAUSE=0x18`): replaced software 64-bit divisions
+   (`__udivdi3`/`__umoddi3`) with 32-bit `split_hus()`, removed 1.5 KB
+   `c3_sched_bridge_t` double-copies, deduplicated validation/capture/publication
+   passes, and switched aligned paths to 32-bit word accesses across the RT
+   scheduler modules (`C3_DIV64_REFS 0` verified in `c3_sched_*`/`c3_iso_*`).
+4. In-place `duration_min` update during LLCP Data Length Update
+   (`r_lld_con_evt_time_update` / `r_lld_con_evt_time_update_eco` writing
+   `+16..+19` before calling `IP+0x72c` `slice_native_per_add`): added
+   `c3_sched_engine_sync_acl_duration()` and `absorb_acl_duration()` in
+   `c3_sched_engine.c` / `c3_sched_publication.c` (strictly scoped to
+   arbiter-owned `C3_SCHED_ACL` nodes with non-overlap and other-field
+   verification).
+
+ESP32-C3 v0.4 live receipt (`/dev/cu.usbmodem1101`, `build-live-acl` ELF
+`b3c1c527deb1ce8485a00a2e0f443b57e142720e6c8d854dca6fd9959beb7c93`, `.bin`
+`7775a6979becd7eb148899a3c13b597d8e747d48c63fa9aa2fab10c206b85173`):
+- Central (`bleak` on macOS, `BLE_OWN_ADDR_RANDOM` peripheral address):
+  `LIVE_ACL_CENTRAL PASS sessions=2 reads=31 writes=30` (initial read, 24 write+read
+  cycles across peripheral conn-param update `0 -> 36`, reconnect + 6 write+read cycles).
+- Peripheral serial receipt: `live ACL takeover pass=1 synced=1 sync_idle=1 live_wired=1 prepared=1 installed=1 live_ok=1 adv_rc=0 connects=2 disconnects=2 gatt_reads=31 gatt_writes=30 param_upd_req=1 param_updates=1 upd_status=0 conn_itvl=9 adv_inserts=32 con_inserts=261 removes=295 pushes=293 starts=293 cancels=0 alarms=0 finish_completed=293 frame_returns=293 slice_completed=18 plan_completed=7 runtime_passes=586 cb_returns=293 fault=0 pre_retire_idle=1 hs_disabled=1 hus_disabled=1 queue=5/5/0 retired=1 can_disable=1 restored_exact=1 owners=1:3/1:3 post_idle=1 step=9/9 rel=1/1 stack_hwm=1384`.
+- Host gate (`check_receiver_host.py`), direct-transfer audit (`unapproved_app_transfers: []`,
+  1 approved `push -> r_sch_prog_push`), and 39-root IRAM closure audit (276 functions /
+  83,134 bytes, 0 failures) all pass.
+
+Mixed `ACL + two-BIS` execution under the replacement scheduler remains the next hardware stage.

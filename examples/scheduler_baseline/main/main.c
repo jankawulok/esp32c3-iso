@@ -19,6 +19,10 @@
 #include "c3_iso_arbiter_shadow.h"
 #include "c3_sched_native_event.h"
 #include "c3_sched_timer_native.h"
+#if C3_SAMPLE_SCHED_LIVE_ACL
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+#endif
 #if C3_SAMPLE_ACL_HOOK_TRACE
 #include "c3_acl_trace.h"
 #endif
@@ -1271,7 +1275,9 @@ static c3_sched_finish_native_io_t installer_finish_io;
 static bool installer_bindings_checked, installer_timers_checked;
 static bool installer_program_controls_checked;
 static uintptr_t installer_stock_table, installer_program_mapping;
+#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO && !C3_SAMPLE_SCHED_LIVE_ACL
 static unsigned installer_refusal_stage;
+#endif
 static bool installer_lifecycle_checked;
 
 static void wire_installer_bootstrap(void)
@@ -1355,11 +1361,22 @@ static bool verify_installer_timer_window(void *context, bool replacement_live,
     (void)context;
     const uintptr_t table = replacement_live
         ? (uintptr_t)installer_bundle.image.words : installer_stock_table;
+    const uint8_t *expected_roots = installer.retiring
+        ? installer_services.publication.expected : installer_services.arbiter_roots;
+    const c3_sched_aux_image_t *expected_aux = installer.retiring
+        ? &installer_services.auxiliary.expected : &installer_services.auxiliary_image;
+    if (installer.retiring) {
+        const uint8_t zeros[20] = {0};
+        if (memcmp(expected_roots, zeros, sizeof installer_services.publication.expected) != 0 ||
+            memcmp(expected_aux->alarm, zeros, sizeof expected_aux->alarm) != 0 ||
+            memcmp(expected_aux->plan, zeros, sizeof expected_aux->plan) != 0) {
+            return false;
+        }
+    }
     if ((replacement_live && !installer.store_attempted && !installer_timer_probe_published) ||
         !installer_idle_with_table(table) ||
         !c3_sched_init_entry_idle(&installer_engine) ||
-        !c3_sched_startup_image_verify(NULL, installer_services.arbiter_roots,
-                                      &installer_services.auxiliary_image) ||
+        !c3_sched_startup_image_verify(NULL, expected_roots, expected_aux) ||
         !installer_idle_with_table(table)) {
         return false;
     }
@@ -1439,6 +1456,7 @@ static bool IRAM_ATTR check_installer_startup(void *context, c3_sched_route_stag
     return installer_timers_checked && installer_program_controls_checked;
 }
 
+#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO && !C3_SAMPLE_SCHED_LIVE_ACL
 static bool IRAM_ATTR refuse_unqualified_install(void *context, c3_sched_route_stage_t stage,
                                       const c3_sched_engine_t *engine, uint32_t generation)
 {
@@ -1448,9 +1466,11 @@ static bool IRAM_ATTR refuse_unqualified_install(void *context, c3_sched_route_s
     installer_refusal_stage = stage;
     return false;
 }
+#endif
 
 static bool installer_hook_preserved;
 
+#if !C3_SAMPLE_SCHED_LIVE_NO_RADIO && !C3_SAMPLE_SCHED_LIVE_ACL
 static bool IRAM_ATTR check_installer_hook(void *context, c3_sched_route_stage_t stage,
                                            uint32_t generation)
 {
@@ -1551,6 +1571,1188 @@ static bool probe_installer_refusal(const c3_sched_route_capture_t *baseline)
 }
 #endif
 
+#if C3_SAMPLE_SCHED_LIVE_NO_RADIO || C3_SAMPLE_SCHED_LIVE_ACL
+extern uint8_t rwip_prog_delay, rwip_param[];
+extern void r_sch_plan_set_hack(void);
+
+static c3_sched_route_capture_t live_after_routes;
+static baseline_receipt_t live_after_receipt;
+static DRAM_ATTR volatile bool live_window_active;
+
+static bool IRAM_ATTR live_rt_table_ready(void)
+{
+    return !(RV_READ_CSR(mstatus) & MSTATUS_MIE) &&
+        live_window_active &&
+        (uintptr_t)(*(uintptr_t *volatile *)&r_ip_funcs_p) ==
+            (uintptr_t)installer_bundle.image.words &&
+        !installer_engine.fault &&
+        installer_engine.bridge.events.generation == 1u;
+}
+
+static bool IRAM_ATTR live_verify_capture(void *ctx, const c3_sched_program_capture_binding_t *b)
+{
+    (void)ctx;
+    return live_rt_table_ready() && b && b->engine == &installer_engine;
+}
+
+static bool IRAM_ATTR live_verify_engine(void *ctx, const c3_sched_engine_t *e)
+{
+    (void)ctx;
+    return live_rt_table_ready() && e == &installer_engine;
+}
+
+static bool IRAM_ATTR live_verify_runtime(void *ctx)
+{
+    (void)ctx;
+    return live_rt_table_ready();
+}
+
+static bool IRAM_ATTR live_deny_init_lifecycle(void *ctx, const c3_sched_engine_t *e,
+                                               c3_sched_init_operation_t op, uint8_t reason,
+                                               c3_sched_timer_quiescence_t *hs,
+                                               c3_sched_timer_quiescence_t *hus)
+{
+    (void)ctx; (void)e; (void)op; (void)reason; (void)hs; (void)hus;
+    return false;
+}
+
+static bool prepare_live_init_parameter(void)
+{
+    if (xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+        !(RV_READ_CSR(mstatus) & MSTATUS_MIE)) {
+        return false;
+    }
+    const uintptr_t getter = *(const volatile uint32_t *)rwip_param;
+    if (!getter || (getter & 1u) ||
+        (!esp_ptr_in_iram((const void *)getter) &&
+         !(getter >= SOC_IROM_MASK_LOW && getter < SOC_IROM_MASK_HIGH) &&
+         !(getter >= SOC_IROM_LOW && getter < SOC_IROM_HIGH))) {
+        return false;
+    }
+    uint8_t length = 2;
+    uint16_t value = 0;
+    register uintptr_t a0 __asm__("a0") = 23;
+    register uintptr_t a1 __asm__("a1") = (uintptr_t)&length;
+    register uintptr_t a2 __asm__("a2") = (uintptr_t)&value;
+    register uintptr_t entry __asm__("s1") = getter;
+    __asm__ volatile("jalr ra,0(%3)"
+                     : "+r"(a0), "+r"(a1), "+r"(a2)
+                     : "r"(entry)
+                     : "ra", "a3", "a4", "a5", "a6", "a7",
+                       "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    installer_init.parameter_getter = (uint32_t)getter;
+    installer_init.parameter_prepared = true;
+    installer_init.parameter = (c3_sched_init_parameter_t){
+        .status = (uint32_t)a0,
+        .value = value,
+        .length = length,
+        .verified = true,
+    };
+    installer_init.insert_hook_enabled = false;
+    return *(const volatile uint32_t *)rwip_param == installer_init.parameter_getter;
+}
+
+static bool IRAM_ATTR check_installer_live_startup(void *context, c3_sched_route_stage_t stage,
+                                                   const c3_sched_engine_t *engine, uint32_t generation)
+{
+    if (stage == C3_ROUTE_BEFORE_READ || stage == C3_ROUTE_BEFORE_STORE) {
+        return check_installer_startup(context, stage, engine, generation);
+    }
+    if (engine != &installer_engine || generation != 1u) {
+        return false;
+    }
+    if (stage == C3_ROUTE_AFTER_STORE || stage == C3_ROUTE_BEFORE_RETIRE) {
+        return installer_idle_with_table((uintptr_t)installer_bundle.image.words) &&
+            installer.activated && installer_bootstrap.complete &&
+            installer_services.complete;
+    }
+    if (stage == C3_ROUTE_AFTER_RESTORE) {
+        return installer_idle_with_table(installer_stock_table) &&
+            !installer_bootstrap.complete;
+    }
+    return false;
+}
+
+static bool IRAM_ATTR check_installer_live_hook(void *context, c3_sched_route_stage_t stage,
+                                                uint32_t generation)
+{
+    (void)context;
+    if (generation != 1u) {
+        return false;
+    }
+    uintptr_t expected_table = 0;
+    if (stage == C3_ROUTE_BEFORE_READ || stage == C3_ROUTE_BEFORE_STORE ||
+        stage == C3_ROUTE_AFTER_RESTORE) {
+        expected_table = installer_stock_table;
+    } else if (stage == C3_ROUTE_AFTER_STORE || stage == C3_ROUTE_BEFORE_RETIRE) {
+        expected_table = (uintptr_t)installer_bundle.image.words;
+    } else {
+        return false;
+    }
+    if (!installer_idle_with_table(expected_table)) {
+        return false;
+    }
+    const size_t hook_slot = 0x860u / sizeof(uintptr_t);
+    const volatile uintptr_t *table = r_ip_funcs_p;
+    const volatile uint8_t *rom_hook = (const volatile uint8_t *)0x40001ce0u;
+    const bool preserved = table[hook_slot] == 0x40001ce0u &&
+        installer_bundle.image.words[hook_slot] == table[hook_slot] &&
+        (rom_hook[0] | rom_hook[1] | rom_hook[2] | rom_hook[3]) == 0;
+    if (preserved) {
+        installer_hook_preserved = true;
+    }
+    return preserved;
+}
+#endif
+
+#if C3_SAMPLE_SCHED_LIVE_NO_RADIO
+static DRAM_ATTR uint8_t live_alarm_node[12] __attribute__((aligned(4)));
+static DRAM_ATTR volatile uint32_t live_alarm_cb_calls, live_alarm_cb_arg;
+static DRAM_ATTR volatile uint32_t live_alarm_cb_coarse, live_alarm_cb_fine;
+static DRAM_ATTR volatile bool live_alarm_cb_in_isr, live_alarm_cb_clock_ok;
+static DRAM_ATTR uint32_t live_alarm_target_hs, live_alarm_set_coarse, live_alarm_set_fine;
+
+static void IRAM_ATTR live_no_radio_alarm_cb(uintptr_t arg)
+{
+    uint32_t c = UINT32_MAX, f = UINT32_MAX;
+    live_alarm_cb_calls++;
+    live_alarm_cb_arg = (uint32_t)arg;
+    live_alarm_cb_in_isr = xPortInIsrContext() != 0;
+    live_alarm_cb_clock_ok = c3_sched_rt_clock_native_now(&installer_services.clock, &c, &f);
+    if (live_alarm_cb_clock_ok) {
+        live_alarm_cb_coarse = c;
+        live_alarm_cb_fine = f;
+    }
+}
+
+static bool IRAM_ATTR live_alarm_source(void *ctx, const c3_sched_engine_t *e,
+                                        uintptr_t node, const uint8_t raw[12])
+{
+    (void)ctx;
+    if (!live_rt_table_ready() || e != &installer_engine ||
+        node != (uintptr_t)live_alarm_node) {
+        return false;
+    }
+    const uint32_t coarse = (uint32_t)raw[4] | ((uint32_t)raw[5] << 8) |
+        ((uint32_t)raw[6] << 16) | ((uint32_t)raw[7] << 24);
+    const uint32_t cb = (uint32_t)raw[8] | ((uint32_t)raw[9] << 8) |
+        ((uint32_t)raw[10] << 16) | ((uint32_t)raw[11] << 24);
+    return coarse == live_alarm_target_hs &&
+        cb == (uint32_t)(uintptr_t)live_no_radio_alarm_cb;
+}
+
+static bool IRAM_ATTR live_verify_callback(void *ctx, const c3_sched_callback_request_t *r)
+{
+    return ctx == &installer_program && live_rt_table_ready() &&
+        xPortInIsrContext() && r && r->domain == C3_NATIVE_CALLBACK_ALARM &&
+        r->target_raw == (uint32_t)(uintptr_t)live_no_radio_alarm_cb &&
+        r->argument_raw == (uintptr_t)live_alarm_node;
+}
+
+static bool IRAM_ATTR live_deny_insert(void *ctx, const c3_sched_engine_t *e, uintptr_t node,
+                                       const uint8_t raw[36], c3_sched_family_t *fam,
+                                       c3_sched_arb_hook_t *hook)
+{
+    (void)ctx; (void)e; (void)node; (void)raw; (void)fam; (void)hook;
+    return false;
+}
+
+static bool IRAM_ATTR live_deny_slice(void *ctx, const c3_sched_engine_t *e)
+{
+    (void)ctx; (void)e;
+    return false;
+}
+
+static bool IRAM_ATTR live_deny_plan_source(void *ctx, const c3_sched_engine_t *e,
+                                            c3_sched_plan_entry_operation_t op, uintptr_t p,
+                                            size_t n, bool writable)
+{
+    (void)ctx; (void)e; (void)op; (void)p; (void)n; (void)writable;
+    return false;
+}
+
+static bool IRAM_ATTR live_deny_plan_notify(void *ctx, const c3_sched_engine_t *e,
+                                            uintptr_t cookie, uint32_t target, uint32_t tag)
+{
+    (void)ctx; (void)e; (void)cookie; (void)target; (void)tag;
+    return false;
+}
+
+static bool IRAM_ATTR live_deny_frame(void *ctx, const c3_sched_frame_request_t *r)
+{
+    (void)ctx; (void)r;
+    return false;
+}
+
+static bool wire_live_installer_bindings(void)
+{
+    const uint8_t prog_delay = *(const volatile uint8_t *)&rwip_prog_delay;
+    if (!prog_delay || prog_delay > 10u ||
+        installer_stock.core[17].offset != 0x6fcu ||
+        installer_replacement.core[32].offset != 0x864u ||
+        !prepare_live_init_parameter()) {
+        return false;
+    }
+    installer_services.verify_capture = live_verify_capture;
+    installer_services.publication_native.verify_context = live_verify_engine;
+    installer_services.auxiliary_native.verify_context = live_verify_engine;
+    installer_remove.verify_context = live_verify_engine;
+    installer_remove.prog_delay = prog_delay;
+    installer_insert.source = live_deny_insert;
+    installer_slice.verify_context = live_deny_slice;
+    installer_plan.source = live_deny_plan_source;
+    installer_plan.notification = live_deny_plan_notify;
+    installer_plan.step_budget = 64u;
+    installer_plan.expected_hook = installer_replacement.core[32].target;
+    installer_plan.original_set = installer_stock.core[17].target;
+    installer_plan.set_profile =
+        (installer_stock.core[17].target == (uintptr_t)r_sch_plan_set_hack)
+            ? C3_PLAN_SET_ARCHIVE_APPEND
+            : C3_PLAN_SET_ROM_COMBINED;
+    installer_alarm.source = live_alarm_source;
+    installer_init.lifecycle = live_deny_init_lifecycle;
+    installer_callbacks.context = &installer_program;
+    installer_callbacks.verify_context = live_verify_callback;
+    installer_callbacks.source = c3_sched_program_guard_native_source;
+    installer_frame.verify_context = live_deny_frame;
+    installer_runtime.verify_context = live_verify_runtime;
+    installer_runtime.prog_delay = prog_delay;
+    return true;
+}
+
+static bool probe_installer_live_no_radio(const c3_sched_route_capture_t *baseline)
+{
+    live_alarm_cb_calls = 0;
+    live_alarm_cb_arg = 0;
+    live_alarm_cb_coarse = 0;
+    live_alarm_cb_fine = 0;
+    live_alarm_cb_in_isr = false;
+    live_alarm_cb_clock_ok = false;
+    live_window_active = false;
+    installer_hook_preserved = false;
+
+    const bool engine = c3_sched_engine_init(&installer_engine, 1, 10, 22500);
+    const bool catalog = engine &&
+        c3_sched_entry_catalog_decode(baseline->image.words, C3_SCHED_ROUTE_IMAGE_WORDS, &installer_stock) &&
+        c3_sched_entry_catalog_native_collect_rom(&installer_replacement, &installer_stock);
+    const bool bundle = catalog && c3_sched_route_bundle_build_rom(
+        baseline->image.words, C3_SCHED_ROUTE_IMAGE_WORDS, &installer_stock,
+        &installer_replacement, &installer_bundle);
+    wire_installer_bootstrap();
+    const bool live_wired = bundle && wire_live_installer_bindings();
+    installer_stock_table = baseline->ip_table;
+    installer.engine = &installer_engine;
+    installer.bootstrap = &installer_bootstrap;
+    installer.qualify = check_installer_live_startup;
+    installer.qualify_rom_hook = check_installer_live_hook;
+    installer.timer_evidence = installer_timer_proof;
+    installer.prepare_bindings = c3_sched_bootstrap_services_prepare;
+    installer.bindings_context = &installer_services;
+    const bool prepared = live_wired && c3_sched_route_handoff_native_prepare(
+        &installer, &baseline->image, baseline->ip_table, &installer_stock,
+        &installer_replacement, &installer_bundle);
+
+    bool installed = false, live_table_verified = false, clock_ok = false;
+    bool retired = false, hs_read_ok = false, hus_read_ok = false, queue_ok = false;
+    uint32_t cb_calls = 0, cb_arg = 0, fired_coarse = 0, fired_fine = 0;
+    bool cb_in_isr = false, cb_clock_ok = false;
+    uint32_t engine_alarms = 0, engine_starts = 0, engine_cancels = 0;
+    uint32_t runtime_passes = 0, cb_returns = 0;
+    bool engine_fault = false;
+    uint8_t queue[3] = {0xff, 0xff, 0xff};
+    const uint32_t irq8 = 1u << 8;
+    const bluetooth_irq_routes_t routes = bluetooth_irq_routes();
+    const c3_iso_timer_target_t disabled = {.coarse = UINT32_MAX, .fine = 0};
+
+    if (prepared && configNUMBER_OF_CORES == 1 && routes.ble_irq == 8 &&
+        (routes.enabled & irq8) && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING &&
+        (RV_READ_CSR(mstatus) & MSTATUS_MIE)) {
+        vTaskSuspendAll();
+        unsigned saved = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        esp_cpu_intr_disable(irq8);
+        live_window_active = true;
+        installed = c3_sched_route_handoff_native_install(&installer);
+        if (installed) {
+            live_table_verified =
+                r_ip_funcs_p == (uintptr_t *)installer_bundle.image.words &&
+                installer_bootstrap.complete &&
+                installer_engine.hs_owner.owner == C3_TIMER_COMPONENT &&
+                installer_engine.hs_owner.epoch == 2u &&
+                installer_engine.hus_owner.owner == C3_TIMER_COMPONENT &&
+                installer_engine.hus_owner.epoch == 2u;
+            clock_ok = live_table_verified &&
+                c3_sched_rt_clock_excluded_now(&installer_services.clock,
+                                               &live_alarm_set_coarse, &live_alarm_set_fine);
+        } else {
+            live_window_active = false;
+        }
+        esp_cpu_intr_enable(irq8);
+        __asm__ volatile("" ::: "memory");
+        RV_SET_CSR(mstatus, saved & MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        (void)xTaskResumeAll();
+    }
+
+    bool alarm_armed = false;
+    if (installed && clock_ok) {
+        live_alarm_target_hs = (live_alarm_set_coarse + 160u) & 0x0fffffffu;
+        const uint32_t cb_addr = (uint32_t)(uintptr_t)live_no_radio_alarm_cb;
+        memset(live_alarm_node, 0, sizeof live_alarm_node);
+        live_alarm_node[4] = (uint8_t)live_alarm_target_hs;
+        live_alarm_node[5] = (uint8_t)(live_alarm_target_hs >> 8);
+        live_alarm_node[6] = (uint8_t)(live_alarm_target_hs >> 16);
+        live_alarm_node[7] = (uint8_t)(live_alarm_target_hs >> 24);
+        live_alarm_node[8] = (uint8_t)cb_addr;
+        live_alarm_node[9] = (uint8_t)(cb_addr >> 8);
+        live_alarm_node[10] = (uint8_t)(cb_addr >> 16);
+        live_alarm_node[11] = (uint8_t)(cb_addr >> 24);
+        __asm__ volatile("fence iorw,iorw" ::: "memory");
+        void (*const set_alarm)(uint32_t) =
+            (void (*)(uint32_t))(*(uintptr_t *volatile *)&r_ip_funcs_p)[0x70cu / sizeof(uintptr_t)];
+        set_alarm((uint32_t)(uintptr_t)live_alarm_node);
+        alarm_armed = true;
+        for (unsigned wait_step = 0; wait_step < 50u && live_alarm_cb_calls == 0u; ++wait_step) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        vTaskDelay(pdMS_TO_TICKS(60));
+    }
+
+    if (installed) {
+        vTaskSuspendAll();
+        unsigned saved = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        esp_cpu_intr_disable(irq8);
+        cb_calls = live_alarm_cb_calls;
+        cb_arg = live_alarm_cb_arg;
+        cb_in_isr = live_alarm_cb_in_isr;
+        cb_clock_ok = live_alarm_cb_clock_ok;
+        fired_coarse = live_alarm_cb_coarse;
+        fired_fine = live_alarm_cb_fine;
+        engine_alarms = installer_engine.alarm_calls;
+        engine_starts = installer_engine.starts;
+        engine_cancels = installer_engine.cancellations;
+        engine_fault = installer_engine.fault;
+        runtime_passes = installer_runtime.runtime.passes;
+        cb_returns = installer_callbacks.callback.returned_calls;
+        c3_sched_alarm_readback_t hs_rb = {0};
+        c3_sched_timer_readback_t hus_rb = {0};
+        hs_read_ok = c3_sched_alarm_native_readback(NULL, &hs_rb) &&
+            c3_sched_alarm_readback_matches(&hs_rb, UINT32_MAX);
+        hus_read_ok = c3_sched_timer_native_readback(NULL, &hus_rb) &&
+            c3_sched_timer_readback_matches(&hus_rb, disabled);
+        queue_ok = c3_sched_program_indices_capture(queue);
+        retired = c3_sched_route_handoff_native_retire(&installer);
+        live_window_active = false;
+        esp_cpu_intr_enable(irq8);
+        __asm__ volatile("" ::: "memory");
+        RV_SET_CSR(mstatus, saved & MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        (void)xTaskResumeAll();
+    }
+
+    const bool can_disable = retired && c3_sched_route_handoff_native_can_disable(&installer);
+    const bool restored_exact = retired &&
+        r_ip_funcs_p == (uintptr_t *)baseline->ip_table &&
+        memcmp(r_ip_funcs_p, baseline->image.words, sizeof baseline->image.words) == 0;
+    const bool hs_restored = installer_engine.hs_owner.owner == C3_TIMER_NATIVE &&
+        installer_engine.hs_owner.epoch == 3u && !installer_engine.hs_owner.uncertain;
+    const bool hus_restored = installer_engine.hus_owner.owner == C3_TIMER_NATIVE &&
+        installer_engine.hus_owner.epoch == 3u && !installer_engine.hus_owner.uncertain;
+
+    memset(&live_after_routes, 0, sizeof live_after_routes);
+    memset(&live_after_receipt, 0, sizeof live_after_receipt);
+    const bool post_idle = retired &&
+        idle_sample(&live_after_routes, &live_after_receipt, false) &&
+        live_after_routes.ip_table == baseline->ip_table &&
+        memcmp(live_after_routes.image.words, baseline->image.words, sizeof baseline->image.words) == 0;
+    if (retired) {
+        log_receipt("after_live_retire", &live_after_receipt);
+    }
+
+    const uint32_t diff = (fired_coarse - live_alarm_target_hs) & 0x0fffffffu;
+    const int32_t delta_hs = (diff <= 0x07fffffeu)
+        ? (int32_t)diff
+        : -(int32_t)((live_alarm_target_hs - fired_coarse) & 0x0fffffffu);
+    const bool overall_pass = prepared && installed && live_table_verified && clock_ok &&
+        alarm_armed && cb_calls == 1u && cb_in_isr && cb_arg == (uint32_t)(uintptr_t)live_alarm_node &&
+        cb_clock_ok && delta_hs >= 0 && delta_hs < 16 &&
+        engine_alarms == 1u && runtime_passes == 1u && cb_returns == 1u &&
+        engine_starts == 0u && engine_cancels == 0u && !engine_fault &&
+        hs_read_ok && hus_read_ok && queue_ok && queue[2] == 0u && queue[0] == queue[1] &&
+        retired && can_disable && restored_exact && hs_restored && hus_restored && post_idle;
+
+    ESP_LOGI(TAG,
+             "live no-radio takeover pass=%d live_wired=%d prepared=%d installed=%d live_ok=%d clock_ok=%d armed=%d "
+             "cb_calls=%lu cb_in_isr=%d cb_arg_ok=%d cb_clock_ok=%d target_hs=%08lx fired_hs=%08lx/%lu delta_hs=%ld "
+             "engine_alarms=%lu runtime_passes=%lu cb_returns=%lu starts=%lu cancels=%lu fault=%d "
+             "hs_disabled=%d hus_disabled=%d queue=%u/%u/%u retired=%d can_disable=%d restored_exact=%d "
+             "owners=%d:%lu/%d:%lu post_idle=%d step=%u/%u rel=%u/%u stack_hwm=%u",
+             overall_pass, live_wired, prepared, installed, live_table_verified, clock_ok, alarm_armed,
+             (unsigned long)cb_calls, cb_in_isr, cb_arg == (uint32_t)(uintptr_t)live_alarm_node,
+             cb_clock_ok, (unsigned long)live_alarm_target_hs, (unsigned long)fired_coarse,
+             (unsigned long)fired_fine, (long)delta_hs, (unsigned long)engine_alarms,
+             (unsigned long)runtime_passes, (unsigned long)cb_returns, (unsigned long)engine_starts,
+             (unsigned long)engine_cancels, engine_fault, hs_read_ok, hus_read_ok,
+             queue[0], queue[1], queue[2], retired, can_disable, restored_exact,
+             (int)installer_engine.hs_owner.owner, (unsigned long)installer_engine.hs_owner.epoch,
+             (int)installer_engine.hus_owner.owner, (unsigned long)installer_engine.hus_owner.epoch,
+             post_idle, (unsigned)installer_bootstrap.step_started, (unsigned)installer_bootstrap.step_completed,
+             (unsigned)installer_bootstrap.release_started, (unsigned)installer_bootstrap.release_completed,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    return overall_pass;
+}
+#endif
+#if C3_SAMPLE_SCHED_LIVE_ACL
+extern uintptr_t lld_adv_env[], lld_con_env[];
+extern uint8_t *p_llm_env, sdk_cfg_priv_opts[];
+extern void r_lld_adv_evt_canceled_cbk_hack(void);
+extern void r_lld_con_evt_start_cbk_eco(void);
+extern void r_lld_con_evt_canceled_cbk_eco(void);
+
+static c3_sched_route_capture_t live_acl_sync_routes;
+static baseline_receipt_t live_acl_sync_receipt;
+static DRAM_ATTR uint32_t live_acl_adv_start_cbk, live_acl_adv_cancel_cbk, live_acl_adv_frm_cbk;
+static DRAM_ATTR uint32_t live_acl_con_start_cbk, live_acl_con_cancel_cbk, live_acl_con_frm_cbk;
+static DRAM_ATTR uint32_t live_acl_con_move_cbk;
+static DRAM_ATTR volatile uint32_t live_acl_adv_inserts, live_acl_con_inserts;
+
+static uint8_t live_acl_gatt_buf[64] = "C3-SCHED-OK";
+static uint16_t live_acl_gatt_len = 11u;
+static uint16_t live_acl_gatt_val_handle;
+static volatile uint32_t live_acl_gatt_reads, live_acl_gatt_writes;
+static volatile uint32_t live_acl_connects, live_acl_disconnects, live_acl_param_updates;
+static volatile int live_acl_last_upd_status = -1;
+static volatile uint16_t live_acl_last_conn_itvl, live_acl_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static volatile bool live_acl_connected, live_acl_accepting, live_acl_param_upd_requested;
+static int live_acl_adv_rc;
+static StaticSemaphore_t live_acl_sync_sem_buf, live_acl_done_sem_buf;
+static SemaphoreHandle_t live_acl_sync_sem, live_acl_done_sem;
+
+static uint32_t IRAM_ATTR live_acl_u32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool IRAM_ATTR live_acl_dram_range(uintptr_t ptr, size_t len)
+{
+    return ptr && len && ptr <= UINTPTR_MAX - (len - 1u) &&
+        esp_ptr_in_dram((const void *)ptr) &&
+        esp_ptr_in_dram((const void *)(ptr + len - 1u));
+}
+
+static bool IRAM_ATTR live_acl_is_adv_env(uintptr_t node)
+{
+    if (!node || (node & 3u) || !live_acl_dram_range(node, 36u)) {
+        return false;
+    }
+    const volatile uintptr_t *envs = (const volatile uintptr_t *)lld_adv_env;
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (envs[i] == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool IRAM_ATTR live_acl_is_con_env(uintptr_t node)
+{
+    if (!node || (node & 3u) || !live_acl_dram_range(node, 36u)) {
+        return false;
+    }
+    const volatile uintptr_t *envs = (const volatile uintptr_t *)lld_con_env;
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (envs[i] == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int IRAM_ATTR live_acl_plan_elt_index(uintptr_t ptr)
+{
+    if (!ptr || (ptr & 3u) || !live_acl_dram_range(ptr, 14u)) {
+        return -1;
+    }
+    const uintptr_t llm = (uintptr_t)*(uint8_t *volatile *)&p_llm_env;
+    if (!live_acl_dram_range(llm, 12u)) {
+        return -1;
+    }
+    const uintptr_t table = *(const volatile uintptr_t *)(llm + 8u);
+    if (!live_acl_dram_range(table, (size_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF * 68u)) {
+        return -1;
+    }
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (table + (uintptr_t)i * 68u + 12u == ptr) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static bool IRAM_ATTR live_acl_insert_source(void *ctx, const c3_sched_engine_t *e, uintptr_t node,
+                                             const uint8_t raw[36], c3_sched_family_t *fam,
+                                             c3_sched_arb_hook_t *hook)
+{
+    (void)ctx;
+    if (!live_rt_table_ready() || e != &installer_engine || !raw || !fam || !hook) {
+        return false;
+    }
+    const uint32_t start_cbk = live_acl_u32_le(raw + 24);
+    const uint32_t cancel_cbk = live_acl_u32_le(raw + 32);
+    if (live_acl_is_adv_env(node) &&
+        start_cbk == live_acl_adv_start_cbk &&
+        cancel_cbk == live_acl_adv_cancel_cbk) {
+        *fam = C3_SCHED_ADV;
+        live_acl_adv_inserts++;
+    } else if (live_acl_is_con_env(node) &&
+               start_cbk == live_acl_con_start_cbk &&
+               cancel_cbk == live_acl_con_cancel_cbk) {
+        *fam = C3_SCHED_ACL;
+        live_acl_con_inserts++;
+    } else {
+        return false;
+    }
+    *hook = (c3_sched_arb_hook_t){
+        .profile = C3_ARB_PROFILE_ROM_REV3,
+        .verified = true,
+        .observed_hook = 0x40001ce0u,
+        .verified_default_hook = 0x40001ce0u,
+    };
+    return true;
+}
+
+static bool IRAM_ATTR live_acl_verify_callback(void *ctx, const c3_sched_callback_request_t *r)
+{
+    if (ctx != &installer_program || !live_rt_table_ready() || !xPortInIsrContext() || !r) {
+        return false;
+    }
+    if (r->domain == C3_NATIVE_CALLBACK_START) {
+        return (live_acl_is_adv_env(r->argument_raw) && r->target_raw == live_acl_adv_start_cbk) ||
+               (live_acl_is_con_env(r->argument_raw) && r->target_raw == live_acl_con_start_cbk);
+    }
+    if (r->domain == C3_NATIVE_CALLBACK_CANCEL) {
+        return (live_acl_is_adv_env(r->argument_raw) && r->target_raw == live_acl_adv_cancel_cbk) ||
+               (live_acl_is_con_env(r->argument_raw) && r->target_raw == live_acl_con_cancel_cbk);
+    }
+    return false;
+}
+
+static bool IRAM_ATTR live_acl_verify_frame(void *ctx, const c3_sched_frame_request_t *r)
+{
+    (void)ctx;
+    if (!live_rt_table_ready() || !xPortInIsrContext() || !r ||
+        r->token_raw >= (uint32_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF) {
+        return false;
+    }
+    const uintptr_t idx = r->token_raw;
+    if (r->target_raw == live_acl_adv_frm_cbk) {
+        return live_acl_dram_range(((const volatile uintptr_t *)lld_adv_env)[idx], 36u);
+    }
+    if (r->target_raw == live_acl_con_frm_cbk) {
+        return live_acl_dram_range(((const volatile uintptr_t *)lld_con_env)[idx], 36u);
+    }
+    return false;
+}
+
+static bool IRAM_ATTR live_acl_verify_slice(void *ctx, const c3_sched_engine_t *e)
+{
+    (void)ctx;
+    return live_rt_table_ready() && e == &installer_engine;
+}
+
+static bool IRAM_ATTR live_acl_plan_source(void *ctx, const c3_sched_engine_t *e,
+                                           c3_sched_plan_entry_operation_t op, uintptr_t p,
+                                           size_t n, bool writable)
+{
+    (void)ctx;
+    (void)writable;
+    if (!live_rt_table_ready() || e != &installer_engine || !live_acl_dram_range(p, n)) {
+        return false;
+    }
+    if (op == C3_PLAN_ENTRY_SET || op == C3_PLAN_ENTRY_CONFLICT || n == 28u) {
+        return live_acl_plan_elt_index(p) >= 0;
+    }
+    if (op == C3_PLAN_ENTRY_CHK || op == C3_PLAN_ENTRY_INTERVAL ||
+        op == C3_PLAN_ENTRY_REQUEST || op == C3_PLAN_ENTRY_OFFSET ||
+        op == C3_PLAN_ENTRY_POSITION) {
+        return live_acl_plan_elt_index(p) >= 0 || !xPortInIsrContext();
+    }
+    return false;
+}
+
+static bool IRAM_ATTR live_acl_plan_notify(void *ctx, const c3_sched_engine_t *e,
+                                           uintptr_t cookie, uint32_t target, uint32_t tag)
+{
+    (void)ctx;
+    if (!live_rt_table_ready() || e != &installer_engine) {
+        return false;
+    }
+    const int idx = live_acl_plan_elt_index(cookie);
+    return idx >= 0 && (uint32_t)idx == tag &&
+        tag < (uint32_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF &&
+        target == live_acl_con_move_cbk;
+}
+
+static bool IRAM_ATTR live_deny_alarm_source(void *ctx, const c3_sched_engine_t *e,
+                                             uintptr_t node, const uint8_t raw[12])
+{
+    (void)ctx; (void)e; (void)node; (void)raw;
+    return false;
+}
+
+static bool wire_live_acl_installer_bindings(const c3_sched_route_capture_t *base)
+{
+    const uint8_t prog_delay = *(const volatile uint8_t *)&rwip_prog_delay;
+    if (!base || !prog_delay || prog_delay > 10u ||
+        installer_stock.core[17].offset != 0x6fcu ||
+        installer_replacement.core[32].offset != 0x864u ||
+        !prepare_live_init_parameter()) {
+        return false;
+    }
+    const uint32_t adv_cancel_expected = (uint32_t)(uintptr_t)r_lld_adv_evt_canceled_cbk_hack;
+    const uint32_t con_start_expected = (uint32_t)(uintptr_t)r_lld_con_evt_start_cbk_eco;
+    const uint32_t con_cancel_expected = (uint32_t)(uintptr_t)r_lld_con_evt_canceled_cbk_eco;
+    live_acl_adv_start_cbk = base->image.words[0x1a8u / sizeof(uint32_t)];
+    live_acl_adv_cancel_cbk = base->image.words[0x1a4u / sizeof(uint32_t)];
+    live_acl_adv_frm_cbk = base->image.words[0x1b4u / sizeof(uint32_t)];
+    live_acl_con_start_cbk = base->image.words[0x348u / sizeof(uint32_t)];
+    live_acl_con_cancel_cbk = base->image.words[0x33cu / sizeof(uint32_t)];
+    live_acl_con_frm_cbk = base->image.words[0x358u / sizeof(uint32_t)];
+    live_acl_con_move_cbk = base->image.words[0x5e0u / sizeof(uint32_t)];
+    if (live_acl_adv_start_cbk != 0x4000101cu ||
+        live_acl_adv_cancel_cbk != adv_cancel_expected ||
+        live_acl_adv_frm_cbk != 0x40001028u ||
+        live_acl_con_start_cbk != con_start_expected ||
+        live_acl_con_cancel_cbk != con_cancel_expected ||
+        live_acl_con_frm_cbk != 0x400010ccu ||
+        live_acl_con_move_cbk != 0x40000ec4u) {
+        return false;
+    }
+    installer_services.verify_capture = live_verify_capture;
+    installer_services.publication_native.verify_context = live_verify_engine;
+    installer_services.auxiliary_native.verify_context = live_verify_engine;
+    installer_remove.verify_context = live_verify_engine;
+    installer_remove.prog_delay = prog_delay;
+    installer_insert.source = live_acl_insert_source;
+    installer_slice.verify_context = live_acl_verify_slice;
+    installer_plan.source = live_acl_plan_source;
+    installer_plan.notification = live_acl_plan_notify;
+    installer_plan.step_budget = 64u;
+    installer_plan.expected_hook = installer_replacement.core[32].target;
+    installer_plan.original_set = installer_stock.core[17].target;
+    installer_plan.set_profile =
+        (installer_stock.core[17].target == (uintptr_t)r_sch_plan_set_hack)
+            ? C3_PLAN_SET_ARCHIVE_APPEND
+            : C3_PLAN_SET_ROM_COMBINED;
+    installer_alarm.source = live_deny_alarm_source;
+    installer_init.lifecycle = live_deny_init_lifecycle;
+    installer_callbacks.context = &installer_program;
+    installer_callbacks.verify_context = live_acl_verify_callback;
+    installer_callbacks.source = c3_sched_program_guard_native_source;
+    installer_frame.verify_context = live_acl_verify_frame;
+    installer_runtime.verify_context = live_verify_runtime;
+    installer_runtime.prog_delay = prog_delay;
+    return true;
+}
+
+static int live_acl_gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                                   struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t tmp[sizeof live_acl_gatt_buf];
+        uint16_t len;
+        portENTER_CRITICAL(&probe_mux);
+        len = live_acl_gatt_len;
+        if (len > sizeof tmp) {
+            len = sizeof tmp;
+        }
+        memcpy(tmp, live_acl_gatt_buf, len);
+        live_acl_gatt_reads++;
+        portEXIT_CRITICAL(&probe_mux);
+        return os_mbuf_append(ctxt->om, tmp, len) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t tmp[sizeof live_acl_gatt_buf];
+        uint16_t copied = 0;
+        const int rc = ble_hs_mbuf_to_flat(ctxt->om, tmp, sizeof tmp, &copied);
+        if (rc == BLE_HS_EMSGSIZE || copied == 0u) {
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        if (rc != 0) {
+            return BLE_ATT_ERR_UNLIKELY;
+        }
+        portENTER_CRITICAL(&probe_mux);
+        memcpy(live_acl_gatt_buf, tmp, copied);
+        live_acl_gatt_len = copied;
+        live_acl_gatt_writes++;
+        portEXIT_CRITICAL(&probe_mux);
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static const ble_uuid16_t live_acl_svc_uuid = {
+    .u = { .type = BLE_UUID_TYPE_16 },
+    .value = 0xFFF0,
+};
+static const ble_uuid16_t live_acl_chr_uuid = {
+    .u = { .type = BLE_UUID_TYPE_16 },
+    .value = 0xFFF1,
+};
+
+static const struct ble_gatt_svc_def live_acl_gatt_svcs[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &live_acl_svc_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]){
+            {
+                .uuid = &live_acl_chr_uuid.u,
+                .access_cb = live_acl_gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
+                .val_handle = &live_acl_gatt_val_handle,
+            },
+            {0},
+        },
+    },
+    {0},
+};
+
+static int live_acl_gap_event(struct ble_gap_event *event, void *arg);
+
+static int live_acl_start_adv(void)
+{
+    static const uint8_t name[] = "C3-Sched-ACL";
+    struct ble_hs_adv_fields fields = {0};
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = name;
+    fields.name_len = sizeof name - 1u;
+    fields.name_is_complete = 1;
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        live_acl_adv_rc = rc;
+        return rc;
+    }
+    static const struct ble_gap_adv_params params = {
+        .conn_mode = BLE_GAP_CONN_MODE_UND,
+        .disc_mode = BLE_GAP_DISC_MODE_GEN,
+        .itvl_min = 0x0040,
+        .itvl_max = 0x0060,
+    };
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, BLE_HS_FOREVER,
+                           &params, live_acl_gap_event, NULL);
+    live_acl_adv_rc = rc;
+    return rc;
+}
+
+static int live_acl_gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    struct ble_gap_conn_desc desc;
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            live_acl_connects++;
+            live_acl_conn_handle = event->connect.conn_handle;
+            live_acl_connected = true;
+            if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0) {
+                live_acl_last_conn_itvl = desc.conn_itvl;
+            }
+            ESP_LOGI(TAG, "live ACL connected count=%lu handle=%u itvl=%u",
+                     (unsigned long)live_acl_connects, event->connect.conn_handle,
+                     live_acl_last_conn_itvl);
+        } else if (live_acl_accepting) {
+            (void)live_acl_start_adv();
+        }
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        live_acl_param_updates++;
+        live_acl_last_upd_status = event->conn_update.status;
+        if (event->conn_update.status == 0 &&
+            ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+            live_acl_last_conn_itvl = desc.conn_itvl;
+        }
+        ESP_LOGI(TAG, "live ACL conn update status=%d itvl=%u count=%lu",
+                 event->conn_update.status, live_acl_last_conn_itvl,
+                 (unsigned long)live_acl_param_updates);
+        break;
+    case BLE_GAP_EVENT_DISCONNECT:
+        live_acl_disconnects++;
+        live_acl_connected = false;
+        live_acl_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        ESP_LOGI(TAG, "live ACL disconnected count=%lu reason=%d reads=%lu writes=%lu",
+                 (unsigned long)live_acl_disconnects, event->disconnect.reason,
+                 (unsigned long)live_acl_gatt_reads, (unsigned long)live_acl_gatt_writes);
+        if (live_acl_disconnects < 2u && live_acl_accepting) {
+            (void)live_acl_start_adv();
+        } else {
+            live_acl_accepting = false;
+            if (live_acl_done_sem) {
+                xSemaphoreGive(live_acl_done_sem);
+            }
+        }
+        break;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        if (live_acl_accepting && !live_acl_connected && live_acl_disconnects < 2u) {
+            (void)live_acl_start_adv();
+        }
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void live_acl_sync_cb(void)
+{
+    if (live_acl_sync_sem) {
+        xSemaphoreGive(live_acl_sync_sem);
+    }
+}
+
+static void live_acl_host_task(void *arg)
+{
+    (void)arg;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+static bool post_radio_idle_sample(c3_sched_route_capture_t *routes, baseline_receipt_t *receipt)
+{
+    c3_sched_startup_image_t publication;
+    c3_sched_clock_routes_t clock;
+    c3_sched_alarm_readback_t hs;
+    c3_sched_timer_readback_t hus;
+    const c3_iso_timer_target_t disabled = {.coarse = UINT32_MAX, .fine = 0};
+    bool envs_empty = true;
+    portENTER_CRITICAL(&probe_mux);
+    unsigned saved_mie = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+    __asm__ volatile("" ::: "memory");
+    receipt->awake = btdm_power_state_active();
+    receipt->mie_clear = !(RV_READ_CSR(mstatus) & MSTATUS_MIE);
+    if (!receipt->awake) {
+        RV_SET_CSR(mstatus, saved_mie & MSTATUS_MIE);
+        portEXIT_CRITICAL(&probe_mux);
+        return false;
+    }
+    receipt->irq_before = c3_sched_startup_ble_irq_status() | bluetooth_sources();
+    receipt->captured = c3_sched_route_table_capture(routes) &&
+        c3_sched_startup_image_capture(&publication) &&
+        c3_sched_startup_clock_routes(&clock) &&
+        c3_sched_program_indices_capture(receipt->queue) &&
+        c3_sched_startup_program_controls(receipt->controls) &&
+        c3_sched_alarm_native_readback(NULL, &hs) &&
+        c3_sched_timer_native_readback(NULL, &hus);
+    for (unsigned i = 0; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (((const volatile uintptr_t *)lld_adv_env)[i] != 0u ||
+            ((const volatile uintptr_t *)lld_con_env)[i] != 0u) {
+            envs_empty = false;
+        }
+    }
+    if (receipt->captured) {
+        receipt->hs_disabled = c3_sched_alarm_readback_matches(&hs, UINT32_MAX);
+        receipt->hus_disabled = c3_sched_timer_readback_matches(&hus, disabled);
+        if (routes->image.words[0x860 / 4] == 0x40001ce0u) {
+            const volatile uint8_t *hook = (const volatile uint8_t *)0x40001ce0u;
+            for (size_t i = 0; i < sizeof receipt->hook; ++i) {
+                receipt->hook[i] = hook[i];
+            }
+            receipt->hook_read = true;
+        }
+    }
+    receipt->irq_after = c3_sched_startup_ble_irq_status() | bluetooth_sources();
+    receipt->awake = btdm_power_state_active();
+    __asm__ volatile("" ::: "memory");
+    RV_SET_CSR(mstatus, saved_mie & MSTATUS_MIE);
+    portEXIT_CRITICAL(&probe_mux);
+    if (!receipt->captured || !receipt->awake || !receipt->mie_clear ||
+        receipt->irq_before || receipt->irq_after || receipt->queue[2] ||
+        receipt->queue[0] != receipt->queue[1] || !envs_empty ||
+        !receipt->hs_disabled || !receipt->hus_disabled) {
+        return false;
+    }
+    const uint8_t zeros[20] = {0};
+    receipt->roots_empty = !memcmp(publication.arbiter, zeros, sizeof publication.arbiter) &&
+        !memcmp(publication.auxiliary.alarm, zeros, sizeof publication.auxiliary.alarm) &&
+        !memcmp(publication.auxiliary.plan, zeros, sizeof publication.auxiliary.plan);
+    receipt->controls_idle = false;
+    return receipt->roots_empty;
+}
+
+static bool probe_installer_live_acl(const c3_sched_route_capture_t *baseline)
+{
+    memcpy(live_acl_gatt_buf, "C3-SCHED-OK", 11u);
+    live_acl_gatt_len = 11u;
+    live_acl_gatt_reads = 0;
+    live_acl_gatt_writes = 0;
+    live_acl_connects = 0;
+    live_acl_disconnects = 0;
+    live_acl_param_updates = 0;
+    live_acl_last_upd_status = -1;
+    live_acl_last_conn_itvl = 0;
+    live_acl_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    live_acl_connected = false;
+    live_acl_accepting = true;
+    live_acl_param_upd_requested = false;
+    live_acl_adv_rc = -1;
+    live_acl_adv_inserts = 0;
+    live_acl_con_inserts = 0;
+    live_window_active = false;
+    installer_hook_preserved = false;
+
+    live_acl_sync_sem = xSemaphoreCreateBinaryStatic(&live_acl_sync_sem_buf);
+    live_acl_done_sem = xSemaphoreCreateBinaryStatic(&live_acl_done_sem_buf);
+
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    const int cfg_rc = ble_gatts_count_cfg(live_acl_gatt_svcs);
+    const int add_rc = cfg_rc == 0 ? ble_gatts_add_svcs(live_acl_gatt_svcs) : -1;
+    const int name_rc = (cfg_rc == 0 && add_rc == 0) ? ble_svc_gap_device_name_set("C3-Sched-ACL") : -1;
+    if (cfg_rc != 0 || add_rc != 0 || name_rc != 0) {
+        ESP_LOGE(TAG, "live ACL GATT setup failed cfg=%d add=%d name=%d", cfg_rc, add_rc, name_rc);
+        return false;
+    }
+
+    ble_hs_cfg.sync_cb = live_acl_sync_cb;
+    nimble_port_freertos_init(live_acl_host_task);
+    const bool synced = xSemaphoreTake(live_acl_sync_sem, pdMS_TO_TICKS(5000)) == pdTRUE;
+    ble_addr_t rnd_addr = {0};
+    const bool rnd_ok = synced &&
+        ble_hs_id_gen_rnd(0, &rnd_addr) == 0 &&
+        ble_hs_id_set_rnd(rnd_addr.val) == 0;
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    bool post_sync_idle = false;
+    for (unsigned attempt = 0; rnd_ok && attempt < 20u; ++attempt) {
+        memset(&live_acl_sync_routes, 0, sizeof live_acl_sync_routes);
+        memset(&live_acl_sync_receipt, 0, sizeof live_acl_sync_receipt);
+        post_sync_idle = idle_sample(&live_acl_sync_routes, &live_acl_sync_receipt, false);
+        if (post_sync_idle) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    const bool sync_routes_match = rnd_ok && post_sync_idle && baseline &&
+        live_acl_sync_routes.ip_table == baseline->ip_table &&
+        memcmp(live_acl_sync_routes.image.words, baseline->image.words,
+               sizeof baseline->image.words) == 0;
+    ESP_LOGI(TAG, "live ACL post-sync synced=%d rnd_ok=%d val_handle=%u idle=%d routes_match=%d sdk_cfg_priv_opts[0x44]=%u",
+             synced, rnd_ok, (unsigned)live_acl_gatt_val_handle, post_sync_idle, sync_routes_match,
+             (unsigned)sdk_cfg_priv_opts[0x44]);
+
+    const bool engine_ok = sync_routes_match && c3_sched_engine_init(&installer_engine, 1, 10, 22500);
+    const bool catalog_ok = engine_ok &&
+        c3_sched_entry_catalog_decode(live_acl_sync_routes.image.words, C3_SCHED_ROUTE_IMAGE_WORDS, &installer_stock) &&
+        c3_sched_entry_catalog_native_collect_rom(&installer_replacement, &installer_stock);
+    const bool bundle_ok = catalog_ok && c3_sched_route_bundle_build_rom(
+        live_acl_sync_routes.image.words, C3_SCHED_ROUTE_IMAGE_WORDS, &installer_stock,
+        &installer_replacement, &installer_bundle);
+    wire_installer_bootstrap();
+    const bool live_wired = bundle_ok && wire_live_acl_installer_bindings(&live_acl_sync_routes);
+    installer_stock_table = live_acl_sync_routes.ip_table;
+    installer.engine = &installer_engine;
+    installer.bootstrap = &installer_bootstrap;
+    installer.qualify = check_installer_live_startup;
+    installer.qualify_rom_hook = check_installer_live_hook;
+    installer.timer_evidence = installer_timer_proof;
+    installer.prepare_bindings = c3_sched_bootstrap_services_prepare;
+    installer.bindings_context = &installer_services;
+    const bool prepared = live_wired && c3_sched_route_handoff_native_prepare(
+        &installer, &live_acl_sync_routes.image, live_acl_sync_routes.ip_table,
+        &installer_stock, &installer_replacement, &installer_bundle);
+
+    bool installed = false, live_table_verified = false;
+    const uint32_t irq8 = 1u << 8;
+    const bluetooth_irq_routes_t routes = bluetooth_irq_routes();
+    if (prepared && configNUMBER_OF_CORES == 1 && routes.ble_irq == 8 &&
+        (routes.enabled & irq8) && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING &&
+        (RV_READ_CSR(mstatus) & MSTATUS_MIE)) {
+        vTaskSuspendAll();
+        unsigned saved = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        esp_cpu_intr_disable(irq8);
+        live_window_active = true;
+        installed = c3_sched_route_handoff_native_install(&installer);
+        if (installed) {
+            live_table_verified =
+                r_ip_funcs_p == (uintptr_t *)installer_bundle.image.words &&
+                installer_bootstrap.complete &&
+                installer_engine.hs_owner.owner == C3_TIMER_COMPONENT &&
+                installer_engine.hs_owner.epoch == 2u &&
+                installer_engine.hus_owner.owner == C3_TIMER_COMPONENT &&
+                installer_engine.hus_owner.epoch == 2u;
+        } else {
+            live_window_active = false;
+        }
+        esp_cpu_intr_enable(irq8);
+        __asm__ volatile("" ::: "memory");
+        RV_SET_CSR(mstatus, saved & MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        (void)xTaskResumeAll();
+    }
+
+    if (installed && live_table_verified) {
+        if (live_acl_start_adv() == 0) {
+            ESP_LOGI(TAG, "live ACL advertising started; awaiting central");
+        } else {
+            ESP_LOGE(TAG, "live ACL ble_gap_adv_start failed rc=%d", live_acl_adv_rc);
+        }
+        for (unsigned tick = 0; tick < 1800u && live_acl_disconnects < 2u; ++tick) {
+            if (live_acl_connects == 1u && live_acl_connected &&
+                !live_acl_param_upd_requested && live_acl_gatt_writes >= 12u &&
+                live_acl_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                const struct ble_gap_upd_params upd = {
+                    .itvl_min = 24,
+                    .itvl_max = 36,
+                    .latency = 0,
+                    .supervision_timeout = 400,
+                    .min_ce_len = 0,
+                    .max_ce_len = 0,
+                };
+                const int upd_rc = ble_gap_update_params(live_acl_conn_handle, &upd);
+                live_acl_param_upd_requested = true;
+                ESP_LOGI(TAG, "live ACL requested conn param update rc=%d", upd_rc);
+            }
+            if (xSemaphoreTake(live_acl_done_sem, pdMS_TO_TICKS(50)) == pdTRUE) {
+                break;
+            }
+        }
+        live_acl_accepting = false;
+        if (ble_gap_adv_active()) {
+            (void)ble_gap_adv_stop();
+        }
+        if (live_acl_connected && live_acl_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_terminate(live_acl_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            for (unsigned wait = 0; wait < 100u && live_acl_connected; ++wait) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+        }
+    }
+
+    bool pre_retire_idle = false;
+    for (unsigned wait = 0; installed && wait < 100u; ++wait) {
+        memset(&live_after_routes, 0, sizeof live_after_routes);
+        memset(&live_after_receipt, 0, sizeof live_after_receipt);
+        if (c3_sched_init_entry_empty(&installer_engine) &&
+            post_radio_idle_sample(&live_after_routes, &live_after_receipt)) {
+            pre_retire_idle = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    uint32_t adv_inserts = 0, con_inserts = 0, removes = 0, pushes = 0;
+    uint32_t starts = 0, cancels = 0, alarms = 0;
+    uint32_t finish_completed = 0, frame_returns = 0, slice_completed = 0;
+    uint32_t plan_completed = 0, runtime_passes = 0, cb_returns = 0;
+    bool engine_fault = false, hs_read_ok = false, hus_read_ok = false, queue_ok = false;
+    bool retired = false;
+    uint8_t queue[3] = {0xff, 0xff, 0xff};
+    const c3_iso_timer_target_t disabled = {.coarse = UINT32_MAX, .fine = 0};
+
+    if (installed) {
+        vTaskSuspendAll();
+        unsigned saved = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        esp_cpu_intr_disable(irq8);
+        adv_inserts = live_acl_adv_inserts;
+        con_inserts = live_acl_con_inserts;
+        removes = installer_remove.service.completed;
+        pushes = installer_program.pushes;
+        starts = installer_engine.starts;
+        cancels = installer_engine.cancellations;
+        alarms = installer_engine.alarm_calls;
+        engine_fault = installer_engine.fault;
+        finish_completed = installer_finish.completed;
+        frame_returns = installer_frame.returned_calls;
+        slice_completed = installer_slice.service.completed;
+        plan_completed = installer_plan.service.completed;
+        runtime_passes = installer_runtime.runtime.passes;
+        cb_returns = installer_callbacks.callback.returned_calls;
+        c3_sched_alarm_readback_t hs_rb = {0};
+        c3_sched_timer_readback_t hus_rb = {0};
+        hs_read_ok = c3_sched_alarm_native_readback(NULL, &hs_rb) &&
+            c3_sched_alarm_readback_matches(&hs_rb, UINT32_MAX);
+        hus_read_ok = c3_sched_timer_native_readback(NULL, &hus_rb) &&
+            c3_sched_timer_readback_matches(&hus_rb, disabled);
+        queue_ok = c3_sched_program_indices_capture(queue);
+        retired = c3_sched_route_handoff_native_retire(&installer);
+        live_window_active = false;
+        esp_cpu_intr_enable(irq8);
+        __asm__ volatile("" ::: "memory");
+        RV_SET_CSR(mstatus, saved & MSTATUS_MIE);
+        __asm__ volatile("" ::: "memory");
+        (void)xTaskResumeAll();
+    }
+
+    const bool can_disable = retired && c3_sched_route_handoff_native_can_disable(&installer);
+    const bool restored_exact = retired &&
+        r_ip_funcs_p == (uintptr_t *)live_acl_sync_routes.ip_table &&
+        memcmp(r_ip_funcs_p, live_acl_sync_routes.image.words,
+               sizeof live_acl_sync_routes.image.words) == 0;
+    const bool hs_restored = installer_engine.hs_owner.owner == C3_TIMER_NATIVE &&
+        installer_engine.hs_owner.epoch == 3u && !installer_engine.hs_owner.uncertain;
+    const bool hus_restored = installer_engine.hus_owner.owner == C3_TIMER_NATIVE &&
+        installer_engine.hus_owner.epoch == 3u && !installer_engine.hus_owner.uncertain;
+
+    memset(&live_after_routes, 0, sizeof live_after_routes);
+    memset(&live_after_receipt, 0, sizeof live_after_receipt);
+    const bool post_idle = retired &&
+        post_radio_idle_sample(&live_after_routes, &live_after_receipt) &&
+        live_after_routes.ip_table == live_acl_sync_routes.ip_table &&
+        memcmp(live_after_routes.image.words, live_acl_sync_routes.image.words,
+               sizeof live_acl_sync_routes.image.words) == 0;
+    if (retired) {
+        log_receipt("after_live_acl_retire", &live_after_receipt);
+    }
+
+    const bool overall_pass = synced && post_sync_idle && sync_routes_match &&
+        live_wired && prepared && installed && live_table_verified &&
+        live_acl_adv_rc == 0 && live_acl_connects == 2u && live_acl_disconnects == 2u &&
+        live_acl_gatt_reads >= 31u && live_acl_gatt_writes >= 30u &&
+        live_acl_param_upd_requested && live_acl_param_updates >= 1u &&
+        live_acl_last_upd_status == 0 &&
+        adv_inserts > 0u && con_inserts > 0u && removes > 0u && pushes > 0u &&
+        starts > 0u && finish_completed > 0u && frame_returns > 0u &&
+        slice_completed > 0u && plan_completed > 0u && runtime_passes > 0u &&
+        cb_returns >= starts && alarms == 0u && !engine_fault &&
+        pre_retire_idle && hs_read_ok && hus_read_ok && queue_ok && queue[2] == 0u &&
+        retired && can_disable && restored_exact && hs_restored && hus_restored && post_idle;
+
+    ESP_LOGI(TAG,
+             "live ACL takeover pass=%d synced=%d sync_idle=%d live_wired=%d prepared=%d installed=%d live_ok=%d "
+             "adv_rc=%d connects=%lu disconnects=%lu gatt_reads=%lu gatt_writes=%lu "
+             "param_upd_req=%d param_updates=%lu upd_status=%d conn_itvl=%u "
+             "adv_inserts=%lu con_inserts=%lu removes=%lu pushes=%lu starts=%lu cancels=%lu alarms=%lu "
+             "finish_completed=%lu frame_returns=%lu slice_completed=%lu plan_completed=%lu "
+             "runtime_passes=%lu cb_returns=%lu fault=%d pre_retire_idle=%d hs_disabled=%d hus_disabled=%d "
+             "queue=%u/%u/%u retired=%d can_disable=%d restored_exact=%d owners=%d:%lu/%d:%lu "
+             "post_idle=%d step=%u/%u rel=%u/%u stack_hwm=%u",
+             overall_pass, synced, post_sync_idle, live_wired, prepared, installed, live_table_verified,
+             live_acl_adv_rc, (unsigned long)live_acl_connects, (unsigned long)live_acl_disconnects,
+             (unsigned long)live_acl_gatt_reads, (unsigned long)live_acl_gatt_writes,
+             live_acl_param_upd_requested, (unsigned long)live_acl_param_updates,
+             live_acl_last_upd_status, (unsigned)live_acl_last_conn_itvl,
+             (unsigned long)adv_inserts, (unsigned long)con_inserts, (unsigned long)removes,
+             (unsigned long)pushes, (unsigned long)starts, (unsigned long)cancels, (unsigned long)alarms,
+             (unsigned long)finish_completed, (unsigned long)frame_returns, (unsigned long)slice_completed,
+             (unsigned long)plan_completed, (unsigned long)runtime_passes, (unsigned long)cb_returns,
+             engine_fault, pre_retire_idle, hs_read_ok, hus_read_ok,
+             queue[0], queue[1], queue[2], retired, can_disable, restored_exact,
+             (int)installer_engine.hs_owner.owner, (unsigned long)installer_engine.hs_owner.epoch,
+             (int)installer_engine.hus_owner.owner, (unsigned long)installer_engine.hus_owner.epoch,
+             post_idle, (unsigned)installer_bootstrap.step_started, (unsigned)installer_bootstrap.step_completed,
+             (unsigned)installer_bootstrap.release_started, (unsigned)installer_bootstrap.release_completed,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    return overall_pass;
+}
+#endif
+#endif
+
 void app_main(void)
 {
     ESP_ERROR_CHECK(nvs_flash_init());
@@ -1571,9 +2773,20 @@ void app_main(void)
     log_receipt("first", &first);
     log_receipt("last", &last);
 #if C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT
+#if C3_SAMPLE_SCHED_LIVE_NO_RADIO
+    if (!first_idle || !last_idle || !stable || !probe_installer_live_no_radio(&last_routes)) {
+        return;
+    }
+#elif C3_SAMPLE_SCHED_LIVE_ACL
+    if (!first_idle || !last_idle || !stable || !probe_installer_live_acl(&last_routes)) {
+        return;
+    }
+    return;
+#else
     if (!first_idle || !last_idle || !stable || !probe_installer_refusal(&last_routes)) {
         return;
     }
+#endif
 #endif
     /* Witness the pinned ROM profile without authorizing installation. */
     bool rom_insert = stable && last_routes.image.words[0x6b0 / 4] == 0x40001500u;

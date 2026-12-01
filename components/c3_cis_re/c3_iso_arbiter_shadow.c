@@ -12,21 +12,32 @@ static C3_SCHED_RT bool  valid(const c3_iso_sched_request_t *r)
     return r && r->start_hus<C3_ISO_SCHED_WRAP &&
         r->duration_hus>=625u && r->duration_hus<=400000u;
 }
+static C3_SCHED_RT void  split_hus(uint64_t hus,uint32_t *coarse,uint32_t *fine)
+{
+    uint32_t hi=(uint32_t)(hus>>16);
+    uint32_t q_hi=hi/625u,r_hi=hi%625u;
+    uint32_t rem=(r_hi<<16)|(uint32_t)(hus&0xffffu);
+    uint32_t q_lo=rem/625u;
+    *coarse=(q_hi<<16)+q_lo;
+    *fine=rem-q_lo*625u;
+}
 static C3_SCHED_RT bool  deadline_ok(const c3_iso_sched_request_t *r,uint8_t mode,uint32_t latest)
 {
     if(mode<2u)return true;
-    uint32_t coarse=(uint32_t)(r->start_hus/625u);
+    uint32_t coarse,fine;split_hus(r->start_hus,&coarse,&fine);(void)fine;
     uint32_t raw=(latest-coarse)&COARSE_MASK;
     int32_t distance=raw>0x08000000u?-(int32_t)((coarse-latest)&COARSE_MASK):(int32_t)raw;
     return distance>=(int32_t)(r->duration_hus/625u);
 }
 static C3_SCHED_RT void  shift_after(c3_iso_sched_request_t *r,const c3_iso_sched_request_t *b)
 {
-    uint32_t fine=(uint32_t)(r->start_hus%625u);
-    uint32_t end_fine=(uint32_t)(b->start_hus%625u)+b->duration_hus;
-    uint32_t coarse=(uint32_t)(b->start_hus/625u)+end_fine/625u;
-    if(fine<end_fine%625u)++coarse;
-    r->start_hus=(uint64_t)(coarse&COARSE_MASK)*625u+fine;
+    uint32_t rc,rf,bc,bf;
+    split_hus(r->start_hus,&rc,&rf);(void)rc;
+    split_hus(b->start_hus,&bc,&bf);
+    uint32_t end_fine=bf+b->duration_hus;
+    uint32_t coarse=bc+end_fine/625u;
+    if(rf<end_fine%625u)++coarse;
+    r->start_hus=(uint64_t)(coarse&COARSE_MASK)*625u+rf;
 }
 static C3_SCHED_RT const c3_iso_sched_request_t *pending_at(
  const c3_iso_sched_request_t *plain,const c3_iso_shadow_node_t *nodes,unsigned i)
@@ -59,8 +70,8 @@ static C3_SCHED_RT bool insert_scan(const c3_iso_sched_request_t *candidate,
         }
     }
     c3_iso_shadow_result_t result={.adjusted=*candidate,.decision=C3_ISO_SHADOW_ALLOW};
-    uint32_t ec=(uint32_t)(earliest/625u),ef=(uint32_t)(earliest%625u);
-    uint32_t cc=(uint32_t)(candidate->start_hus/625u),cf=(uint32_t)(candidate->start_hus%625u);
+    uint32_t ec,ef,cc,cf;
+    split_hus(earliest,&ec,&ef);split_hus(candidate->start_hus,&cc,&cf);
     if(((cc-ec)&COARSE_MASK)>=0x07ffffffu || (cc==ec && cf<ef)) {
         if(!mode){result.decision=C3_ISO_SHADOW_LATE;goto done;}
         cc=(ec+(cf<ef))&COARSE_MASK;
@@ -263,8 +274,8 @@ C3_SCHED_RT bool  c3_iso_shadow_retry_scan(const c3_iso_sched_request_t *candida
     for(unsigned i=0;i<count;i++) {
         if(!valid(&blockers[i]) || candidate==&blockers[i])return false;
         if(i) {
-            uint64_t distance=(blockers[i].start_hus+C3_ISO_SCHED_WRAP-
-                blockers[0].start_hus)%C3_ISO_SCHED_WRAP;
+            uint64_t a=blockers[i].start_hus,b0=blockers[0].start_hus;
+            uint64_t distance=a>=b0?a-b0:C3_ISO_SCHED_WRAP-(b0-a);
             c3_iso_native_relation_t relation;
             if(distance+blockers[i].duration_hus>=C3_ISO_SCHED_WRAP/2u ||
                !c3_iso_scheduler_native_conflict(&blockers[i-1],&blockers[i],&relation) ||
@@ -298,8 +309,8 @@ static C3_SCHED_RT bool  retry_pending_valid(const c3_iso_shadow_retry_node_t *n
     for(unsigned i=0;i<count;i++) {
         if(!nodes[i].node.id || !valid(&nodes[i].node.request))return false;
         if(i) {
-            uint64_t distance=(nodes[i].node.request.start_hus+C3_ISO_SCHED_WRAP-
-                nodes[0].node.request.start_hus)%C3_ISO_SCHED_WRAP;
+            uint64_t a=nodes[i].node.request.start_hus,b0=nodes[0].node.request.start_hus;
+            uint64_t distance=a>=b0?a-b0:C3_ISO_SCHED_WRAP-(b0-a);
             c3_iso_native_relation_t relation;
             if(distance+nodes[i].node.request.duration_hus>=C3_ISO_SCHED_WRAP/2u ||
                !c3_iso_scheduler_native_conflict(&nodes[i-1].node.request,
@@ -416,8 +427,8 @@ C3_SCHED_RT bool c3_iso_shadow_prepare_classify(const c3_iso_sched_request_t *no
     uint32_t now_c,uint32_t now_f,uint8_t delay,c3_iso_shadow_prepare_t *out)
 {
     if(!valid(node) || !out || overlap(node,sizeof *node,out,sizeof *out))return false;
-    return c3_iso_shadow_prepare_raw((uint32_t)(node->start_hus/625u),
-        (uint32_t)(node->start_hus%625u),now_c,now_f,delay,out);
+    uint32_t anchor,fine;split_hus(node->start_hus,&anchor,&fine);
+    return c3_iso_shadow_prepare_raw(anchor,fine,now_c,now_f,delay,out);
 }
 
 
@@ -427,9 +438,10 @@ static C3_SCHED_RT bool  timer_for_head(uint32_t generation,uint32_t revision,
 {
     c3_iso_shadow_timer_plan_t r={.generation=generation,.revision=revision,
         .has_head=head!=NULL};
-    uint64_t start=head?head->request.start_hus:0;
+    uint32_t sc=0,sf=0;
+    if(head)split_hus(head->request.start_hus,&sc,&sf);
     if(!c3_iso_scheduler_native_timer_target(now_c,now_f,r.has_head,
-        (uint32_t)(start/625u),(uint32_t)(start%625u),delay,&r.target))return false;
+        sc,sf,delay,&r.target))return false;
     if(head) {
         r.head_id=head->id;
         if(!c3_iso_shadow_prepare_classify(&head->request,now_c,now_f,

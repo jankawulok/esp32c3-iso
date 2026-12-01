@@ -2,6 +2,9 @@
 #if C3_SAMPLE_CONTROLLER_AUDIO
 #include "controller_audio_pair.h"
 #include "c3_acl_controller_rx.h"
+#include "c3_bis_plan.h"
+#include "c3_bis_timing.h"
+#include "c3_bt_probe.h"
 #include "c3_lc3_stereo.h"
 #include "c3_bis_pcm_output.h"
 #include "freertos/FreeRTOS.h"
@@ -11,77 +14,293 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <inttypes.h>
-#define INPUTS 32u
-static struct { uint64_t counter;uint8_t bis,length,data[100]; } inputs[INPUTS];
+#ifndef C3_SAMPLE_AUDIO_VERBOSE_LOG
+#define C3_SAMPLE_AUDIO_VERBOSE_LOG 0
+#endif
+#define INPUTS 16u
+static struct { uint64_t counter;uint8_t bis,length,data[CONTROLLER_PAIR_MAX_BYTES]; } inputs[INPUTS];
 static atomic_uint head,tail;
-static atomic_bool fault;
+static atomic_bool fault,start_allowed,audio_stopped;
 static StaticTask_t tcb;
-static StackType_t stack[4096/sizeof(StackType_t)];
+static StackType_t stack[2560/sizeof(StackType_t)];
 static c3_lc3_stereo_t codec;
 static controller_pair_window_t window;
 static controller_pair_t pair;
+static c3_bis_timing_t stream_timing;
+static unsigned stream_frame_bytes;
 static bool used;
+static atomic_uint stat_frames,stat_valid[2],stat_plc[2],stat_dropped,stat_avg_dec,stat_max_dec;
+static bool compute_presentation_hus(uint64_t counter,uint64_t *out_anchor_hus,uint64_t *out_pres_hus)
+{
+    uint64_t anchor_hus=0u,sync_hus=0u,pres_hus=0u;
+    if(!c3_acl_controller_rx_anchor_hus(counter,&anchor_hus))return false;
+    if(!c3_bis_timing_references(&stream_timing,anchor_hus,&sync_hus,&pres_hus))return false;
+    pres_hus=(pres_hus+2u*(uint64_t)C3_SAMPLE_I2S_EXTRA_DELAY_US)%C3_BIS_SDU_CLOCK_WRAP;
+    if(out_anchor_hus)*out_anchor_hus=anchor_hus;
+    if(out_pres_hus)*out_pres_hus=pres_hus;
+    return true;
+}
 static bool receive(uint8_t bis,uint64_t counter,const uint8_t *data,unsigned length,void *context)
 {
     (void)context;
-    if(atomic_load(&fault) || bis<1u || bis>2u || (length && (length!=100u || !data)))return false;
+    if(atomic_load(&fault) || bis<1u || bis>2u || (length && (length!=stream_frame_bytes || !data)))return false;
     unsigned w=atomic_load_explicit(&head,memory_order_relaxed);
     if(w-atomic_load_explicit(&tail,memory_order_acquire)>=INPUTS){atomic_store(&fault,true);return false;}
     unsigned index=w%INPUTS;inputs[index].counter=counter;inputs[index].bis=bis;inputs[index].length=length;
     if(length)memcpy(inputs[index].data,data,length);
-    atomic_store_explicit(&head,w+1u,memory_order_release);return true;
+    atomic_store_explicit(&head,w+1u,memory_order_release);
+    return true;
+}
+static void drain_inputs(bool count_stale,unsigned *stale,unsigned *future,
+                         unsigned *errors,uint64_t *last_offered,bool *have_offered)
+{
+    unsigned r=atomic_load_explicit(&tail,memory_order_relaxed);
+    while(r!=atomic_load_explicit(&head,memory_order_acquire)) {
+        unsigned index=r%INPUTS;
+        int offered=controller_pair_offer(&window,inputs[index].bis,inputs[index].counter,
+            inputs[index].length?inputs[index].data:NULL,inputs[index].length);
+        if(offered==-1) {
+            if(count_stale)++(*stale);
+        } else if(offered==-2) {
+            ++(*future);
+        } else if(offered==-3) {
+            ++(*errors);
+            atomic_store(&fault,true);
+        } else if(inputs[index].length>0u) {
+            *last_offered=inputs[index].counter;
+            *have_offered=true;
+        }
+        atomic_store_explicit(&tail,++r,memory_order_release);
+    }
 }
 static void worker(void *arg)
 {
-    (void)arg;int64_t next=0,stop_at=0;unsigned frames=0,both=0,valid[2]={0},plc[2]={0};
-    unsigned stale=0,future=0,dropped=0,errors=0,max_decode_us=0;
+    (void)arg;
+    int64_t fallback_next=0,stop_at=0,first_rx_us=0;
+    unsigned frames=0,both=0,valid[2]={0},plc[2]={0};
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    unsigned last_plc[2]={0};
+#endif
+    unsigned stale=0,future=0,dropped=0,errors=0,max_decode_us=0,decode_gt10ms=0;
+    uint64_t decode_sum_us=0,last_offered=0,cached_counter=0,cached_anchor_hus=0,cached_pres_hus=0;
+    bool have_offered=false,cached_valid=false,start_gate_open=false;
     for(;;) {
-        unsigned r=atomic_load_explicit(&tail,memory_order_relaxed);
-        while(r!=atomic_load_explicit(&head,memory_order_acquire)) {
-            unsigned index=r%INPUTS;
-            int offered=controller_pair_offer(&window,inputs[index].bis,inputs[index].counter,
-                inputs[index].length?inputs[index].data:NULL,inputs[index].length);
-            if(offered==-1)++stale;else if(offered==-2)++future;
-            else if(offered==-3){++errors;atomic_store(&fault,true);}
-            if(window.active && !next)next=esp_timer_get_time()+40000;
-            atomic_store_explicit(&tail,++r,memory_order_release);
-        }
-        int64_t now=esp_timer_get_time();bool clean;
-        if(c3_acl_controller_stream_done(&clean) && !stop_at)stop_at=now+40000;
-        if(stop_at && now>=stop_at)break;
-        if(next && now>=next) {
-            unsigned mask=controller_pair_take(&window,&pair);
-            int64_t begin=esp_timer_get_time();
-            uint8_t decoded=c3_lc3_stereo_decode(&codec,(mask&1u)?pair.data[0]:NULL,(mask&1u)?100u:0u,
-                (mask&2u)?pair.data[1]:NULL,(mask&2u)?100u:0u);
-            unsigned us=(unsigned)(esp_timer_get_time()-begin);if(us>max_decode_us)max_decode_us=us;
-            if(decoded!=3u){++errors;atomic_store(&fault,true);}
-            if(!c3_bis_pcm_output_can_push() || !c3_bis_pcm_output_push(codec.pcm,480u*4u))++dropped;
-            for(unsigned c=0;c<2u;++c)if(mask&(1u<<c))++valid[c];else ++plc[c];
-            if(mask==3u)++both;
-            ++frames;next+=10000;
-            if(frames%100u==0u) {
-                ESP_LOGI("acl_stereo_audio","frames=%u paired=%u valid=%u/%u PLC=%u/%u stale=%u future=%u output_drop=%u errors=%u max_decode_us=%u",
-                    frames,both,valid[0],valid[1],plc[0],plc[1],stale,future,dropped,errors,max_decode_us);
-                c3_bis_pcm_output_log_progress();
+        int64_t now=esp_timer_get_time();
+        bool clean=false;
+        if(c3_acl_controller_stream_done(&clean) && !stop_at)stop_at=now+15000;
+        if(frames==0u && !start_gate_open) {
+            unsigned r=atomic_load_explicit(&tail,memory_order_relaxed);
+            while(r!=atomic_load_explicit(&head,memory_order_acquire)) {
+                if(!first_rx_us)first_rx_us=now;
+                atomic_store_explicit(&tail,++r,memory_order_release);
             }
+            if(stop_at && now>=stop_at)break;
+            if(atomic_load_explicit(&start_allowed,memory_order_acquire) ||
+               (first_rx_us && now-first_rx_us>=1000000)) {
+                start_gate_open=true;
+            } else {
+                vTaskDelay(1);
+                continue;
+            }
+        }
+        drain_inputs(frames>0u,&stale,&future,&errors,&last_offered,&have_offered);
+        now=esp_timer_get_time();
+        if(stop_at) {
+            unsigned r=atomic_load_explicit(&tail,memory_order_relaxed);
+            bool drained=(r==atomic_load_explicit(&head,memory_order_acquire)) && frames>0 && have_offered &&
+                (((window.next+(UINT64_C(1)<<39)-last_offered)&CONTROLLER_PAIR_MASK)>0u) &&
+                (((window.next+(UINT64_C(1)<<39)-last_offered)&CONTROLLER_PAIR_MASK)<(UINT64_C(1)<<38));
+            if(now>=stop_at || drained)break;
+        }
+        for(unsigned burst=0u;burst<4u;++burst) {
+            drain_inputs(frames>0u,&stale,&future,&errors,&last_offered,&have_offered);
+            if(!window.active)break;
+            const controller_pair_t *slot=&window.slots[window.next%CONTROLLER_PAIR_SLOTS];
+            bool both_ready=(slot->counter==window.next && slot->mask==3u);
+            if(!cached_valid || cached_counter!=window.next) {
+                cached_counter=window.next;
+                cached_valid=compute_presentation_hus(cached_counter,&cached_anchor_hus,&cached_pres_hus);
+            }
+            uint32_t c=0,f=0;
+            c3_bt_probe_time_read(&c,&f);
+            bool bt_ok=(c<0x10000000u && f<625u);
+            uint64_t now_hus=bt_ok?((uint64_t)c*625u+f):0u;
+            bool have_timing=bt_ok && cached_valid;
+            uint64_t age_hus=have_timing?((now_hus+C3_BIS_SDU_CLOCK_WRAP-cached_anchor_hus)%C3_BIS_SDU_CLOCK_WRAP):0u;
+            uint64_t lead_hus=have_timing?((cached_pres_hus+C3_BIS_SDU_CLOCK_WRAP-now_hus)%C3_BIS_SDU_CLOCK_WRAP):0u;
+            if(frames==0u) {
+                if(have_timing) {
+                    bool expired_incomplete=!both_ready &&
+                        age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+2000u) &&
+                        age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
+                    bool too_late_for_start=both_ready &&
+                        (lead_hus<32000u || lead_hus>=C3_BIS_SDU_CLOCK_WRAP/2u);
+                    if(expired_incomplete || too_late_for_start) {
+                        (void)controller_pair_take(&window,&pair);
+                        cached_valid=false;
+                        continue;
+                    }
+                }
+                if(both_ready && (!have_timing || (lead_hus>=32000u && lead_hus<=70000u))) {
+                    uint8_t mask=controller_pair_take(&window,&pair);
+                    uint64_t pres_hus=cached_pres_hus;
+                    cached_valid=false;
+                    int64_t begin=esp_timer_get_time();
+                    uint8_t decoded=c3_lc3_stereo_decode(&codec,
+                        (mask&1u)?pair.data[0]:NULL,(mask&1u)?pair.length[0]:0u,
+                        (mask&2u)?pair.data[1]:NULL,(mask&2u)?pair.length[1]:0u);
+                    unsigned us=(unsigned)(esp_timer_get_time()-begin);
+                    decode_sum_us+=us;
+                    if(us>max_decode_us)max_decode_us=us;
+                    if(us>10000u)++decode_gt10ms;
+                    if(decoded!=3u){++errors;atomic_store(&fault,true);}
+                    bool still_on_time=true;
+                    if(have_timing) {
+                        c3_bt_probe_time_read(&c,&f);
+                        if(c>=0x10000000u || f>=625u)still_on_time=false;
+                        else {
+                            uint64_t now2=(uint64_t)c*625u+f;
+                            uint64_t lead_after=(pres_hus+C3_BIS_SDU_CLOCK_WRAP-now2)%C3_BIS_SDU_CLOCK_WRAP;
+                            if(lead_after<15500u || lead_after>=C3_BIS_SDU_CLOCK_WRAP/2u)
+                                still_on_time=false;
+                        }
+                    }
+                    if(!still_on_time)continue;
+                    for(unsigned w=0u;w<10u && !c3_bis_pcm_output_can_push();++w)vTaskDelay(1);
+                    bool pushed=c3_bis_pcm_output_can_push() && (have_timing
+                        ? c3_bis_pcm_output_push_timed(codec.pcm,480u*4u,(uint16_t)pair.counter,pres_hus,mask!=3u)
+                        : c3_bis_pcm_output_push(codec.pcm,480u*4u));
+                    if(!pushed)++dropped;
+                    for(unsigned ch=0u;ch<2u;++ch)if(mask&(1u<<ch))++valid[ch];else ++plc[ch];
+                    if(mask==3u)++both;
+                    ++frames;
+                    atomic_store_explicit(&stat_frames,frames,memory_order_relaxed);
+                    atomic_store_explicit(&stat_valid[0],valid[0],memory_order_relaxed);
+                    atomic_store_explicit(&stat_valid[1],valid[1],memory_order_relaxed);
+                    atomic_store_explicit(&stat_plc[0],plc[0],memory_order_relaxed);
+                    atomic_store_explicit(&stat_plc[1],plc[1],memory_order_relaxed);
+                    atomic_store_explicit(&stat_dropped,dropped,memory_order_relaxed);
+                    atomic_store_explicit(&stat_avg_dec,us,memory_order_relaxed);
+                    atomic_store_explicit(&stat_max_dec,max_decode_us,memory_order_relaxed);
+                    fallback_next=esp_timer_get_time()+12000;
+                    continue;
+                }
+                break;
+            }
+            bool deadline_passed=have_timing &&
+                age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+4000u) &&
+                age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
+            now=esp_timer_get_time();
+            if(both_ready || deadline_passed || (!have_timing && now>=fallback_next)) {
+                uint8_t mask=controller_pair_take(&window,&pair);
+                uint64_t pres_hus=cached_pres_hus;
+                cached_valid=false;
+                int64_t begin=esp_timer_get_time();
+                uint8_t decoded=c3_lc3_stereo_decode(&codec,
+                    (mask&1u)?pair.data[0]:NULL,(mask&1u)?pair.length[0]:0u,
+                    (mask&2u)?pair.data[1]:NULL,(mask&2u)?pair.length[1]:0u);
+                unsigned us=(unsigned)(esp_timer_get_time()-begin);
+                decode_sum_us+=us;
+                if(us>max_decode_us)max_decode_us=us;
+                if(us>10000u)++decode_gt10ms;
+                if(decoded!=3u){++errors;atomic_store(&fault,true);}
+                for(unsigned w=0u;w<10u && !c3_bis_pcm_output_can_push();++w)vTaskDelay(1);
+                bool pushed=c3_bis_pcm_output_can_push() && (have_timing
+                    ? c3_bis_pcm_output_push_timed(codec.pcm,480u*4u,(uint16_t)pair.counter,pres_hus,mask!=3u)
+                    : c3_bis_pcm_output_push(codec.pcm,480u*4u));
+                if(!pushed)++dropped;
+                for(unsigned ch=0u;ch<2u;++ch)if(mask&(1u<<ch))++valid[ch];else ++plc[ch];
+                if(mask==3u)++both;
+                ++frames;
+                atomic_store_explicit(&stat_frames,frames,memory_order_relaxed);
+                atomic_store_explicit(&stat_valid[0],valid[0],memory_order_relaxed);
+                atomic_store_explicit(&stat_valid[1],valid[1],memory_order_relaxed);
+                atomic_store_explicit(&stat_plc[0],plc[0],memory_order_relaxed);
+                atomic_store_explicit(&stat_plc[1],plc[1],memory_order_relaxed);
+                atomic_store_explicit(&stat_dropped,dropped,memory_order_relaxed);
+                atomic_store_explicit(&stat_avg_dec,(unsigned)(decode_sum_us/frames),memory_order_relaxed);
+                atomic_store_explicit(&stat_max_dec,max_decode_us,memory_order_relaxed);
+                fallback_next=esp_timer_get_time()+12000;
+                if(frames%100u==0u) {
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL
+                    int32_t ppm=0;
+                    if(c3_acl_controller_rx_clock_ppm(&ppm))
+                        (void)c3_bis_pcm_output_set_rate_ppm(ppm);
+#endif
+                    if(frames%500u==0u) {
+                        unsigned avg_decode_us=(unsigned)(decode_sum_us/frames);
+                        c3_bis_pcm_output_check_health();
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+                        unsigned d0=plc[0]-last_plc[0],d1=plc[1]-last_plc[1];
+                        last_plc[0]=plc[0];last_plc[1]=plc[1];
+                        if(stale || future || dropped || errors || d0>50u || d1>50u) {
+                            ESP_LOGW("acl_stereo_audio","DIAG frames=%u dPLC=%u/%u stale=%u future=%u drop=%u err=%u avg_dec=%u max_dec=%u",
+                                frames,d0,d1,stale,future,dropped,errors,avg_decode_us,max_decode_us);
+                        }
+#endif
+                        ESP_LOGI("acl_stereo_audio","frames=%u paired=%u valid=%u/%u PLC=%u/%u stale=%u future=%u output_drop=%u errors=%u max_decode_us=%u avg_decode_us=%u gt10ms=%u",
+                            frames,both,valid[0],valid[1],plc[0],plc[1],stale,future,dropped,errors,max_decode_us,avg_decode_us,decode_gt10ms);
+                    }
+#if C3_SAMPLE_AUDIO_VERBOSE_LOG
+                    c3_bis_pcm_output_log_progress();
+#endif
+                }
+                continue;
+            }
+            break;
         }
         vTaskDelay(1);
     }
     esp_err_t output=c3_bis_pcm_output_end();
+    c3_bis_pcm_output_log_summary();
     esp_audio_err_t decoder=c3_lc3_stereo_close(&codec);
-    ESP_LOGI("acl_stereo_audio","stopped frames=%u paired=%u valid=%u/%u PLC=%u/%u output_drop=%u errors=%u output_rc=%d codec_rc=%d free_stack=%u",
-        frames,both,valid[0],valid[1],plc[0],plc[1],dropped,errors,output,decoder,(unsigned)uxTaskGetStackHighWaterMark(NULL));
+    unsigned avg_decode_us=frames?(unsigned)(decode_sum_us/frames):0u;
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    ESP_LOGW("acl_stereo_audio","stopped frames=%u paired=%u valid=%u/%u PLC=%u/%u output_drop=%u errors=%u output_rc=%d codec_rc=%d free_stack=%u avg_decode_us=%u max_decode_us=%u gt10ms=%u",
+        frames,both,valid[0],valid[1],plc[0],plc[1],dropped,errors,output,decoder,(unsigned)uxTaskGetStackHighWaterMark(NULL),avg_decode_us,max_decode_us,decode_gt10ms);
+#else
+    ESP_LOGI("acl_stereo_audio","stopped frames=%u paired=%u valid=%u/%u PLC=%u/%u output_drop=%u errors=%u output_rc=%d codec_rc=%d free_stack=%u avg_decode_us=%u max_decode_us=%u gt10ms=%u",
+        frames,both,valid[0],valid[1],plc[0],plc[1],dropped,errors,output,decoder,(unsigned)uxTaskGetStackHighWaterMark(NULL),avg_decode_us,max_decode_us,decode_gt10ms);
+#endif
+    atomic_store_explicit(&audio_stopped,true,memory_order_release);
     for(;;)vTaskSuspend(NULL);
 }
-bool controller_stream_audio_begin(void)
+void controller_stream_audio_allow_start(void)
 {
-    if(used)return false;
+    atomic_store_explicit(&start_allowed,true,memory_order_release);
+}
+bool controller_stream_audio_is_stopped(void)
+{
+    return atomic_load_explicit(&audio_stopped,memory_order_acquire);
+}
+void controller_stream_audio_get_stats(uint32_t *frames,uint32_t valid[2],
+    uint32_t plc[2],uint32_t *dropped,uint32_t *avg_dec_us,uint32_t *max_dec_us)
+{
+    if(frames)*frames=atomic_load_explicit(&stat_frames,memory_order_relaxed);
+    if(valid){
+        valid[0]=atomic_load_explicit(&stat_valid[0],memory_order_relaxed);
+        valid[1]=atomic_load_explicit(&stat_valid[1],memory_order_relaxed);
+    }
+    if(plc){
+        plc[0]=atomic_load_explicit(&stat_plc[0],memory_order_relaxed);
+        plc[1]=atomic_load_explicit(&stat_plc[1],memory_order_relaxed);
+    }
+    if(dropped)*dropped=atomic_load_explicit(&stat_dropped,memory_order_relaxed);
+    if(avg_dec_us)*avg_dec_us=atomic_load_explicit(&stat_avg_dec,memory_order_relaxed);
+    if(max_dec_us)*max_dec_us=atomic_load_explicit(&stat_max_dec,memory_order_relaxed);
+}
+bool controller_stream_audio_begin(unsigned frame_bytes,const c3_bis_timing_t *timing)
+{
+    if(used || !timing || frame_bytes<20u || frame_bytes>CONTROLLER_PAIR_MAX_BYTES)return false;
     used=true;
-    if(c3_lc3_stereo_open(&codec,48000u,100u)!=ESP_AUDIO_ERR_OK)return false;
-    if(c3_bis_pcm_output_begin(48000u,2u)!=ESP_OK){(void)c3_lc3_stereo_close(&codec);return false;}
+    atomic_store_explicit(&audio_stopped,false,memory_order_release);
+    atomic_store_explicit(&start_allowed,false,memory_order_release);
+    stream_frame_bytes=frame_bytes;
+    stream_timing=*timing;
+    if(c3_bis_pcm_output_begin(48000u,2u)!=ESP_OK)return false;
+    if(c3_lc3_stereo_open(&codec,48000u,stream_frame_bytes)!=ESP_AUDIO_ERR_OK){(void)c3_bis_pcm_output_end();return false;}
     bool bound=c3_acl_controller_stream_bind(receive,NULL);
-    if(bound && xTaskCreateStatic(worker,"acl_stereo",sizeof(stack),NULL,4,stack,&tcb))return true;
+    if(bound && xTaskCreateStatic(worker,"acl_stereo",sizeof(stack),NULL,6,stack,&tcb))return true;
     atomic_store(&fault,true);
     (void)c3_bis_pcm_output_end();(void)c3_lc3_stereo_close(&codec);return false;
 }

@@ -8,7 +8,7 @@ static C3_SCHED_RT bool executable(uintptr_t p)
 {return p&&!(p&1u)&&(esp_ptr_in_iram((void *)p)||(p>=SOC_IROM_MASK_LOW&&p<SOC_IROM_MASK_HIGH));}
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
-static C3_SCHED_RT bool params(const c3_sched_engine_native_t *s)
+static C3_SCHED_RT bool params_fast(const c3_sched_engine_native_t *s)
 {
  return range(s,sizeof *s)&&!s->uncertain&&range(s->engine,sizeof *s->engine)&&
   range(s->capture,sizeof *s->capture)&&range(s->publication,sizeof *s->publication)&&range(s->publisher,sizeof *s->publisher)&&
@@ -23,16 +23,20 @@ static C3_SCHED_RT bool params(const c3_sched_engine_native_t *s)
   s->capture->bound&&!s->capture->busy&&!s->capture->uncertain&&s->publication->initialized&&!s->publication->busy&&!s->publication->uncertain&&
   s->aux->initialized&&!s->aux->busy&&!s->aux->uncertain&&
   s->capture->binding.engine==s->engine&&s->capture->binding.clock.hs_epoch==s->clock->hs_epoch&&
-  s->capture->binding.clock.hus_epoch==s->clock->hus_epoch&&c3_sched_engine_valid(s->engine)&&!s->engine->fault;
+  s->capture->binding.clock.hus_epoch==s->clock->hus_epoch&&!s->engine->fault;
 }
+static C3_SCHED_RT bool params(const c3_sched_engine_native_t *s)
+{return params_fast(s)&&c3_sched_engine_valid(s->engine);}
+static C3_SCHED_RT bool ready_fast(const c3_sched_engine_native_t *s)
+{return params_fast(s)&&c3_sched_rt_clock_irq_ready(s->clock);}
 static C3_SCHED_RT bool ready(const c3_sched_engine_native_t *s)
 {return params(s)&&c3_sched_rt_clock_irq_ready(s->clock);}
 static C3_SCHED_RT bool now(void *context,uint32_t *c,uint32_t *f)
-{c3_sched_engine_native_t *s=context;return ready(s)&&!s->busy&&c3_sched_rt_clock_native_now((void *)s->clock,c,f);}
+{c3_sched_engine_native_t *s=context;return ready_fast(s)&&!s->busy&&c3_sched_rt_clock_native_now((void *)s->clock,c,f);}
 static C3_SCHED_RT bool gate(void *context,const c3_sched_callback_request_t *r)
 {
  c3_sched_engine_native_t *s=context;
- return ready(s)&&s->busy&&r->domain==s->request.domain&&r->key.id==s->request.key.id&&
+ return ready_fast(s)&&s->busy&&r->domain==s->request.domain&&r->key.id==s->request.key.id&&
   r->key.generation==s->request.key.generation&&r->target_raw==s->request.target_raw&&r->argument_raw==s->request.argument_raw&&
   s->verify_context(s->context,r);
 }
@@ -48,7 +52,7 @@ static C3_SCHED_RT bool invoke(void *context,c3_sched_engine_callback_t kind,c3_
  s->request=(c3_sched_callback_request_t){.domain=kind==C3_ENGINE_START?C3_NATIVE_CALLBACK_START:
   kind==C3_ENGINE_CANCEL?C3_NATIVE_CALLBACK_CANCEL:C3_NATIVE_CALLBACK_ALARM,.key=key,.target_raw=target,.argument_raw=argument};
  if(!c3_sched_publication_sync(s->publication,s->engine,s->publisher)||!c3_sched_aux_sync(s->aux,s->engine,s->aux_publisher)||
-    !c3_sched_program_capture_native_read(s->capture,&s->before)||
+    !c3_sched_program_capture_native_read_software(s->capture,&s->before.software)||
     !c3_sched_engine_program_matches(s->engine,&s->before.software)||!s->verify_context(s->context,&s->request))return fail(s);
  if(kind==C3_ENGINE_START) {
   if(!s->source(s->context,&s->request,false,&s->before,&s->backing))return fail(s);
@@ -58,7 +62,7 @@ static C3_SCHED_RT bool invoke(void *context,c3_sched_engine_callback_t kind,c3_
   .epoch=kind==C3_ENGINE_ALARM?s->clock->hs_epoch:s->clock->hus_epoch,.context=s,.verify_context=gate};
  c3_sched_callback_native_result_t result=c3_sched_callback_native_invoke_irq(&s->callback,&g,s->clock,&s->request);
  if((result!=C3_NATIVE_CALLBACK_RETURNED&&result!=C3_NATIVE_CALLBACK_SKIPPED)||!s->busy||!ready(s)||
-    !c3_sched_program_capture_native_read(s->capture,&s->after))return fail(s);
+    !c3_sched_program_capture_native_read_software(s->capture,&s->after.software))return fail(s);
  c3_sched_program_observation_t o;
  if(!c3_sched_program_observe_publish(&s->before.software,&s->after.software,&o)||o.change==C3_PROGRAM_OBS_UNKNOWN)return fail(s);
  uintptr_t backing=s->backing;

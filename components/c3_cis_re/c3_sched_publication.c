@@ -4,6 +4,17 @@ static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
 static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
 {const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;}
+static C3_SCHED_RT uint32_t get(const uint8_t *p)
+{return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+static C3_SCHED_RT void split_hus(uint64_t hus,uint32_t *coarse,uint32_t *fine)
+{
+ uint32_t hi=(uint32_t)(hus>>16);
+ uint32_t q_hi=hi/625u,r_hi=hi%625u;
+ uint32_t rem=(r_hi<<16)|(uint32_t)(hus&0xffffu);
+ uint32_t q_lo=rem/625u;
+ *coarse=(q_hi<<16)+q_lo;
+ *fine=rem-q_lo*625u;
+}
 static C3_SCHED_RT void put(uint8_t *p,uint32_t v)
 {for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
 static C3_SCHED_RT bool key(c3_sched_key_t a,c3_sched_key_t b)
@@ -52,7 +63,8 @@ C3_SCHED_RT bool c3_sched_publication_build(const c3_sched_engine_t *e,const uin
      overlap((void *)s->cookie,36,(void *)sources[j].cookie,36))return false;
   c3_sched_publication_node_t *n=&p->nodes[i];n->key=s->key;n->cookie=s->cookie;
   for(unsigned b=0;b<36;b++)n->before[b]=n->after[b]=s->raw[b];
-  put(n->after+4,(uint32_t)(r->current.start_hus/625));put(n->after+8,(uint32_t)(r->current.start_hus%625));
+  uint32_t sc,sf;split_hus(r->current.start_hus,&sc,&sf);
+  put(n->after+4,sc);put(n->after+8,sf);
   put(n->after+16,r->current.duration_hus);n->after[20]=(uint8_t)r->retry_options;
   n->after[21]=(uint8_t)(r->retry_options>>8);n->after[22]=r->current.priority;
  }
@@ -112,6 +124,24 @@ C3_SCHED_RT bool c3_sched_publication_init(c3_sched_publication_t *s,const c3_sc
  for(unsigned i=0;i<20;i++)if(roots[i])return false;
  s->generation=e->bridge.events.generation;s->initialized=true;return true;
 }
+static C3_SCHED_RT c3_sched_engine_record_t *record_mut(c3_sched_engine_t *e,c3_sched_key_t k)
+{for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++)if(e->records[i].used&&key(e->records[i].admission.key,k))return &e->records[i];return NULL;}
+static C3_SCHED_RT bool absorb_acl_duration(c3_sched_engine_t *e,const c3_sched_publication_source_t *sources,unsigned count)
+{
+ for(unsigned i=0;i<count;i++) {
+  const c3_sched_engine_record_t *r=record_mut(e,sources[i].key);
+  if(!r)return false;
+  uint32_t dur=get(sources[i].raw+16);
+  if(dur!=r->current.duration_hus&&!c3_sched_engine_sync_acl_duration(e,sources[i].key,dur))return false;
+ }
+ return true;
+}
+static C3_SCHED_RT bool plan_unchanged(const c3_sched_publication_plan_t *p)
+{
+ if(!equal(p->before,p->after,20))return false;
+ for(unsigned i=0;i<p->count;i++)if(!equal(p->nodes[i].before,p->nodes[i].after,36))return false;
+ return true;
+}
 static C3_SCHED_RT bool fault(c3_sched_publication_t *s,c3_sched_engine_t *e)
 {s->uncertain=true;s->busy=false;e->fault=true;e->hs_owner.uncertain=true;e->hus_owner.uncertain=true;return false;}
 C3_SCHED_RT bool c3_sched_publication_sync(c3_sched_publication_t *s,c3_sched_engine_t *e,const c3_sched_publication_driver_t *d)
@@ -120,8 +150,10 @@ C3_SCHED_RT bool c3_sched_publication_sync(c3_sched_publication_t *s,c3_sched_en
     s->generation!=e->bridge.events.generation||overlap(s,sizeof *s,e,sizeof *e)||overlap(s,sizeof *s,d,sizeof *d)||overlap(e,sizeof *e,d,sizeof *d))return false;
  c3_sched_publication_driver_t driver=*d;s->busy=true;unsigned count=0;
  if(!driver.read(driver.context,s->roots,s->sources,C3_ISO_SCHED_CAPACITY,&count)||!equal(s->roots,s->expected,20)||
-    !c3_sched_publication_build(e,s->roots,s->sources,count,&s->plan)||!c3_sched_publication_valid(e,&s->plan)||
-    !driver.write(driver.context,&s->plan)||!driver.read(driver.context,s->roots,s->sources,C3_ISO_SCHED_CAPACITY,&count)||
+    !absorb_acl_duration(e,s->sources,count)||
+    !c3_sched_publication_build(e,s->roots,s->sources,count,&s->plan)||!c3_sched_publication_valid(e,&s->plan))return fault(s,e);
+ if(plan_unchanged(&s->plan)){s->commits++;s->busy=false;return true;}
+ if(!driver.write(driver.context,&s->plan)||!driver.read(driver.context,s->roots,s->sources,C3_ISO_SCHED_CAPACITY,&count)||
     count!=s->plan.count||!equal(s->roots,s->plan.after,20)||!c3_sched_publication_valid(e,&s->plan))return fault(s,e);
  for(unsigned i=0;i<count;i++) {
   bool found=false;

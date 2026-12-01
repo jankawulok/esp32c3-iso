@@ -1,6 +1,11 @@
+#ifndef C3_CIS_RE_LEAN_BUILD
+#define C3_CIS_RE_LEAN_BUILD 0
+#endif
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_rx_ring_probe.h"
 #include "c3_split_radio.h"
 #include "c3_radio_callback_probe.h"
+#endif
 #include "sdkconfig.h"
 #include "c3_sync_probe.h"
 #include "c3_handoff_idle.h"
@@ -8,7 +13,9 @@
 #include "c3_bis_channel.h"
 #include "c3_bis_plan.h"
 #include "c3_big_control.h"
+#if !C3_CIS_RE_LEAN_BUILD
 #include "c3_rx_param_probe.h"
+#endif
 
 #if CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE
 #include <stdint.h>
@@ -37,19 +44,22 @@ extern uintptr_t *r_ip_funcs_p;
 #define C3_CIS_RE_PERIODIC_EVENT_TRACE 0
 #endif
 extern uintptr_t lld_con_env[];
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+extern uint8_t *lld_test_env;
+#endif
+extern uintptr_t lld_sync_env[];
+extern uint16_t lld_exp_sync_pos_tab[];
+extern uint8_t sdk_cfg_priv_opts[];
+#if !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_PERIODIC_CHAIN_RESERVE
 static uint32_t chain_reservations;
 #endif
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
-extern uint8_t *lld_test_env;
 /* Component-owned forwarding helpers; each invokes the stock call once. */
 extern uintptr_t c3_dtm_probe_rx_check(uintptr_t raw);
 extern uintptr_t c3_rx_param_program_push(uintptr_t raw);
 #endif
 /* ROM symbols and exact reads at 4002814c..400281ac; no private structure. */
-extern uintptr_t lld_sync_env[];
-extern uint16_t lld_exp_sync_pos_tab[];
-extern uint8_t sdk_cfg_priv_opts[];
 /* Archive lld_sync.o callers pass only activity in a0 to IP+376; the
  * relocation resolves r_lld_sync_trunc_ind. Body consumes a0 and callers
  * ignore result. Raw forwarding shim preserves a0, no public ABI claimed. */
@@ -226,6 +236,8 @@ static void IRAM_ATTR capture_bb_error_queue(uint32_t indices)
 }
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
 #include "c3_acl_bis_single.h"
+#elif C3_CIS_RE_ACL_CONTROLLER_RX
+#include "c3_acl_controller_rx.h"
 #endif
 static void IRAM_ATTR capture_bb_error(void)
 {
@@ -261,6 +273,10 @@ static void IRAM_ATTR capture_bb_error(void)
     for(unsigned i=68u;i<92u;++i)bb_error_snapshot[i]=0;
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
     c3_acl_bis_fault_observation(&bb_error_snapshot[68]);
+#elif C3_CIS_RE_ACL_CONTROLLER_RX
+    uint32_t obs[24];
+    c3_acl_controller_rx_fault_observation(obs);
+    for (unsigned i = 0u; i < 24u; ++i) bb_error_snapshot[68u + i] = obs[i];
 #endif
     uint32_t check = BB_ERROR_SNAPSHOT_MAGIC;
     for (unsigned i = 1; i < BB_ERROR_CHECKSUM; ++i) check ^= bb_error_snapshot[i];
@@ -318,6 +334,7 @@ typedef struct {
     atomic_uint head, tail, dropped;
 } ring_t;
 static ring_t rings[SOURCES];
+#endif
 enum { SNAPSHOTS = 4, SNAPSHOT_BYTES = 64 };
 typedef struct {
     uint32_t descriptor, buffer;
@@ -371,9 +388,11 @@ bool IRAM_ATTR c3_sync_probe_activity_released(void)
 {
     return ((volatile const uintptr_t *)lld_sync_env)[1] == 0;
 }
+#if !C3_CIS_RE_LEAN_BUILD
 static uint8_t activity_sample_count;
 static uint16_t activity_sequence[8][2];
 static bool activity_was_established;
+#endif
 
 void c3_sync_probe_set_established(bool established)
 {
@@ -465,6 +484,7 @@ bool c3_sync_probe_retained_scan_idle(void)
     for(unsigned i=0;i<16u;i++)if(*(volatile const uint8_t *)(sch_prog_env+i*16u+12u))snapshot.valid_entries|=(uint16_t)(1u<<i);
     return c3_handoff_retained_scan_idle(&snapshot);
 }
+#if !C3_CIS_RE_LEAN_BUILD
 void c3_sync_probe_log_manager_states(void)
 {
     uint8_t states[20];
@@ -855,6 +875,11 @@ static void capture_activity_record_task(void)
         }
     }
 }
+#else
+void c3_sync_probe_log_manager_states(void) {}
+unsigned IRAM_ATTR c3_sync_probe_end_entry(uintptr_t raw) { (void)raw; return 4u; }
+void IRAM_ATTR c3_sync_probe_end_exit(unsigned token) { (void)token; }
+#endif
 
 static void IRAM_ATTR capture_periodic_descriptor(void)
 {
@@ -934,6 +959,7 @@ static void IRAM_ATTR capture_periodic_descriptor(void)
     atomic_store_explicit(&snapshot_head, head + 1, memory_order_release);
 }
 
+#if !C3_CIS_RE_LEAN_BUILD
 static void IRAM_ATTR publish(unsigned source, uint32_t selector, uint32_t result)
 {
     ring_t *ring = &rings[source];
@@ -1025,23 +1051,26 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
     publish(0, callback, (uint32_t)result);
     return result;
 }
+#endif
 
 uintptr_t IRAM_ATTR __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
 {
-#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
+#if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST && !C3_CIS_RE_LEAN_BUILD
     if (lld_test_env != NULL) return c3_dtm_probe_rx_check(activity_raw);
 #endif
-#if C3_CIS_RE_RX_RING_PROBE
+#if C3_CIS_RE_RX_RING_PROBE && !C3_CIS_RE_LEAN_BUILD
     c3_rx_ring_sample_t ring_before=c3_rx_ring_probe_sample();
 #endif
     uintptr_t result = __real_r_lld_rxdesc_check_hack(activity_raw);
-#if C3_CIS_RE_RX_RING_PROBE
+#if C3_CIS_RE_RX_RING_PROBE && !C3_CIS_RE_LEAN_BUILD
     c3_rx_ring_probe_record(0u,activity_raw,result,ring_before);
 #if C3_CIS_RE_RX_RING_RECHECK
     c3_rx_ring_probe_recheck(activity_raw,result);
 #endif
 #endif
+#if !C3_CIS_RE_LEAN_BUILD
     publish(1, (uint32_t)activity_raw, (uint32_t)result);
+#endif
     if (result != 0 && activity_raw == 1 &&
         atomic_load_explicit(&sync_is_established, memory_order_acquire))
         capture_periodic_descriptor();
@@ -1186,7 +1215,7 @@ static void drain_snapshots_task(void)
 #if C3_CIS_RE_CONTROLLER_POLL_PROBE
 #include "c3_controller_poll_probe.h"
 #endif
-#if C3_CIS_RE_ET_QUEUE_OBSERVE
+#if C3_CIS_RE_ET_QUEUE_OBSERVE && !C3_CIS_RE_LEAN_BUILD
 /* Task-only, bounded diagnostic; raw values are not an abort permission. */
 static void et_queue_observe(void)
 {
@@ -1227,13 +1256,14 @@ static void et_queue_observe(void)
 #endif
 void c3_sync_probe_drain(void)
 {
-#if C3_CIS_RE_ET_QUEUE_OBSERVE
+#if C3_CIS_RE_ET_QUEUE_OBSERVE && !C3_CIS_RE_LEAN_BUILD
     et_queue_observe();
 #endif
 #if C3_CIS_RE_CONTROLLER_POLL_PROBE
     c3_controller_poll_probe_drain();
 #endif
     drain_snapshots_task();
+#if !C3_CIS_RE_LEAN_BUILD
 #if C3_CIS_RE_PERIODIC_EVENT_TRACE && CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
     if (bb_error_snapshot[0] == BB_ERROR_SNAPSHOT_MAGIC) {
         uint32_t words[BB_ERROR_WORDS], check = BB_ERROR_SNAPSHOT_MAGIC;
@@ -1276,6 +1306,13 @@ void c3_sync_probe_drain(void)
                     words[78],words[79],words[80],words[81],words[82]);
                 ESP_LOGI("c3_sync_probe","retained single frame status=%" PRIu32 " token=%08" PRIx32 " time=%" PRIu32 ",%" PRIu32 " anchor=%" PRIu32 ",%" PRIu32 " remove=%" PRIu32 " packets=%" PRIu32 "/%" PRIu32,
                     words[83],words[84],words[85],words[86],words[87],words[88],words[89],words[90],words[91]);
+            } else if(words[68]==0xc3b15002u) {
+                ESP_LOGI("c3_sync_probe","retained rx obj=%08" PRIx32 " tok=%08" PRIx32 " flags=%08" PRIx32 " alarms/stops/frames/st=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+                    words[69],words[70],words[71],words[72],words[73],words[74],words[75]);
+                ESP_LOGI("c3_sync_probe","retained rx stop_ref=%" PRIu32 " arb=%08" PRIx32 " exp=%08" PRIx32 " q=%06" PRIx32 " rmt_def=%08" PRIx32 " chain_def=%08" PRIx32 " rmt_st=%08" PRIx32 " rmt_dl=%" PRIu32,
+                    words[76],words[77],words[78],words[79],words[80],words[81],words[82],words[83]);
+                ESP_LOGI("c3_sync_probe","retained rt ins/rem/st/can=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 " push/end/skip/flt=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%08" PRIx32,
+                    words[84],words[85],words[86],words[87],words[88],words[89],words[90],words[91]);
             }
             ESP_LOGI("c3_sync_probe", "retained owner cancel=%" PRIu32 " bad=%" PRIu32
                      " queue_job=%" PRIu32 " queue_other=%" PRIu32 " other_callback=%08" PRIx32,
@@ -1449,6 +1486,7 @@ void c3_sync_probe_drain(void)
              nonzero[1], last[1], atomic_load(&rings[0].dropped),
              atomic_load(&rings[1].dropped), atomic_load(&snapshot_head),
              atomic_load(&snapshot_stage),atomic_load(&snapshot_dropped));
+#endif
 }
 #else
 unsigned c3_sync_probe_end_entry(uintptr_t raw) { (void)raw; return 4u; }

@@ -13,6 +13,7 @@ if(C3_CIS_RE_NATIVE_BACKEND)
     list(APPEND c3_native_dependencies bt)
 endif()
 option(C3_CIS_RE_NRF_NATIVE_SOURCE "Exclusive synthetic nRF source with native callbacks" OFF)
+option(C3_CIS_RE_LEAN_BUILD "Exclude legacy standalone probes, modular scheduler and idle diagnostic rings in RT controller-stream builds" OFF)
 if(C3_CIS_RE_NRF_NATIVE_SOURCE)
     if(NOT C3_CIS_RE_RX_GROUP_TRIPLE OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST OR
        CONFIG_C3_CIS_RE_BIS_LC3_RX_TEST OR CONFIG_C3_CIS_RE_BIS_BASE_REQUIRED OR
@@ -109,11 +110,16 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll context observer" OFF)
 idf_component_register(
-    SRCS "c3_sync_probe.c" "c3_dtm_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
+    SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_rt_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES bt spi_flash esp_hal_i2s
+    PRIV_REQUIRES bt spi_flash esp_hal_i2s esp_hal_rmt esp_hal_security esp_security hal esp_hw_support
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
+if(NOT C3_CIS_RE_LEAN_BUILD)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_dtm_probe.c")
+endif()
+
+option(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES "Require installed replacement insert/remove for mixed BIS" OFF)
 
 option(C3_CIS_RE_ACL_IDENTITY_PROBE "Read-only connected ACL identity and scheduler snapshot" OFF)
 if(C3_CIS_RE_ACL_IDENTITY_PROBE)
@@ -203,28 +209,32 @@ if(CONFIG_C3_CIS_RE_ACL_TRACE)
         target_link_libraries(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=r_sch_arb_remove")
     endif()
-    if(CONFIG_C3_CIS_RE_PROGRAM_TRACE)
+    if(CONFIG_C3_CIS_RE_PROGRAM_TRACE AND NOT C3_CIS_RE_LEAN_BUILD)
         target_link_libraries(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=r_sch_prog_push")
     endif()
 endif()
 
-if(CONFIG_C3_CIS_RE_DTM_DESCRIPTOR_PROBE)
+if(CONFIG_C3_CIS_RE_DTM_DESCRIPTOR_PROBE AND NOT C3_CIS_RE_LEAN_BUILD)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_rxdesc_check_hack")
 endif()
 
 if(CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_sync_trunc_ind" "-Wl,--wrap=r_lld_calc_aux_rx" "-Wl,--wrap=r_lld_sync_process_pkt_rx_pkt_check")
-    target_link_libraries(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=r_sch_prog_push"
-        "-Wl,--wrap=r_lld_rxdesc_check_hack")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_rxdesc_check_hack")
+    if(NOT C3_CIS_RE_LEAN_BUILD)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_lld_sync_trunc_ind" "-Wl,--wrap=r_lld_calc_aux_rx"
+            "-Wl,--wrap=r_lld_sync_process_pkt_rx_pkt_check" "-Wl,--wrap=r_sch_prog_push")
+    endif()
 endif()
 
-if(CONFIG_C3_CIS_RE_RX_PARAM_PROBE)
+if(CONFIG_C3_CIS_RE_RX_PARAM_PROBE AND NOT C3_CIS_RE_LEAN_BUILD)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_rx_param_probe.c")
-    target_link_libraries(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=r_sch_arb_insert"
-        "-Wl,--wrap=r_sch_prog_end_isr_hack")
+    if(NOT C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_sch_arb_insert"
+            "-Wl,--wrap=r_sch_prog_end_isr_hack")
+    endif()
 endif()
 
 if(CONFIG_C3_CIS_RE_RX_NORMAL_FORMAT_PROBE)
@@ -241,13 +251,15 @@ if(CONFIG_C3_CIS_RE_RX_NORMAL_FORMAT_PROBE)
     endif()
     option(C3_CIS_RE_RX_BACKING_SLOT1 "Exclusive idle RX backing1/2 selected by identity" OFF)
     option(C3_CIS_RE_RX_JOB_CALLBACK "Exclusive single-job callback qualification" OFF)
-    if(C3_CIS_RE_RX_JOB_CALLBACK)
+    if(C3_CIS_RE_RX_JOB_CALLBACK AND NOT C3_CIS_RE_LEAN_BUILD)
         if(NOT C3_CIS_RE_RX_BACKING_SLOT1 OR NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
             message(FATAL_ERROR "Job callback probe requires live BIS backing experiment")
         endif()
         target_sources(${COMPONENT_LIB} PRIVATE "c3_radio_callback_probe.c")
-        target_link_libraries(${COMPONENT_LIB} INTERFACE
-            "-Wl,--wrap=r_sch_arb_remove" "-Wl,--wrap=r_lld_rxdesc_free")
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_rxdesc_free")
+        if(NOT C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES)
+            target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_arb_remove")
+        endif()
     endif()
     if(C3_CIS_RE_RX_BACKING_SLOT1 AND
        (NOT C3_CIS_RE_RX_ACTIVITY_ID_ONLY OR
@@ -377,7 +389,7 @@ if(CONFIG_C3_CIS_RE_RX_NORMAL_FORMAT_PROBE)
 
 endif()
 
-if(CONFIG_C3_CIS_RE_RX_BOUND_END_PROBE)
+if(CONFIG_C3_CIS_RE_RX_BOUND_END_PROBE AND NOT C3_CIS_RE_LEAN_BUILD)
     target_link_libraries(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=r_sch_prog_push")
 endif()
@@ -503,8 +515,10 @@ if(C3_CIS_RE_PERIODIC_EVENT_TRACE)
         message(FATAL_ERROR "Event capture requires periodic sync trace")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_PERIODIC_EVENT_TRACE=1)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_rwble_isr_hack" "-Wl,--wrap=r_rwbtdm_isr_wrapper_hack")
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_sync_frm_eof_isr")
+    if(NOT C3_CIS_RE_LEAN_BUILD)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_rwble_isr_hack" "-Wl,--wrap=r_rwbtdm_isr_wrapper_hack")
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_lld_sync_frm_eof_isr")
+    endif()
 endif()
 if(C3_CIS_RE_PERIODIC_CHANNEL_BIT_PROBE)
     if(NOT C3_CIS_RE_PERIODIC_CHANNEL_CLEAR_BIT MATCHES "^(14|15)$")
@@ -693,7 +707,9 @@ if(C3_CIS_RE_RX_SKIP_TRACE)
         message(FATAL_ERROR "Skip trace requires adjacent/job probe and ACL trace OFF")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SKIP_TRACE=1)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_skip_isr")
+    if(NOT C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_skip_isr")
+    endif()
 endif()
 
 option(C3_CIS_RE_RX_SUBMIT_TRACE "Bounded read-only middle submission trace" OFF)
@@ -702,7 +718,9 @@ if(C3_CIS_RE_RX_SUBMIT_TRACE)
         message(FATAL_ERROR "Submission trace requires adjacent skip observation")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_RX_SUBMIT_TRACE=1)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_et_state_reset")
+    if(NOT C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=r_sch_prog_et_state_reset")
+    endif()
 endif()
 
 option(C3_CIS_RE_RX_SKIP_RETIRE "Qualify observed two-job skipped-tail retirement" OFF)
@@ -779,7 +797,7 @@ if(C3_CIS_RE_NATIVE_BACKEND)
         "${c3_iso_root}/include/subsys/bluetooth" "${c3_iso_root}/include/subsys/bluetooth/host"
         "${c3_iso_root}/include" "${c3_iso_root}/host/adapter/nimble/include")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_BT_ISO_MAX_CHAN=0)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_receiver_run.c" "c3_native_receiver_owner.c" "c3_native_receiver_stream.c" "c3_native_receiver_stream_config.c" "c3_native_scan.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_native_iso_common.c" "c3_native_big_callbacks.c" "c3_native_iso_unsupported.c" "c3_native_iso_contract.c" "c3_native_iso_relay.c" "c3_native_iso_cis.c" "c3_native_concurrent_bis.c" "c3_native_gap.c" "c3_native_receiver.c" "c3_native_receiver_client.c" "c3_native_receiver_session.c" "c3_native_receiver_discovery.c" "c3_native_receiver_run.c" "c3_native_receiver_owner.c" "c3_native_receiver_stream.c" "c3_native_receiver_stream_config.c" "c3_native_scan.c")
     if(C3_CIS_RE_NATIVE_CONTRACT_PROBE)
         target_sources(${COMPONENT_LIB} PRIVATE "tests/c3_native_iso_probe.c")
     endif()
@@ -837,9 +855,9 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_RESTART_PROBE=$<BOOL:${C3_CIS_RE_APP_RESTART_PROBE}>)
 
 option(C3_CIS_RE_I2S_PLAYBACK "Board WS1/BCLK2/DATA3/Gain4 listening image" OFF)
-set(C3_CIS_RE_PCM_PREBUFFER_FRAMES "2" CACHE STRING "PCM startup prebuffer: one or two10ms frames")
+set(C3_CIS_RE_PCM_PREBUFFER_FRAMES "2" CACHE STRING "PCM startup prebuffer: one to three 10ms frames")
 set(C3_CIS_RE_I2S_DMA_BUFFERS "4" CACHE STRING "I2S DMA descriptor count: two to four")
-if(NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES MATCHES "^[12]$" OR
+if(NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES MATCHES "^[123]$" OR
    NOT C3_CIS_RE_I2S_DMA_BUFFERS MATCHES "^[234]$")
     message(FATAL_ERROR "Invalid PCM prebuffer or I2S DMA buffer count")
 endif()
@@ -936,7 +954,7 @@ if(C3_CIS_RE_ACL_RADIO_SCOPE)
         target_sources(${COMPONENT_LIB} PRIVATE "c3_coex_probe.c" "c3_coex_identity.c")
     endif()
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_RADIO_SCOPE=$<BOOL:${C3_CIS_RE_ACL_RADIO_SCOPE}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_RADIO_SCOPE=$<BOOL:${C3_CIS_RE_ACL_RADIO_SCOPE}>)
 option(C3_CIS_RE_ACL_RADIO_SCOPE_PROBE "Exercise an unstarted radio scope with reject-only HCI shadow" OFF)
 if(C3_CIS_RE_ACL_RADIO_SCOPE_PROBE AND (NOT C3_CIS_RE_ACL_RADIO_SCOPE OR NOT C3_CIS_RE_ACL_ADMISSION_SHADOW))
     message(FATAL_ERROR "Radio scope probe requires radio scope and reject-only HCI shadow")
@@ -981,7 +999,10 @@ if(C3_CIS_RE_SPLIT_RESERVATION_PROBE)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation_probe.c")
 endif()
 target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation.c")
-target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler.c" "c3_iso_arbiter_shadow.c" "c3_sched_events.c" "c3_sched_bridge.c" "c3_sched_programmer.c" "c3_sched_native_event.c" "c3_sched_timer_owner.c" "c3_sched_routes.c" "c3_sched_writeback.c" "c3_sched_timer_readback.c" "c3_sched_timer_service.c" "c3_sched_timer_native.c" "c3_sched_alarm.c" "c3_sched_plan.c" "c3_sched_slice.c" "c3_sched_slice_entry.c" "c3_sched_slice_service.c" "c3_sched_slice_entry_native.c" "c3_sched_route_image.c" "c3_sched_callback_native.c" "c3_sched_callback_owner.c" "c3_sched_acl_source.c" "c3_sched_acl_capture.c" "c3_sched_engine.c" "c3_sched_remove_service.c" "c3_sched_remove_native.c" "c3_sched_program_observe.c" "c3_sched_arb_native.c" "c3_sched_insert_service.c" "c3_sched_insert_native.c" "c3_sched_alarm_service.c" "c3_sched_alarm_native.c" "c3_sched_plan_native.c" "c3_sched_retry.c" "c3_sched_dispatch.c" "c3_sched_entry.c" "c3_sched_entry_delivery.c" "c3_sched_kick.c" "c3_sched_frame.c" "c3_sched_frame_native.c" "c3_sched_program_capture.c" "c3_sched_program_finish.c" "c3_sched_finish_native.c" "c3_sched_publication.c" "c3_sched_publication_native.c" "c3_sched_callback_irq.c" "c3_sched_engine_native.c" "c3_sched_runtime.c" "c3_sched_runtime_native.c" "c3_sched_program_guard.c" "c3_sched_aux_publication.c" "c3_sched_aux_native.c" "c3_sched_entry_native.c" "c3_sched_rt_clock.c" "c3_sched_rt_timers.c")
+target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler.c")
+if(NOT C3_CIS_RE_LEAN_BUILD)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_arbiter_shadow.c" "c3_sched_events.c" "c3_sched_bridge.c" "c3_sched_programmer.c" "c3_sched_native_event.c" "c3_sched_timer_owner.c" "c3_sched_routes.c" "c3_sched_writeback.c" "c3_sched_timer_readback.c" "c3_sched_timer_service.c" "c3_sched_timer_native.c" "c3_sched_alarm.c" "c3_sched_plan.c" "c3_sched_slice.c" "c3_sched_slice_entry.c" "c3_sched_slice_service.c" "c3_sched_slice_entry_native.c" "c3_sched_route_image.c" "c3_sched_callback_native.c" "c3_sched_callback_owner.c" "c3_sched_acl_source.c" "c3_sched_acl_capture.c" "c3_sched_engine.c" "c3_sched_remove_service.c" "c3_sched_remove_native.c" "c3_sched_program_observe.c" "c3_sched_arb_native.c" "c3_sched_insert_service.c" "c3_sched_insert_native.c" "c3_sched_alarm_service.c" "c3_sched_alarm_native.c" "c3_sched_plan_native.c" "c3_sched_retry.c" "c3_sched_dispatch.c" "c3_sched_entry.c" "c3_sched_entry_delivery.c" "c3_sched_kick.c" "c3_sched_frame.c" "c3_sched_frame_native.c" "c3_sched_program_capture.c" "c3_sched_program_finish.c" "c3_sched_finish_native.c" "c3_sched_publication.c" "c3_sched_publication_native.c" "c3_sched_callback_irq.c" "c3_sched_engine_native.c" "c3_sched_runtime.c" "c3_sched_runtime_native.c" "c3_sched_program_guard.c" "c3_sched_aux_publication.c" "c3_sched_aux_native.c" "c3_sched_entry_native.c" "c3_sched_rt_clock.c" "c3_sched_rt_timers.c")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_RESERVATION_PROBE=$<BOOL:${C3_CIS_RE_SPLIT_RESERVATION_PROBE}>)
 
 option(C3_CIS_RE_SPLIT_RESERVATIONS "Experimental per-opportunity native reservations after first BIG" OFF)
@@ -1217,11 +1238,14 @@ if(C3_CIS_RE_ACL_EPOCH_OBSERVE)
         "-Wl,--wrap=r_lld_con_start_eco" "-Wl,--wrap=r_lld_con_cleanup"
         "-Wl,--undefined=__wrap_r_lld_con_start_eco" "-Wl,--undefined=__wrap_r_lld_con_cleanup"
         "-Wl,--wrap=r_lld_con_evt_start_cbk_eco" "-Wl,--wrap=r_lld_con_frm_cbk"
-        "-Wl,--wrap=r_sch_arb_insert" "-Wl,--wrap=r_sch_arb_remove"
         "-Wl,--undefined=__wrap_r_lld_con_evt_start_cbk_eco"
-        "-Wl,--undefined=__wrap_r_lld_con_frm_cbk"
-        "-Wl,--undefined=__wrap_r_sch_arb_insert"
-        "-Wl,--undefined=__wrap_r_sch_arb_remove")
+        "-Wl,--undefined=__wrap_r_lld_con_frm_cbk")
+    if(NOT C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=r_sch_arb_insert" "-Wl,--wrap=r_sch_arb_remove"
+            "-Wl,--undefined=__wrap_r_sch_arb_insert"
+            "-Wl,--undefined=__wrap_r_sch_arb_remove")
+    endif()
 endif()
 target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_epoch.c")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
@@ -1246,7 +1270,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 
 option(C3_CIS_RE_ACL_CONTROLLER_NOOP "Three distinct no-radio native events after controller preflight" OFF)
 if(C3_CIS_RE_ACL_CONTROLLER_NOOP)
-    if(NOT C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT OR NOT C3_CIS_RE_ACL_PREFLIGHT_WAKE OR NOT CONFIG_C3_CIS_RE_RX_PARAM_PROBE)
+    if(NOT C3_CIS_RE_ACL_CONTROLLER_PREFLIGHT OR NOT C3_CIS_RE_ACL_PREFLIGHT_WAKE OR (NOT CONFIG_C3_CIS_RE_RX_PARAM_PROBE AND NOT C3_CIS_RE_LEAN_BUILD))
         message(FATAL_ERROR "Controller no-op requires prompted preflight and qualified clock helper")
     endif()
     target_sources(${COMPONENT_LIB} PRIVATE "c3_acl_controller_noop.c")
@@ -1411,11 +1435,11 @@ if(C3_CIS_RE_ACL_STREAM_PAIR_DEFER AND NOT C3_CIS_RE_ACL_STREAM_PAIR_REPEAT)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_PAIR_DEFER=$<BOOL:${C3_CIS_RE_ACL_STREAM_PAIR_DEFER}>)
 
-set(C3_CIS_RE_ACL_STREAM_SECONDS "20" CACHE STRING "Bounded controller stream listening duration")
-if(NOT C3_CIS_RE_ACL_STREAM_SECONDS MATCHES "^[0-9]+$" OR C3_CIS_RE_ACL_STREAM_SECONDS LESS 1 OR C3_CIS_RE_ACL_STREAM_SECONDS GREATER 120)
-    message(FATAL_ERROR "Controller stream duration must be1..120seconds")
+set(C3_CIS_RE_ACL_STREAM_SECONDS "20" CACHE STRING "Controller stream listening duration in seconds (0=continuous)")
+if(NOT C3_CIS_RE_ACL_STREAM_SECONDS MATCHES "^[0-9]+$" OR C3_CIS_RE_ACL_STREAM_SECONDS LESS 0 OR C3_CIS_RE_ACL_STREAM_SECONDS GREATER 120)
+    message(FATAL_ERROR "Controller stream duration must be 0 (continuous) or 1..120 seconds")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ACL_STREAM_SECONDS=${C3_CIS_RE_ACL_STREAM_SECONDS})
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ACL_STREAM_SECONDS=${C3_CIS_RE_ACL_STREAM_SECONDS})
 
 option(C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE "Read-only last64 ACL/BIS boundary receipts" OFF)
 if(C3_CIS_RE_ACL_STREAM_BOUNDARY_TRACE)
@@ -1448,6 +1472,14 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_I2S_AUTO_RATE=$<BOOL:${C3_CIS_RE_I2S_AUTO_RATE}>)
 if(C3_CIS_RE_I2S_AUTO_RATE)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_rate_feedback.c" "c3_bis_i2s_fractional.c" "c3_bis_rate_center.c")
+endif()
+option(C3_CIS_RE_I2S_STREAM_FRACTIONAL "Fractional I2S clock control for controller-stream stereo playback" OFF)
+if(C3_CIS_RE_I2S_STREAM_FRACTIONAL AND C3_CIS_RE_I2S_AUTO_RATE)
+    message(FATAL_ERROR "Choose either C3_CIS_RE_I2S_AUTO_RATE or C3_CIS_RE_I2S_STREAM_FRACTIONAL, not both")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_I2S_STREAM_FRACTIONAL=$<BOOL:${C3_CIS_RE_I2S_STREAM_FRACTIONAL}>)
+if(C3_CIS_RE_I2S_STREAM_FRACTIONAL AND NOT C3_CIS_RE_I2S_AUTO_RATE)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_i2s_fractional.c")
 endif()
 if(C3_CIS_RE_I2S_WRITE_TRACE)
     if(NOT C3_CIS_RE_I2S_PLAYBACK)
@@ -1645,7 +1677,9 @@ if(C3_CIS_RE_SCHED_INSERT_NATIVE AND NOT C3_CIS_RE_SCHED_REMOVE_NATIVE)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_INSERT_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_INSERT_NATIVE}>)
 
-target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_alarm_entry.c" "c3_sched_alarm_entry_native.c" "c3_sched_plan_entry.c" "c3_sched_plan_entry_native.c" "c3_sched_init_entry.c" "c3_sched_init_entry_native.c" "c3_sched_entry_catalog.c" "c3_sched_route_bundle.c")
+if(NOT C3_CIS_RE_LEAN_BUILD)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_alarm_entry.c" "c3_sched_alarm_entry_native.c" "c3_sched_plan_entry.c" "c3_sched_plan_entry_native.c" "c3_sched_init_entry.c" "c3_sched_init_entry_native.c" "c3_sched_entry_catalog.c" "c3_sched_route_bundle.c")
+endif()
 option(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE "Unqualified alarm entry/publication/HS composition" OFF)
 if(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE AND (NOT C3_CIS_RE_SCHED_REMOVE_NATIVE OR NOT C3_CIS_RE_SCHED_RT_TIMERS))
     message(FATAL_ERROR "Native alarm entries require shared arbiter owner and RT timers")
@@ -1667,7 +1701,9 @@ if(C3_CIS_RE_SCHED_ENTRY_CATALOG AND (NOT C3_CIS_RE_SCHED_RUNTIME_NATIVE OR NOT 
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENTRY_CATALOG=$<BOOL:${C3_CIS_RE_SCHED_ENTRY_CATALOG}>)
 
-target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c")
+if(NOT C3_CIS_RE_LEAN_BUILD)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c")
+endif()
 option(C3_CIS_RE_SCHED_ROUTE_HANDOFF "Unqualified explicit frozen-task IP table pointer publication; no player caller" OFF)
 if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ENTRY_CATALOG))
     message(FATAL_ERROR "Route handoff requires C3 and all native entry groups")
@@ -1675,10 +1711,88 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
 
 
-option(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES "Require installed replacement insert/remove for mixed BIS" OFF)
-if(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES AND
-   (NOT C3_CIS_RE_SCHED_ROUTE_HANDOFF OR NOT C3_CIS_RE_ACL_CONTROLLER_STREAM))
-    message(FATAL_ERROR "Mixed replacement routes require scheduler handoff and the controller stream")
+option(C3_CIS_RE_RT_SCHED "Flat zero-allocation hard-realtime BLE arbiter/programmer replacement" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RT_SCHED=$<BOOL:${C3_CIS_RE_RT_SCHED}>)
+
+if(C3_CIS_RE_LEAN_BUILD AND (NOT C3_CIS_RE_RT_SCHED OR NOT C3_CIS_RE_ACL_CONTROLLER_STREAM))
+    message(FATAL_ERROR "Lean build requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_ACL_CONTROLLER_STREAM")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_LEAN_BUILD=$<BOOL:${C3_CIS_RE_LEAN_BUILD}>)
+
+if(C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES AND
+   ((NOT C3_CIS_RE_SCHED_ROUTE_HANDOFF AND NOT C3_CIS_RE_RT_SCHED) OR NOT C3_CIS_RE_ACL_CONTROLLER_STREAM))
+    message(FATAL_ERROR "Mixed replacement routes require scheduler handoff or RT sched and the controller stream")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
     C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES=$<BOOL:${C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES}>)
+
+option(C3_CIS_RE_STANDALONE_STREAM "Autonomous continuous BIS playback without requiring an ACL connection; leaves LLM slots 0..1 free for dynamic BLE adv/ACL" OFF)
+if(C3_CIS_RE_STANDALONE_STREAM AND (NOT C3_CIS_RE_ACL_CONTROLLER_STREAM OR NOT C3_CIS_RE_RT_SCHED))
+    message(FATAL_ERROR "Standalone stream requires C3_CIS_RE_ACL_CONTROLLER_STREAM and C3_CIS_RE_RT_SCHED")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_STANDALONE_STREAM=$<BOOL:${C3_CIS_RE_STANDALONE_STREAM}>)
+
+option(C3_CIS_RE_ACL_STREAM_PROFILE "Profile mixed controller stream callbacks and decode timings" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_PROFILE=$<BOOL:${C3_CIS_RE_ACL_STREAM_PROFILE}>)
+
+option(C3_CIS_RE_ACL_STREAM_ISR_CHAIN "ISR-chained BIS rearming for controller stream" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_ACL_STREAM_ISR_CHAIN=$<BOOL:${C3_CIS_RE_ACL_STREAM_ISR_CHAIN}>)
+if(C3_CIS_RE_ACL_STREAM_ISR_CHAIN)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_bis_isr_rearm.c")
+endif()
+
+option(C3_CIS_RE_HW_DEBUG_GUARD "Hardware debug guard rails for mixed ACL/BIS controller stream" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_HW_DEBUG_GUARD=$<BOOL:${C3_CIS_RE_HW_DEBUG_GUARD}>)
+if(C3_CIS_RE_HW_DEBUG_GUARD)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_hw_debug.c")
+endif()
+
+option(C3_CIS_RE_IRQ_PRIORITY_SHAPING "IRQ priority shaping for mixed ACL/BIS audio/RMT interrupts" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_IRQ_PRIORITY_SHAPING=$<BOOL:${C3_CIS_RE_IRQ_PRIORITY_SHAPING}>)
+if(C3_CIS_RE_IRQ_PRIORITY_SHAPING)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_intr_priority.c")
+endif()
+
+option(C3_CIS_RE_RMT_COPY_RECOVERY "Hardware-timed RMT copy recovery for missed BIS copies" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RMT_COPY_RECOVERY=$<BOOL:${C3_CIS_RE_RMT_COPY_RECOVERY}>)
+if(C3_CIS_RE_RMT_COPY_RECOVERY)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rmt_copy_recovery.c")
+endif()
+
+option(C3_CIS_RE_RMT_SEQUENCER "RMT hardware sequencer backend" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RMT_SEQUENCER=$<BOOL:${C3_CIS_RE_RMT_SEQUENCER}>)
+if(C3_CIS_RE_RMT_SEQUENCER)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rmt_sequencer.c")
+endif()
+
+option(C3_CIS_RE_RMT_RADIO_PROF "RMT hardware radio profiler" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RMT_RADIO_PROF=$<BOOL:${C3_CIS_RE_RMT_RADIO_PROF}>)
+if(C3_CIS_RE_RMT_RADIO_PROF)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rmt_radio_prof.c")
+endif()
+
+option(C3_CIS_RE_RMT_WATCHDOG "RMT hardware BIS-arrival deadline watchdog" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_RMT_WATCHDOG=$<BOOL:${C3_CIS_RE_RMT_WATCHDOG}>)
+if(C3_CIS_RE_RMT_WATCHDOG)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rmt_watchdog.c")
+endif()
+
+if(C3_CIS_RE_RMT_SEQUENCER OR C3_CIS_RE_RMT_RADIO_PROF OR C3_CIS_RE_RMT_WATCHDOG)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_rmt_core.c")
+endif()
+
+option(C3_CIS_RE_CIS_ACL_CS_ACK "Experimental hijacked ACL Peripheral CS for 150us CIS ACKs" OFF)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_CIS_ACL_CS_ACK=$<BOOL:${C3_CIS_RE_CIS_ACL_CS_ACK}>)
+if(C3_CIS_RE_CIS_ACL_CS_ACK)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_cis_acl_cs.c")
+endif()

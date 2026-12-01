@@ -14,10 +14,14 @@ typedef struct {
   * and in qualified ISR context; neither address equality nor this flag alone
   * proves the contract. Every transitive callee/data needs cache qualification. */
  bool (*verify_context)(void *);
+ void *finish_observer_context;
+ unsigned (*finish_observer_begin)(void *context,c3_sched_finish_kind_t kind);
+ void (*finish_observer_end)(void *context,c3_sched_finish_kind_t kind,
+                             unsigned token,c3_sched_finish_result_t result);
  c3_sched_engine_driver_t driver;
  c3_sched_runtime_t runtime;
  uint8_t prog_delay;
- bool initialized,armed,uncertain,retired;
+ bool initialized,armed,disarming,uncertain,retired;
 } c3_sched_runtime_native_t;
 typedef struct {c3_sched_entry_targets_t dispatch;uint32_t end,skip;} c3_sched_runtime_native_targets_t;
 enum {C3_RUNTIME_IP_HS=0x710,C3_RUNTIME_IP_HUS=0x6a8,C3_RUNTIME_IP_SW=0x6bc,

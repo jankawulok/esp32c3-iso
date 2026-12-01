@@ -1,0 +1,84 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef unsigned (*c3_rt_finish_begin_fn_t)(void);
+typedef void (*c3_rt_finish_end_fn_t)(unsigned ticket);
+
+typedef struct {
+    uint32_t table[633];
+    uintptr_t stock_table;
+    uintptr_t em_base;
+    uint8_t prog_delay;
+    volatile uint8_t active;
+    volatile uint8_t fault;
+    uint32_t inserts;
+    uint32_t removes;
+    uint32_t starts;
+    uint32_t cancels;
+    uint32_t pushes;
+    uint32_t ends;
+    uint32_t skips;
+    uint32_t insert_cycles_max;
+    uint8_t acl_skip_streak;
+    c3_rt_finish_begin_fn_t finish_begin;
+    c3_rt_finish_end_fn_t finish_end;
+} c3_rt_sched_t;
+
+typedef struct {
+    uint32_t inserts;
+    uint32_t removes;
+    uint32_t starts;
+    uint32_t cancels;
+    uint32_t pushes;
+    uint32_t ends;
+    uint32_t skips;
+    uint32_t insert_us_max;
+    uint8_t fault;
+} c3_rt_sched_stats_t;
+
+bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
+                          c3_rt_finish_end_fn_t finish_end);
+bool c3_rt_sched_retire(c3_rt_sched_stats_t *out);
+const c3_rt_sched_t *c3_rt_sched_state(void);
+
+uint32_t c3_rt_sched_insert(uintptr_t elt);
+uint32_t c3_rt_sched_remove(uintptr_t elt, uint32_t not_waiting);
+bool c3_rt_sched_prog_push(void *descriptor);
+bool c3_rt_sched_prog_end(void);
+bool c3_rt_sched_prog_skip(void);
+bool c3_rt_sched_reconcile(void);
+bool c3_rt_sched_acl_defer_allowed(void);
+
+#if !defined(ESP_PLATFORM)
+typedef struct {
+    uint8_t *sch_arb_env;
+    uint8_t *sch_prog_env;
+    uint8_t *em_base;
+    uint8_t prog_delay;
+    uint32_t now_coarse;
+    uint32_t now_fine;
+    uint32_t timer_coarse;
+    uint32_t timer_fine;
+    uint32_t timer_calls;
+    uint32_t sw_req_calls;
+    uint32_t sleep_clear_calls;
+    uint32_t rom_push_calls;
+    void (*on_cb_start)(uintptr_t cbk, uintptr_t elt);
+    void (*on_cb_cancel)(uintptr_t cbk, uintptr_t elt);
+    void (*on_prog_cbk)(uintptr_t cbk, uint32_t coarse, uint32_t token, uint32_t status);
+    bool (*on_rom_push)(void *descriptor);
+} c3_rt_sched_test_io_t;
+
+void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
+                            c3_rt_finish_begin_fn_t finish_begin,
+                            c3_rt_finish_end_fn_t finish_end);
+uint32_t c3_rt_sched_test_track(const void *p);
+void c3_rt_sched_test_arb_start_isr(void);
+void c3_rt_sched_test_arb_sw_isr(void);
+void c3_rt_sched_test_prog_end_isr(void);
+void c3_rt_sched_test_prog_skip_isr(void);
+void c3_rt_sched_test_arb_init(uint32_t reset);
+uint32_t c3_rt_sched_test_arb_conflict(uintptr_t a, uintptr_t b);
+void c3_rt_sched_test_arb_retry(uintptr_t elt);
+#endif

@@ -92,5 +92,33 @@ int main(void)
     assert(c3_acl_protection_selection(&model,1,&first,&omitted));
     model.entries[0].request.duration_hus=3001;
     assert(!c3_acl_protection_selection(&model,1,&first,&omitted));
+
+    /* Bounded BIS1->BIS2 stereo pairs (duration=3000/3000) are admitted under ACL protection. */
+    c3_iso_scheduler_t stereo={0};
+    c3_iso_sched_request_t stereo_pair[2]={
+        {.start_hus=66000,.duration_hus=3000,.token=1,.bis=1,.copy=0,.payload_count=456},
+        {.start_hus=73188,.duration_hus=3000,.token=2,.bis=2,.copy=0,.payload_count=456}};
+    a=fixture();a.scheduled_coarse=135;
+    assert(c3_acl_epoch_current(&a.lifecycle_epoch));b=a;
+    assert(c3_iso_scheduler_load(&stereo,1,stereo_pair,2,NULL,0,62500,3075));
+    assert(c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    assert(first==0 && omitted==0);
+    assert(c3_acl_protection_check_before_anchor(&stereo,1,&a,&b,1,62500,2000,2500,2500,3075)==C3_ACL_ADMIT_OK);
+    stereo.entries[0].request.copy=1;stereo.entries[1].request.copy=0;
+    assert(c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    stereo.entries[0].request.copy=2;stereo.entries[1].request.copy=1;
+    assert(c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    /* Negative stereo pair checks. */
+    stereo.entries[0].request.bis=2;stereo.entries[1].request.bis=1;
+    assert(!c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    stereo.entries[0].request.bis=1;stereo.entries[1].request.bis=2;
+    stereo.entries[0].request.duration_hus=625;
+    assert(!c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    stereo.entries[0].request.duration_hus=3000;
+    stereo.entries[1].request.start_hus=68999;
+    assert(!c3_acl_protection_selection(&stereo,1,&first,&omitted));
+    stereo.entries[1].request.start_hus=73188;
+    stereo.entries[1].request.payload_count=457;
+    assert(!c3_acl_protection_selection(&stereo,1,&first,&omitted));
     puts("ACL protection: PASS");
 }

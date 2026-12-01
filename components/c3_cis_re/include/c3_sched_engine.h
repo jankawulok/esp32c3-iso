@@ -75,6 +75,10 @@ bool c3_sched_engine_admit(c3_sched_engine_t *,c3_sched_family_t,uintptr_t cooki
  const void *stable_prefix,size_t,uint32_t now_coarse,uint32_t now_fine,uint8_t delay,c3_sched_key_t *);
 bool c3_sched_engine_remove(c3_sched_engine_t *,uintptr_t,uint32_t mode,c3_sched_remove_result_t *);
 bool c3_sched_engine_cancel(c3_sched_engine_t *,c3_sched_key_t);
+/* Adopt a controller in-place duration_min (+16..+19) update observed on a
+ * live arbiter-owned ACL node (e.g., r_lld_con_evt_time_update). Preserves
+ * calendar ordering/non-overlap invariants; refuses invalid or non-ACL nodes. */
+bool c3_sched_engine_sync_acl_duration(c3_sched_engine_t *,c3_sched_key_t,uint32_t duration_hus);
 /* Independent exact programmer-pop receipt. May drain KNOWN leases after fault;
  * fault remains sticky, uncertainty cannot be cleared by cleanup. */
 bool c3_sched_engine_pop(c3_sched_engine_t *,c3_sched_program_lease_t,
