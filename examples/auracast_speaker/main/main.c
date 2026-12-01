@@ -394,7 +394,16 @@ static void start_bis_session(bool bass_targeted,
     bool selected = bass_targeted
                         ? c3_bis_receiver_select(broadcast_id, source)
                         : c3_bis_receiver_select_first();
-    if (!selected || !c3_bis_receiver_request_start()) {
+    bool started = false;
+    if (selected) {
+        c3_bis_owner_task_state_t task_state = c3_bis_owner_task_state();
+        if (task_state == C3_BIS_OWNER_TASK_IDLE) {
+            started = c3_bis_owner_task_start(owner_entry, NULL, 5);
+        } else if (task_state == C3_BIS_OWNER_TASK_RUNNING) {
+            started = c3_bis_receiver_request_start();
+        }
+    }
+    if (!started) {
         c3_le_audio_peripheral_set_adv_resume(true);
         (void)c3_le_audio_peripheral_start_adv();
         return;
@@ -548,9 +557,5 @@ void app_main(void)
                            sizeof(s_ctrl_stack) / sizeof(StackType_t),
                            NULL, 2, s_ctrl_stack, &s_ctrl_tcb)) {
         ESP_LOGE(TAG, "Failed to create control task");
-        return;
-    }
-    if (!c3_bis_owner_task_start(owner_entry, NULL, 5)) {
-        ESP_LOGE(TAG, "Owner launch refused");
     }
 }
