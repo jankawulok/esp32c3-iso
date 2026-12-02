@@ -8,7 +8,8 @@ Modular reference speaker application built on `components/c3_cis_re` and ESP-ID
 | --- | --- |
 | [main.c](main/main.c) | NVS volume load/save, NimBLE host bring-up, Mode A (`c3_native_receiver_owner` + `esp_ble_iso_*`) or Mode B (`speaker_sched`) selection |
 | [speaker_control.c](main/speaker_control.c) | Pure-C ACL/BASS/BIGInfo coordination state machine (grace timer, idle auto-scan, `bis_sync_req` resolution, encrypted `Broadcast_Code` gating, concurrent Mode B flag) |
-| [speaker_sched.c](main/speaker_sched.c) | Opt-in Mode B (`-DC3_AURACAST_REPLACEMENT_SCHED=ON`) `c3_sched_owner` lifecycle installer (`C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS`) and concurrent ACL + 2-BIS stereo worker |
+| [speaker_sched.c](main/speaker_sched.c) | Opt-in Mode B (`-DC3_AURACAST_REPLACEMENT_SCHED=ON`) `c3_sched_owner` lifecycle installer (`C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS`), multi-session BIS controller worker, and task-context AES-CCM decryption |
+| [speaker_stream_pair.c](main/speaker_stream_pair.c) | Pure-C 1-BIS (mono/BIS2/packed stereo) and 2-BIS stereo pairing window (39-bit counter wrap + 16 ms deadline PLC) |
 | [audio_output.c](main/audio_output.c) | Static LC3 mono/stereo decode, VCS volume/mute PCM scaling, and I2S output via `c3_bis_pcm_output` (or payload-only fallback) |
 | `c3_cis_re/c3_le_audio_peripheral.c` | Reusable NimBLE GAP peripheral, SC Just-Works bonding (`NVS_PERSIST`), Extended Advertising (`CAS`, `BASS`, `PACS`, `VCS`, `TMAS`, Appearance `0x0841`) |
 | `c3_cis_re/c3_le_audio_gatt.c` | Reusable NimBLE GATT server for `DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS` (with subgroup metadata echo), and `VCS` |
@@ -42,7 +43,7 @@ Two-BIS stereo (`FL`/`FR` with runtime 1-BIS fallback, Mode A `acl_idle` handoff
 idf.py -C examples/auracast_speaker -DIDF_TARGET=esp32c3 -DC3_AURACAST_TWO_BIS=ON build
 ```
 
-Mode B — Opt-in replacement global scheduler (`c3_sched_owner` `LE_AUDIO_BIS` profile) for concurrent phone ACL/GATT + 2-BIS stereo reception (automatically enables `-DC3_AURACAST_TWO_BIS=ON` and uses `sdkconfig.sched.defaults`):
+Mode B — Opt-in replacement global scheduler (`c3_sched_owner` `LE_AUDIO_BIS` profile) for concurrent phone ACL/GATT + multi-session dynamic 1-BIS/2-BIS and encrypted (`Broadcast_Code`) Auracast reception (automatically enables `-DC3_AURACAST_TWO_BIS=ON` and uses `sdkconfig.sched.defaults`):
 
 ```sh
 idf.py -C examples/auracast_speaker -B /tmp/c3-auracast-sched \
@@ -50,7 +51,7 @@ idf.py -C examples/auracast_speaker -B /tmp/c3-auracast-sched \
   -DC3_AURACAST_REPLACEMENT_SCHED=ON build
 ```
 
-*(Mode B current scope: 2-BIS 10 ms / 2M unencrypted streams, one-shot per-boot controller BIS lease in `c3_acl_controller_noop`, and controller modem sleep disabled (`CONFIG_BT_CTRL_MODEM_SLEEP=n`); requests a BIS-friendly ACL interval (`160..240` slots) without disconnecting the phone.)*
+*(Mode B current scope: supports concurrent ExtAdv + phone ACL/GATT alongside dynamic 1-BIS/2-BIS 10 ms / 2M unencrypted or encrypted (`Broadcast_Code` with task-context AES-CCM, `BCODE_REQ`, and `Bad_Code`) streams with fail-closed multi-session reset (`c3_acl_controller_stream_reset_for_next()`); requires controller modem sleep disabled (`CONFIG_BT_CTRL_MODEM_SLEEP=n`) and requests a BIS-friendly ACL interval (`160..240` slots) without disconnecting the phone.)*
 
 Explicit payload-only build:
 
@@ -60,7 +61,7 @@ idf.py -C examples/auracast_speaker -DIDF_TARGET=esp32c3 -DC3_CIS_RE_NATIVE_PAYL
 
 ## Verification Status
 
-- **Host unit tests** (`auracast_gatt_core`, `auracast_speaker_control` including `test_concurrent_acl_bis_mode()`, `le_audio_ascs`, `bap_scan_delegator_api`, `vcp_pacs_tmap_api`, `base`, `bis_profile`): PASS on host (`tools/check_receiver_host.py`).
-- **ESP-IDF `esp32c3` builds**: Mode A (mono LC3+I2S, dual-BIS, payload-only) and Mode B (`-DC3_AURACAST_REPLACEMENT_SCHED=ON`, `0xb9690` B / `28%` app partition free, `27,483` B free DRAM; `check_scheduler_rt_closure.py` PASS across 27 RT roots / 300 ELF functions / `56,926` B, zero flash leaks) verified via `tools/check_examples_build.py`.
+- **Host unit tests** (`auracast_gatt_core`, `auracast_speaker_control` including multi-session BASS switching and `test_concurrent_acl_bis_mode()`, `auracast_speaker_mode_b` covering 1-BIS/2-BIS pairing, 39-bit wrap/deadline PLC, multi-session resets, and TinyCrypt AES-CCM decryption/Bad_Code check, `le_audio_ascs`, `bap_scan_delegator_api`, `vcp_pacs_tmap_api`, `base`, `bis_profile`): PASS on host (`tools/check_receiver_host.py`).
+- **ESP-IDF `esp32c3` builds**: Mode A (mono LC3+I2S, dual-BIS, payload-only) and Mode B (`-DC3_AURACAST_REPLACEMENT_SCHED=ON`, `0xbad00` B / `27%` app partition free, `295,789 / 321,296` B DRAM / `25,507` B free, ELF SHA-256 `0f34632d...`; `check_scheduler_rt_closure.py` PASS across 27 RT roots / 300 ELF functions / `56,926` B, zero flash leaks, zero `__udivdi3`/`__umoddi3`) verified via `tools/check_examples_build.py`.
 - **`esp-emu --ble-hci` + Google Bumble virtual phone**: Full end-to-end LE Audio verification PASS (`tools/test_auracast_emu.py` — Extended Advertising scan, SC Just-Works pairing, ATT MTU 256, `DIS`/`CAS`/`TMAS`/`PACS` reads, `VCS` control/notifications, and `BASS Add Source` metadata echo + ACL handoff to BIS start).
-- **On-air Android & RF playback**: Pending physical ESP32-C3 hardware test (both default Mode A `acl_idle` handoff and opt-in Mode B concurrent ACL+BIS soak).
+- **On-air Android & RF playback**: Pending physical ESP32-C3 hardware flash and soak (both default Mode A `acl_idle` handoff and opt-in Mode B multi-session / 1-BIS+2-BIS / encrypted Auracast soak).

@@ -1090,6 +1090,49 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
     }
 }
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_acl_controller_stream_reset_for_next(void)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       atomic_load_explicit(&lease_state,memory_order_acquire)!=2u ||
+       atomic_load_explicit(&fault,memory_order_acquire) ||
+       atomic_load_explicit(&batch_claimed,memory_order_acquire) ||
+       c3_acl_controller_rx_faulted())return false;
+#if C3_CIS_RE_STANDALONE_STREAM
+    if(c3_activity_guard_standalone_active())return false;
+#endif
+    bool clean=false;
+    if(!c3_acl_controller_stream_done(&clean) || !clean)return false;
+    bool nodes_absent=true;
+    portENTER_CRITICAL(&stream_stop_mux);
+    for(unsigned i=0u;i<NOOP_SLOTS && nodes_absent;++i) {
+        uintptr_t node=(uintptr_t)nodes[i];
+        unsigned st=atomic_load_explicit(&states[i],memory_order_acquire);
+        if((st!=0u && st!=4u) ||
+           *(volatile uintptr_t *)(sch_arb_env+0u)==node ||
+           *(volatile uintptr_t *)(sch_arb_env+8u)==node ||
+           *(volatile uintptr_t *)(sch_arb_env+12u)==node)nodes_absent=false;
+    }
+    portEXIT_CRITICAL(&stream_stop_mux);
+    if(!nodes_absent || !c3_acl_controller_rx_reset_session())return false;
+    for(unsigned i=0u;i<NOOP_SLOTS;++i) {
+        atomic_store_explicit(&states[i],0u,memory_order_release);
+        atomic_store_explicit(&submit_logged[i],false,memory_order_release);
+        atomic_store_explicit(&receipt_logged[i],false,memory_order_release);
+    }
+    atomic_store_explicit(&ready,0u,memory_order_release);
+    atomic_store_explicit(&called_mask,0u,memory_order_release);
+    atomic_store_explicit(&accepted_mask,0u,memory_order_release);
+    atomic_store_explicit(&planned_mask,0u,memory_order_release);
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+    rx_slot=0u;
+#endif
+    batch_wait_armed=false;
+    atomic_store_explicit(&batch_claimed,false,memory_order_release);
+    atomic_store_explicit(&lease_state,0u,memory_order_release);
+    return true;
+}
+#endif
 #endif
 
 #if C3_CIS_RE_ACL_CONTROLLER_RX

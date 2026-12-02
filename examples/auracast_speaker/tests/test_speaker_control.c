@@ -168,6 +168,31 @@ static void test_concurrent_acl_bis_mode(void)
     assert(req_stop);
     assert(!ctrl.bass_session_active);
     assert(ctrl.acl_connected);
+
+    /* Multi-session switching while ACL remains connected: session complete, then second source. */
+    speaker_control_on_session_complete(&ctrl, 4500000LL, &clear_bass, &slot);
+    assert(!clear_bass && slot == 0u);
+    c3_le_audio_bass_slot_t snap2 = {
+        .occupied = true,
+        .src_id = 2u,
+        .addr_type = 1u,
+        .addr = {0x66u, 0x55u, 0x44u, 0x33u, 0x22u, 0x11u},
+        .adv_sid = 3u,
+        .broadcast_id = 0xabcdefu,
+        .pa_sync_req = 2u,
+        .bis_sync_req = 0x00000001u,
+    };
+    speaker_control_on_bass_action(
+        &ctrl, C3_LE_AUDIO_BASS_ACTION_SYNC_REQUESTED, 0u, &snap2, 5000000LL, &req_stop);
+    assert(req_stop);
+    assert(speaker_control_poll(&ctrl, true, 5000000LL + SPEAKER_BASS_GRACE_US) ==
+           SPEAKER_POLL_START_BASS_BIS);
+    assert(ctrl.acl_connected);
+    speaker_control_mark_bass_started(&ctrl, 0x01u);
+
+    speaker_control_on_session_complete(&ctrl, 6000000LL, &clear_bass, &slot);
+    assert(clear_bass && slot == 0u);
+    assert(ctrl.acl_connected);
 }
 
 int main(void)

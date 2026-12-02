@@ -4,9 +4,13 @@
 void c3_sync_probe_drain(void);
 void c3_sync_probe_set_established(bool established);
 
+#include "c3_bis_crypto.h"
 #include "c3_bis_plan.h"
 /* Serialized latest accepted snapshot; task API, no controller writes. */
 bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan);
+bool c3_sync_probe_get_bis_candidate_security(c3_biginfo_t *info,
+                                              c3_bis_plan_t *plan,
+                                              c3_biginfo_security_t *security);
 /* Raw table slot1 release observation, qualified only for this one-sync test. */
 bool c3_sync_probe_activity_released(void);
 

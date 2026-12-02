@@ -354,6 +354,7 @@ static atomic_bool bis_candidate_ready;
 static portMUX_TYPE bis_candidate_mux=portMUX_INITIALIZER_UNLOCKED;
 static c3_biginfo_t bis_candidate_info;
 static c3_bis_plan_t bis_candidate_plan;
+static c3_biginfo_security_t bis_candidate_security;
 bool c3_sync_probe_snapshots_drained(void)
 {
     if (!c3_sync_probe_activity_released()) return false;
@@ -363,14 +364,26 @@ bool c3_sync_probe_snapshots_drained(void)
     unsigned head=atomic_load_explicit(&snapshot_head,memory_order_acquire);
     return tail==head;
 }
-bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan)
+bool c3_sync_probe_get_bis_candidate_security(c3_biginfo_t *info,
+                                              c3_bis_plan_t *plan,
+                                              c3_biginfo_security_t *security)
 {
     if (!info || !plan) return false;
     portENTER_CRITICAL(&bis_candidate_mux);
     bool ready=atomic_load_explicit(&bis_candidate_ready,memory_order_acquire);
-    if(ready) { *info=bis_candidate_info; *plan=bis_candidate_plan; }
+    if(ready) {
+        *info=bis_candidate_info;
+        *plan=bis_candidate_plan;
+        if(security)*security=bis_candidate_security;
+    }
     portEXIT_CRITICAL(&bis_candidate_mux);
     return ready;
+}
+bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan)
+{
+    c3_biginfo_security_t sec={0};
+    if (!c3_sync_probe_get_bis_candidate_security(info,plan,&sec)) return false;
+    return !sec.encrypted;
 }
 /* Called only by the normal snapshot consumer while acquisition is quiescent. */
 bool c3_sync_probe_reset_candidate(void)
@@ -381,6 +394,7 @@ bool c3_sync_probe_reset_candidate(void)
         memory_order_acquire), memory_order_release);
     portENTER_CRITICAL(&bis_candidate_mux);
     atomic_store_explicit(&bis_candidate_ready, false, memory_order_release);
+    bis_candidate_security=(c3_biginfo_security_t){0};
     portEXIT_CRITICAL(&bis_candidate_mux);
     return true;
 }
@@ -1121,9 +1135,10 @@ static void drain_snapshots_task(void)
                     }
                     if (sample->payload[offset] == 0x2c) {
                         c3_biginfo_t info;
-                        c3_biginfo_result_t rc = c3_biginfo_decode(
-                            sample->payload + offset + 1, adlen - 1, &info);
-                        if(tail<1u) ESP_LOGI("c3_sync_probe", "BIGInfo decode=%u bytes=%u", rc, adlen - 1);
+                        c3_biginfo_security_t sec = {0};
+                        c3_biginfo_result_t rc = c3_biginfo_security_decode(
+                            sample->payload + offset + 1, adlen - 1, &info, &sec);
+                        if(tail<1u) ESP_LOGI("c3_sync_probe", "BIGInfo decode=%u bytes=%u enc=%u", rc, adlen - 1, (unsigned)sec.encrypted);
                         if (rc == C3_BIGINFO_OK) {
                             uint32_t aa, crc;
                             c3_biginfo_radio_parameters(info.seed_access_address,
@@ -1168,6 +1183,7 @@ static void drain_snapshots_task(void)
                                     if(!have || !same || c3_biginfo_not_older(&bis_candidate_info,&info)) {
                                         bis_candidate_info=info;
                                         bis_candidate_plan=plan;
+                                        bis_candidate_security=sec;
                                         atomic_store_explicit(&bis_candidate_ready,true,memory_order_release);
                                         published=true;
                                     }
@@ -1497,6 +1513,8 @@ bool c3_sync_probe_reset_candidate(void) { return false; }
 void c3_sync_probe_set_established(bool established) { (void)established; }
 bool c3_sync_probe_get_bis_candidate(c3_biginfo_t *info, c3_bis_plan_t *plan)
 { (void)info; (void)plan; return false; }
+bool c3_sync_probe_get_bis_candidate_security(c3_biginfo_t *info, c3_bis_plan_t *plan, c3_biginfo_security_t *security)
+{ (void)info; (void)plan; (void)security; return false; }
 bool c3_sync_probe_activity_released(void) { return false; }
 unsigned c3_sync_probe_manager_snapshot(uint8_t states[20],uint32_t *address)
 { (void)states;if(address)*address=0;return 0; }

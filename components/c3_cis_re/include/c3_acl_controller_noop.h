@@ -16,6 +16,7 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 bool c3_acl_controller_noop_ready(uint16_t *handle);
 void c3_acl_controller_noop_get_diag(uint32_t out[6]);
+bool c3_acl_controller_stream_reset_for_next(void);
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM
 void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model, bool allow_acl_defer);

@@ -90,8 +90,8 @@ int c3_bis_acquisition_begin_ready(c3_bis_acquisition_t *state,
     if (rc) return rc;
     return ble_hs_synced() && ble_gap_disc_active() ? 0 : BLE_HS_EOS;
 }
-bool c3_bis_acquisition_selected(c3_bis_acquisition_t *state,c3_biginfo_t *info,
-    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate)
+bool c3_bis_acquisition_selected_security(c3_bis_acquisition_t *state,c3_biginfo_t *info,
+    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate,c3_biginfo_security_t *security)
 {
     if (!c3_bis_acquisition_bindings_valid(state) || !info || !plan || xPortInIsrContext() ||
         !xTaskGetCurrentTaskHandle()) return false;
@@ -100,14 +100,23 @@ bool c3_bis_acquisition_selected(c3_bis_acquisition_t *state,c3_biginfo_t *info,
     c3_biginfo_t selected_info;
     c3_bis_plan_t selected_plan;
     c3_bis_rx_candidate_t selected_candidate;
-    if (!c3_sync_probe_get_bis_candidate(&selected_info,&selected_plan)) return false;
+    c3_biginfo_security_t selected_security={0};
+    if (!c3_sync_probe_get_bis_candidate_security(&selected_info,&selected_plan,&selected_security)) return false;
     if (candidate && (!c3_bis_rx_candidate_get(&selected_candidate) ||
         !c3_bis_rx_candidate_refresh(&selected_candidate,&selected_info,&selected_candidate))) return false;
     if (!atomic_load_explicit(&state->owner.sync_established,memory_order_acquire) ||
         epoch!=atomic_load_explicit(&state->owner.sync_epoch,memory_order_acquire)) return false;
     *info=selected_info;*plan=selected_plan;
     if (candidate) *candidate=selected_candidate;
+    if (security) *security=selected_security;
     return true;
+}
+bool c3_bis_acquisition_selected(c3_bis_acquisition_t *state,c3_biginfo_t *info,
+    c3_bis_plan_t *plan,c3_bis_rx_candidate_t *candidate)
+{
+    c3_biginfo_security_t sec={0};
+    if (!c3_bis_acquisition_selected_security(state,info,plan,candidate,&sec)) return false;
+    return !sec.encrypted;
 }
 bool c3_bis_acquisition_wait_progress(c3_bis_acquisition_t *state,
     const c3_biginfo_t *selected,uint32_t wait_ms)

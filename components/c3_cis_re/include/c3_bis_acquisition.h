@@ -1,5 +1,6 @@
 #pragma once
 #include "c3_bis_acquisition_task.h"
+#include "c3_bis_crypto.h"
 #include "c3_bis_plan.h"
 #include "c3_bis_rx_candidate.h"
 /* One fixed acquisition instance. Zero initialize before init; keep address
@@ -49,6 +50,8 @@ int c3_bis_acquisition_begin_ready(c3_bis_acquisition_t *,
  * transport diagnostics. Outputs commit together after epoch/sync recheck. */
 bool c3_bis_acquisition_selected(c3_bis_acquisition_t *,c3_biginfo_t *,
     c3_bis_plan_t *,c3_bis_rx_candidate_t *);
+bool c3_bis_acquisition_selected_security(c3_bis_acquisition_t *,c3_biginfo_t *,
+    c3_bis_plan_t *,c3_bis_rx_candidate_t *,c3_biginfo_security_t *);
 /* Bounded250ms opportunity for a subsequent announcement. Does not replace
  * selected snapshot or guarantee freshness. Returns observed progress/change;
  * false includes expiry/invalid state. Revalidate after PA release for handoff. */

@@ -17,6 +17,7 @@ bool c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token);
 #include "c3_iso_scheduler.h"
 bool c3_acl_controller_rx_set_frame_bytes(unsigned frame_bytes);
 bool c3_acl_controller_rx_source_set(const c3_biginfo_t *,const c3_bis_plan_t *);
+bool c3_acl_controller_rx_source_set_count(const c3_biginfo_t *,const c3_bis_plan_t *,uint8_t bis_count);
 bool c3_acl_controller_rx_source_ready(void);
 bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *);
 bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *,bool has_tail);
@@ -35,6 +36,7 @@ bool c3_acl_controller_rx_node_absent(uintptr_t candidate);
 #endif
 
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
+#include "c3_bis_crypto.h"
 /* Experimental normal-task delivery only. Borrowed bytes expire on return.
  * Register once before source_set; callback must copy without blocking. */
 typedef bool (*c3_acl_stream_sink_t)(uint8_t bis,uint64_t counter,
@@ -46,6 +48,12 @@ void c3_acl_controller_stream_request_stop(void);
 bool c3_acl_controller_stream_cancel_idle(void);
 void c3_acl_controller_stream_finish(bool clean);
 bool c3_acl_controller_stream_done(bool *clean);
+bool c3_acl_controller_rx_set_crypto(const uint8_t bcode[16],
+                                     const c3_biginfo_security_t *sec,
+                                     const uint32_t bis_aa[2]);
+void c3_acl_controller_rx_clear_crypto(void);
+uint32_t c3_acl_controller_rx_crypto_failures(void);
+bool c3_acl_controller_rx_reset_session(void);
 bool c3_acl_controller_rx_clock_ppm(int32_t *out_ppm);
 bool c3_acl_controller_rx_anchor_hus(uint64_t payload_count,uint64_t *out_anchor_hus);
 void c3_acl_controller_rx_get_stats(uint32_t *events,uint32_t good[2],

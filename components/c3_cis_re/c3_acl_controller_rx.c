@@ -24,6 +24,7 @@ extern uint8_t rwip_prog_delay;
 static c3_sched_bridge_t rx_replay_scratch,rx_replay_workspace;
 #endif
 #include "c3_bis_clock.h"
+#include "c3_bis_crypto.h"
 #include "esp_timer.h"
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #include "c3_backing_observation.h"
@@ -118,6 +119,7 @@ static uint32_t attempt;
 static c3_biginfo_t source_info;
 static c3_bis_plan_t source_plan,owner_plan;
 static atomic_bool source_ready;
+static uint8_t source_bis_count=2u;
 static DRAM_ATTR atomic_uint expected_frame_bytes=100u;
 static int64_t source_us;
 static bool have_previous[2];
@@ -212,6 +214,15 @@ static atomic_int stream_ppm_value;
 static bool ppm_base_valid;
 static uint16_t ppm_base_counter;
 static uint32_t ppm_base_corr_hus;
+static c3_bis_crypto_t stream_crypto[2];
+static atomic_bool stream_crypto_enabled;
+static atomic_uint stream_crypto_failures;
+
+static inline unsigned expected_wire_bytes(void)
+{
+    unsigned frame_bytes=atomic_load_explicit(&expected_frame_bytes,memory_order_acquire);
+    return frame_bytes+(atomic_load_explicit(&stream_crypto_enabled,memory_order_acquire)?4u:0u);
+}
 
 static void update_clock_ppm_locked(void)
 {
@@ -359,6 +370,33 @@ bool c3_acl_controller_stream_done(bool *clean)
     if(!clean || !atomic_load_explicit(&stream_done,memory_order_acquire))return false;
     *clean=atomic_load(&stream_clean);return true;
 }
+void c3_acl_controller_rx_clear_crypto(void)
+{
+    atomic_store_explicit(&stream_crypto_enabled,false,memory_order_release);
+    c3_bis_crypto_clear(&stream_crypto[0]);
+    c3_bis_crypto_clear(&stream_crypto[1]);
+    atomic_store_explicit(&stream_crypto_failures,0u,memory_order_release);
+}
+bool c3_acl_controller_rx_set_crypto(const uint8_t bcode[16],
+                                     const c3_biginfo_security_t *sec,
+                                     const uint32_t bis_aa[2])
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       atomic_load_explicit(&source_ready,memory_order_acquire) ||
+       !bcode || !sec || !sec->encrypted || !bis_aa || (!bis_aa[0] && !bis_aa[1]))return false;
+    c3_acl_controller_rx_clear_crypto();
+    if(bis_aa[0] && !c3_bis_crypto_init(&stream_crypto[0],bcode,sec,bis_aa[0])) {
+        c3_acl_controller_rx_clear_crypto();return false;
+    }
+    if(bis_aa[1] && !c3_bis_crypto_init(&stream_crypto[1],bcode,sec,bis_aa[1])) {
+        c3_acl_controller_rx_clear_crypto();return false;
+    }
+    atomic_store_explicit(&stream_crypto_failures,0u,memory_order_release);
+    atomic_store_explicit(&stream_crypto_enabled,true,memory_order_release);
+    return true;
+}
+uint32_t c3_acl_controller_rx_crypto_failures(void)
+{ return (uint32_t)atomic_load_explicit(&stream_crypto_failures,memory_order_relaxed); }
 #if C3_CIS_RE_ACL_STREAM_PROFILE
 #if defined(ESP_PLATFORM)
 static DRAM_ATTR struct {
@@ -456,20 +494,22 @@ static bool IRAM_ATTR drain_rx(void)
 bool c3_acl_controller_rx_set_frame_bytes(unsigned frame_bytes)
 {
     if(atomic_load_explicit(&source_ready,memory_order_acquire) ||
-       frame_bytes<20u || frame_bytes>155u || frame_bytes>sizeof payload)return false;
+       frame_bytes<20u || frame_bytes>sizeof payload)return false;
     atomic_store_explicit(&expected_frame_bytes,frame_bytes,memory_order_release);
     return true;
 }
-bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_t *plan)
+bool c3_acl_controller_rx_source_set_count(const c3_biginfo_t *info,const c3_bis_plan_t *plan,uint8_t bis_count)
 {
     if(!info || !plan || atomic_load(&source_ready) || !info->max_pdu ||
-       !info->max_sdu || info->max_sdu>251u || info->max_pdu>251u || !plan->count || plan->count>3u)return false;
+       !info->max_sdu || info->max_sdu>251u || info->max_pdu>251u || !plan->count || plan->count>3u ||
+       !info->num_bis || info->num_bis>2u || !bis_count || bis_count>info->num_bis ||
+       !plan->bis_index || plan->bis_index>info->num_bis)return false;
     /* Native pool272 supports declared PDU capacity251. The compact copy
-     * buffer remains200; larger owned packets are counted/dropped, never copied.
-     * Transport maxima need not equal the BASE-selected100-byte LC3 frame. */
-#if C3_CIS_RE_ACL_CONTROLLER_STEREO
-    if(info->num_bis!=2u)return false;
+     * buffer remains200; larger owned packets are counted/dropped, never copied. */
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    if(expected_wire_bytes()>sizeof payload)return false;
 #endif
+    source_bis_count=bis_count;
     source_info=*info;source_plan=*plan;next_bis=plan->bis_index;source_us=esp_timer_get_time();
 #if C3_CIS_RE_RMT_RADIO_PROF
     c3_rmt_radio_config_t rcfg=c3_rmt_radio_default_config((uint32_t)info->iso_interval*1250u);
@@ -482,6 +522,18 @@ bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_
     (void)c3_rmt_wdog_start(wdog_us);
 #endif
     atomic_store_explicit(&source_ready,true,memory_order_release);return true;
+}
+bool c3_acl_controller_rx_source_set(const c3_biginfo_t *info,const c3_bis_plan_t *plan)
+{
+    uint8_t count=0u;
+    if(info) {
+#if C3_CIS_RE_ACL_CONTROLLER_STEREO
+        count=info->num_bis>=2u?2u:0u;
+#else
+        count=info->num_bis>=2u?2u:info->num_bis;
+#endif
+    }
+    return c3_acl_controller_rx_source_set_count(info,plan,count);
 }
 bool c3_acl_controller_rx_source_ready(void)
 {
@@ -517,17 +569,21 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 #else
     uint32_t rec_dur=3000u;
 #endif
-    if(!shifted_source(&candidates[0],next_bis) ||
-       !shifted_source(&candidates[1],next_bis==1u?2u:1u))return false;
+    unsigned cand_count=1u;
+    if(!shifted_source(&candidates[0],next_bis))return false;
+    if(source_bis_count==2u) {
+        if(!shifted_source(&candidates[1],next_bis==1u?2u:1u))return false;
+        cand_count=2u;
+    }
     bool picked=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_RT_SCHED && !C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
-    if(c3_bis_plan_select_receive(&source_info,candidates,2u,now,
+    if(cand_count==2u && c3_bis_plan_select_receive(&source_info,candidates,2u,now,
            3750u,have_previous,previous_payload,&owner_plan,&copy) &&
        (owner_plan.bis_index==2u || copy>0u)) {
         picked=true;
     }
 #endif
-    if(!picked && !c3_bis_plan_select_receive(&source_info,candidates,2u,now,
+    if(!picked && !c3_bis_plan_select_receive(&source_info,candidates,cand_count,now,
            rec_lead,have_previous,previous_payload,&owner_plan,&copy))return false;
     *out=(c3_iso_sched_request_t){
         .start_hus=(owner_plan.start_hus[copy]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS,
@@ -626,7 +682,7 @@ static void IRAM_ATTR clear_rx_record(unsigned idx)
 bool c3_acl_controller_rx_chain_partner(const c3_iso_sched_request_t *first,c3_iso_sched_request_t *second)
 {
     if(!first || !second || first->token!=1u || first->bis!=1u || first->copy>=3u ||
-       !c3_acl_controller_rx_source_ready())return false;
+       source_bis_count<2u || !c3_acl_controller_rx_source_ready())return false;
     c3_bis_plan_t partner;
     if(!shifted_source(&partner,2u))return false;
     uint64_t packet=(first->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
@@ -718,7 +774,7 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
         }
     }
     unsigned cnt=3u;
-    if(with_bis2 && first->bis==1u) {
+    if(with_bis2 && first->bis==1u && source_bis_count==2u) {
         c3_bis_plan_t p2;
         if(!shifted_source(&p2,2u) ||
            !c3_bis_plan_advance_remaining(&p2,&source_info,pkt0,0u,false,0u) ||
@@ -1482,6 +1538,7 @@ bool c3_acl_controller_rx_cleanup(void)
     bool clean=gptimer_set_alarm_action(timer,NULL)==ESP_OK && gptimer_stop(timer)==ESP_OK &&
         gptimer_disable(timer)==ESP_OK && gptimer_del_timer(timer)==ESP_OK;
     if(clean) {
+        timer=NULL;
 #if C3_CIS_RE_RMT_SEQUENCER
         c3_rmt_seq_deinit();
 #endif
@@ -1724,7 +1781,22 @@ static bool report_stream_record(unsigned idx)
     const rx_report_t *v=&report_scratch;
     if(!v->retired || v->fault || v->bis<1u || v->bis>2u)return false;
     unsigned frame_bytes=atomic_load_explicit(&expected_frame_bytes,memory_order_acquire);
-    bool good=v->copied==frame_bytes && !v->bad;
+    bool enc=atomic_load_explicit(&stream_crypto_enabled,memory_order_acquire);
+    unsigned wire_bytes=frame_bytes+(enc?4u:0u);
+    bool good=v->copied==wire_bytes && !v->bad;
+    uint8_t plain_buf[C3_BIS_CRYPTO_MAX_PLAIN];
+    const uint8_t *deliver_ptr=v->data;
+    if(good && enc) {
+        size_t plain_len=0u;
+        uint8_t pdu_hdr=(uint8_t)(v->words[2]&0xffu);
+        if(!c3_bis_crypto_decrypt(&stream_crypto[v->bis-1u],v->payload_count,pdu_hdr,
+               v->data,v->copied,plain_buf,sizeof(plain_buf),&plain_len) || plain_len!=frame_bytes) {
+            good=false;
+            atomic_fetch_add(&stream_crypto_failures,1u);
+        } else {
+            deliver_ptr=plain_buf;
+        }
+    }
     if(good) {
         unsigned b=v->bis-1u;
         uint64_t distance=(v->payload_count+(UINT64_C(1)<<39)-previous_payload[b])&((UINT64_C(1)<<39)-1u);
@@ -1743,7 +1815,7 @@ static bool report_stream_record(unsigned idx)
     atomic_fetch_add(good?&stream_copy_good[v->copy-1u]:&stream_copy_miss[v->copy-1u],1u);
     atomic_fetch_add(&stream_events,1u);
     atomic_fetch_add(&stream_packet_ends,event_storage[idx].packet_ends);
-    if(stream_sink && !stream_sink(v->bis,v->payload_count,good?v->data:NULL,good?frame_bytes:0u,stream_context))
+    if(stream_sink && !stream_sink(v->bis,v->payload_count,good?deliver_ptr:NULL,good?frame_bytes:0u,stream_context))
         atomic_store(&stream_stop,true);
     return true;
 }
@@ -1775,7 +1847,22 @@ bool c3_acl_controller_rx_reported(void)
         const rx_report_t *v=&report_scratch;
         if(!v->retired || v->fault || v->bis<1u || v->bis>2u)return false;
         unsigned frame_bytes=atomic_load_explicit(&expected_frame_bytes,memory_order_acquire);
-        bool good=v->copied==frame_bytes && !v->bad;
+        bool enc=atomic_load_explicit(&stream_crypto_enabled,memory_order_acquire);
+        unsigned wire_bytes=frame_bytes+(enc?4u:0u);
+        bool good=v->copied==wire_bytes && !v->bad;
+        uint8_t plain_buf[C3_BIS_CRYPTO_MAX_PLAIN];
+        const uint8_t *deliver_ptr=v->data;
+        if(good && enc) {
+            size_t plain_len=0u;
+            uint8_t pdu_hdr=(uint8_t)(v->words[2]&0xffu);
+            if(!c3_bis_crypto_decrypt(&stream_crypto[v->bis-1u],v->payload_count,pdu_hdr,
+                   v->data,v->copied,plain_buf,sizeof(plain_buf),&plain_len) || plain_len!=frame_bytes) {
+                good=false;
+                atomic_fetch_add(&stream_crypto_failures,1u);
+            } else {
+                deliver_ptr=plain_buf;
+            }
+        }
         if(good) {
             unsigned b=v->bis-1u;
             uint64_t distance=(v->payload_count+(UINT64_C(1)<<39)-previous_payload[b])&((UINT64_C(1)<<39)-1u);
@@ -1801,7 +1888,7 @@ bool c3_acl_controller_rx_reported(void)
 #endif
         ESP_LOGI("c3_acl_ctrl_pair","RX bis=%u copy=%u payload=%" PRIu64 " good=%u bytes=%u",
             v->bis,v->copy,v->payload_count,good,v->copied);
-        if(good)ESP_LOG_BUFFER_HEX("c3_acl_ctrl_pair",v->data,v->copied);
+        if(good)ESP_LOG_BUFFER_HEX("c3_acl_ctrl_pair",deliver_ptr,frame_bytes);
 #endif
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
         if(pair_first_retired) {
@@ -1813,7 +1900,7 @@ bool c3_acl_controller_rx_reported(void)
 #endif
         atomic_fetch_add(&stream_events,1u);
         atomic_fetch_add(&stream_packet_ends,RX_CURRENT.packet_ends);
-        if(stream_sink && !stream_sink(v->bis,v->payload_count,good?v->data:NULL,good?frame_bytes:0u,stream_context))
+        if(stream_sink && !stream_sink(v->bis,v->payload_count,good?deliver_ptr:NULL,good?frame_bytes:0u,stream_context))
             atomic_store(&stream_stop,true);
         atomic_store_explicit(&logged,true,memory_order_release);
     }
@@ -1889,17 +1976,17 @@ bool c3_acl_controller_rx_rearm(void)
             observed=observe_phase_for(0u);
             if(!observed && !isr_chain_second_skipped_late)observed=observe_phase_for(1u);
             update_clock_ppm_locked();
-            unsigned frame_bytes=atomic_load_explicit(&expected_frame_bytes,memory_order_acquire);
+            unsigned wire_bytes=expected_wire_bytes();
             if(!C3_CIS_RE_ACL_STREAM_RECOVERY ||
-               (event_storage[0].copied==frame_bytes && !event_storage[0].bad)) {
+               (event_storage[0].copied==wire_bytes && !event_storage[0].bad)) {
                 previous_payload[0]=event_storage[0].plan.payload_count;have_previous[0]=true;
             }
             if(!isr_chain_second_skipped_late &&
                (!C3_CIS_RE_ACL_STREAM_RECOVERY ||
-                (event_storage[1].copied==frame_bytes && !event_storage[1].bad))) {
+                (event_storage[1].copied==wire_bytes && !event_storage[1].bad))) {
                 previous_payload[1]=event_storage[1].plan.payload_count;have_previous[1]=true;
             }
-            next_bis=1u;
+            next_bis=(source_bis_count==2u)?1u:source_plan.bis_index;
             event_storage_index=0u;
             ++attempt;
             clear_rx_record(0u);
@@ -1922,11 +2009,11 @@ bool c3_acl_controller_rx_rearm(void)
             update_clock_ppm_locked();
             unsigned bis=controller_plan.bis_index-1u;
 #if C3_CIS_RE_ACL_STREAM_RECOVERY
-            if(RX_CURRENT.copied==atomic_load_explicit(&expected_frame_bytes,memory_order_acquire) && !RX_CURRENT.bad)
+            if(RX_CURRENT.copied==expected_wire_bytes() && !RX_CURRENT.bad)
 #endif
             {previous_payload[bis]=controller_plan.payload_count;have_previous[bis]=true;}
 #if C3_CIS_RE_ACL_CONTROLLER_STEREO
-            next_bis=controller_plan.bis_index==1u?2u:1u;
+            next_bis=(source_bis_count==2u)?(controller_plan.bis_index==1u?2u:1u):source_plan.bis_index;
 #endif
             event_storage_index=0u;
             ++attempt;
@@ -1955,11 +2042,11 @@ bool c3_acl_controller_rx_rearm(void)
         /* A miss leaves later copies eligible; successful delivery suppresses
          * every remaining copy for this BIS/payload counter. */
 #if C3_CIS_RE_ACL_STREAM_RECOVERY
-        if(RX_CURRENT.copied==atomic_load_explicit(&expected_frame_bytes,memory_order_acquire) && !RX_CURRENT.bad)
+        if(RX_CURRENT.copied==expected_wire_bytes() && !RX_CURRENT.bad)
 #endif
         {previous_payload[bis]=controller_plan.payload_count;have_previous[bis]=true;}
 #if C3_CIS_RE_ACL_CONTROLLER_STEREO
-        next_bis=controller_plan.bis_index==1u?2u:1u;
+        next_bis=(source_bis_count==2u)?(controller_plan.bis_index==1u?2u:1u):source_plan.bis_index;
 #endif
         event_storage_index=0u;
         ++attempt;RX_CURRENT.object=0;
@@ -1994,6 +2081,101 @@ bool c3_acl_controller_rx_rearm(void)
     return absent;
 }
 #endif
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+bool c3_acl_controller_rx_reset_session(void)
+{
+    if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() ||
+       atomic_load_explicit(&fault,memory_order_acquire) || timer!=NULL)return false;
+    bool clean=false;
+    if(!c3_acl_controller_stream_done(&clean) || !clean)return false;
+    portENTER_CRITICAL(&mux);
+    bool idle=true;
+    for(unsigned idx=0u;idx<2u;++idx) {
+        if(event_storage[idx].object!=0u &&
+           !atomic_load_explicit(&event_storage[idx].retired,memory_order_acquire))
+            idle=false;
+    }
+    for(unsigned i=0u;i<16u && idle;++i) {
+        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)idle=false;
+    }
+    if(idle) {
+        for(unsigned idx=0u;idx<2u;++idx) {
+            rx_event_record_t *rec=&event_storage[idx];
+            for(unsigned i=0u;i<8u;++i)rec->descriptor[i]=0u;
+            rec->object=0u;
+            rec->deadline_alarm_count=0u;
+            atomic_store_explicit(&rec->published,false,memory_order_release);
+            atomic_store_explicit(&rec->eof,false,memory_order_release);
+            atomic_store_explicit(&rec->retired,false,memory_order_release);
+            rec->pop_slot=rec->pop_count=rec->pop_producer=rec->pop_valid=0u;
+            rec->removal=UINT32_MAX;
+            rec->frames=rec->alarms=rec->stops=rec->last_status=rec->packet_ends=0u;
+            rec->copied=rec->packets=rec->bad=0u;
+            rec->selected_copy=rec->selected_channel=0u;
+            rec->plan=(c3_bis_plan_t){0};
+        }
+        event_storage_index=0u;
+        attempt=0u;
+        source_info=(c3_biginfo_t){0};
+        source_plan=(c3_bis_plan_t){0};
+        owner_plan=(c3_bis_plan_t){0};
+        source_bis_count=2u;
+        have_previous[0]=have_previous[1]=false;
+        previous_payload[0]=previous_payload[1]=0u;
+        next_bis=1u;
+#if C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST
+        pair_first_packets=pair_first_alarms=pair_first_stops=pair_first_suppressed=0u;
+        pair_first_retired=pair_skip_tail=pair_has_tail=false;
+        pair_channel.ready=false;
+#if C3_CIS_RE_ACL_STREAM_PAIR_DEFER
+        deferred_tail=0u;
+        tail_deferred=tail_skipped=tail_resumed=tail_late=0u;
+#endif
+#endif
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+        isr_chain_rearm.ready=false;
+        isr_chain_active=isr_chain_first_retired=isr_chain_second_skipped_late=false;
+        isr_chain_deferred=0u;
+        isr_chain_switches=isr_chain_deferred_count=isr_chain_resumed=isr_chain_late=0u;
+#endif
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+        for(unsigned bi=0u;bi<2u;++bi) {
+            rmt_rec_multi_count[bi]=0u;
+            rmt_rec_plan[bi].valid=false;
+            rmt_rec_state[bi]=(c3_rmt_copy_recovery_state_t){0};
+        }
+        rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
+#endif
+#if C3_CIS_RE_ACL_CONTROLLER_REPEAT
+        phase_clock=(c3_bis_clock_t){0};
+        controller_applied=0u;
+        last_phase_error=0;
+#endif
+        ppm_base_valid=false;
+        ppm_base_counter=0u;
+        ppm_base_corr_hus=0u;
+        atomic_store_explicit(&stream_ppm_valid,false,memory_order_release);
+        atomic_store_explicit(&stream_ppm_value,0,memory_order_release);
+        atomic_store_explicit(&have_good_tick,false,memory_order_release);
+        atomic_store_explicit(&last_good_tick,0u,memory_order_release);
+        stream_gap_count=0u;
+        stream_gap_dropped=0u;
+        stream_gap_logged=false;
+        atomic_store_explicit(&logged,false,memory_order_release);
+        atomic_store_explicit(&source_ready,false,memory_order_release);
+        atomic_store_explicit(&stream_stop,false,memory_order_release);
+        atomic_store_explicit(&stream_done,false,memory_order_release);
+        atomic_store_explicit(&stream_clean,false,memory_order_release);
+#if C3_CIS_RE_ACL_STREAM_SECONDS != 0
+        stream_until=0;
+#endif
+    }
+    portEXIT_CRITICAL(&mux);
+    if(idle)c3_acl_controller_rx_clear_crypto();
+    return idle;
+}
+#endif
+
 bool IRAM_ATTR c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token)
 {
     return target==(uint32_t)(uintptr_t)frame &&

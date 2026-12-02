@@ -100,7 +100,7 @@ bool c3_bis_acquisition_parse_report(c3_bis_acquisition_drain_t *state,
         record->length,&assembled,&length);
     if (assembly!=C3_ADV_COMPLETE || !length) return false;
     c3_biginfo_t info;c3_bis_plan_t plan;
-    if (!c3_sync_probe_get_bis_candidate(&info,&plan)) return false;
+    if (!c3_sync_probe_get_bis_candidate_security(&info,&plan,NULL)) return false;
     *result=c3_bis_rx_candidate_offer(assembled,length,&info,candidate);
     return true;
 }

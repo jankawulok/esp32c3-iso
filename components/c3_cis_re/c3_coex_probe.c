@@ -409,10 +409,10 @@ bool c3_coex_backing_stage_standalone(bool restore)
     unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
     if(!restore) {
         if(count<9u || count>10u)return false;
-        for(unsigned i=0u;i<count;++i)if(states[i]!=0u)return false;
+        for(unsigned j=0u;j<7u;++j)if(states[acl_backing_ids[j]]!=0u)return false;
         uintptr_t mapper=r_plf_funcs_p[188u/4u];
         if(!mapper)return false;
-        uintptr_t src_addr=map_record(mapper,0x400u);
+        uintptr_t src_addr=map_record(mapper,0x400u+(states[0]==0u?0u:90u*acl_backing_ids[0]));
         if(!internal(src_addr,90u) || (src_addr&1u))return false;
         init.source=src_addr;init.before.count=(uint8_t)count;init.before.manager=manager;
         for(unsigned j=0u;j<7u;++j) {
@@ -445,7 +445,7 @@ bool c3_coex_backing_stage_standalone(bool restore)
     unsigned cur_count=c3_sync_probe_manager_snapshot(cur_states,&cur_manager);
     if(!restore) {
         valid=cur_count==count && cur_manager==manager;
-        for(unsigned i=0u;i<cur_count && valid;++i)if(cur_states[i]!=0u)valid=false;
+        for(unsigned j=0u;j<7u && valid;++j)if(cur_states[acl_backing_ids[j]]!=0u)valid=false;
         for(unsigned j=0u;j<7u && valid;++j) {
             volatile uint16_t *record=(volatile uint16_t *)init.targets[j].address;
             init.targets[j].native_identity=record[1];

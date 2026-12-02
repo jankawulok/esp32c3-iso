@@ -147,6 +147,13 @@ cases = {
     "auracast_speaker_control": ["../../examples/auracast_speaker/tests/test_speaker_control.c",
                                  "../../examples/auracast_speaker/main/speaker_control.c",
                                  "c3_le_audio_gatt_core.c", "c3_broadcast_select.c"],
+    "auracast_speaker_mode_b": ["../../examples/auracast_speaker/tests/test_speaker_mode_b.c",
+                                "../../examples/auracast_speaker/main/speaker_stream_pair.c",
+                                "c3_biginfo.c", "c3_bis_crypto.c",
+                                str(tiny / "aes_encrypt.c"),
+                                str(tiny / "cmac_mode.c"),
+                                str(tiny / "ccm_mode.c"),
+                                str(tiny / "utils.c")],
     "native_relay_dual": ["tests/test_native_relay_dual.c", "c3_bap_rx_contract.c", "c3_native_iso_relay.c", "c3_native_iso_cis.c", "c3_native_iso_cig.c", "c3_native_iso_broadcaster.c", "c3_native_iso_contract.c",
         "c3_native_big_callbacks.c", "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
@@ -241,8 +248,10 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
                     "bap_stream_tx_api", "bap_scan_delegator_api", "vcp_pacs_tmap_api"):
             extra += ["-I" + str(root / "components/bt/esp_ble_audio/host/common/include"),
                       "-DCONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1"]
-        if name == "auracast_speaker_control":
+        if name in ("auracast_speaker_control", "auracast_speaker_mode_b"):
             extra += ["-I" + str(component.parents[1] / "examples/auracast_speaker/main")]
+        if name == "auracast_speaker_mode_b":
+            extra += ["-DC3_BIS_CRYPTO_SW_AES=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",
                               "native_relay_dual", "native_concurrent_bis",
                               "native_iso_cis", "native_iso_broadcaster", "native_iso_cig",

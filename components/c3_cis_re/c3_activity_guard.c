@@ -179,7 +179,7 @@ bool c3_activity_guard_acquire_standalone(const uint8_t activities[7])
         if(id<2u || id>=count || (seen&(1u<<id)))return false;
         seen|=(uint16_t)(1u<<id);
     }
-    for(unsigned i=0u;i<count;++i)if(states[i]!=0u)return false;
+    for(unsigned i=0u;i<7u;++i)if(states[activities[i]]!=0u)return false;
     standalone_table=table;
     standalone_count=(uint8_t)count;
     for(unsigned i=0u;i<7u;++i)standalone_ids[i]=activities[i];
@@ -193,7 +193,7 @@ bool c3_activity_guard_acquire_standalone(const uint8_t activities[7])
     unsigned after_count=settled?c3_sync_probe_manager_snapshot(after_states,&after_table):0u;
     bool clean=settled && after_count==count && (uintptr_t)after_table==table &&
         !lld_test_env && !lld_scan_env && c3_sync_probe_activity_released() && c3_rx_owner_idle();
-    for(unsigned i=0u;i<count && clean;++i)if(after_states[i]!=0u)clean=false;
+    for(unsigned i=0u;i<7u && clean;++i)if(after_states[activities[i]]!=0u)clean=false;
     if(!clean) {
         atomic_store_explicit(&standalone_active,false,memory_order_seq_cst);
         standalone_table=0u;standalone_count=0u;owner=NULL;return false;
