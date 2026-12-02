@@ -87,4 +87,45 @@ static void refusal(void)
  assert(c3_sched_retry_apply(&b,inserted,m,3,C3_SCHED_RETRY_PASS_ROM_REV3,&r,&w)==C3_SCHED_RETRY_INVALID);
  assert(!memcmp(&b,&original,sizeof b));
 }
-int main(void){reinsertion();retention_and_active();refusal();puts("scheduler retry bridge: PASS");}
+static void cancel_callback_retry(void)
+{
+ c3_sched_bridge_t b,w;c3_sched_key_t k_cb,k_keep,k_scan,k_succ;
+ c3_sched_retry_workspace_t rw;c3_sched_retry_result_t r;
+ assert(c3_sched_bridge_init(&b,5));
+ c3_iso_sched_request_t q1={.start_hus=10000,.duration_hus=1000,.priority=5};
+ c3_iso_sched_request_t q2={.start_hus=20000,.duration_hus=1000,.priority=5};
+ c3_iso_sched_request_t qscan={.start_hus=30000,.duration_hus=1000,.priority=2};
+ assert(c3_sched_bridge_admit(&b,C3_SCHED_ADV,10,&q1,0,0,0,0,0,&k_cb,&w));
+ assert(c3_sched_bridge_admit(&b,C3_SCHED_ACL,20,&q2,0,0,0,0,0,&k_keep,&w));
+ assert(c3_sched_bridge_admit(&b,C3_SCHED_SCAN,30,&qscan,1,0,0,0,0,&k_scan,&w));
+ assert(c3_sched_bridge_cancel(&b,k_cb,&w));
+ assert(c3_sched_bridge_cancel(&b,k_keep,&w));
+ assert(c3_sched_bridge_cancel_dispatch(&b,C3_SCHED_CANCEL_BEGIN,(c3_sched_key_t){0},NULL,&w));
+ c3_sched_key_t taken={0};
+ assert(c3_sched_bridge_cancel_dispatch(&b,C3_SCHED_CANCEL_TAKE,(c3_sched_key_t){0},&taken,&w));
+ assert(taken.id==k_cb.id&&b.calendar.dispatch_open&&b.calendar.callback_pending&&b.calendar.dispatch_remaining==1);
+ assert(b.calendar.cancel_count==1&&b.calendar.canceled[0].id==k_keep.id);
+
+ uint8_t succ_raw[36]={0};
+ uint32_t sc=(uint32_t)(30000u/625u);
+ for(unsigned i=0;i<4;i++)succ_raw[4+i]=(uint8_t)(sc>>(8*i));
+ uint32_t dur=1000u;
+ for(unsigned i=0;i<4;i++)succ_raw[16+i]=(uint8_t)(dur>>(8*i));
+ succ_raw[22]=10u;
+ c3_sched_native_admission_t adm;
+ assert(c3_sched_bridge_admit_native(&b,C3_SCHED_ADV,10,succ_raw,36,taken,0,0,0,&adm,&w));
+ k_succ=adm.key;
+ assert(b.calendar.cancel_count==2&&b.calendar.canceled[0].id==k_keep.id&&b.calendar.canceled[1].id==k_scan.id);
+
+ c3_sched_retry_metadata_t m[2]={
+  {k_succ,0,0},
+  {k_scan,0x4031,0},
+ };
+ assert(c3_sched_retry_apply(&b,k_succ,m,2,C3_SCHED_RETRY_PASS_ROM_REV3,&r,&rw)==C3_SCHED_RETRY_OK);
+ assert(c3_sched_bridge_valid(&b));
+ assert(b.calendar.dispatch_open&&b.calendar.callback_pending&&b.calendar.dispatch_remaining==1);
+ assert(b.calendar.cancel_count==1&&b.calendar.canceled[0].id==k_keep.id);
+ assert(b.calendar.count==2&&b.calendar.pending[0].id==k_succ.id&&b.calendar.pending[1].id==k_scan.id);
+ assert(r.count==1&&r.reinserted==1&&!r.software_interrupt_needed);
+}
+int main(void){reinsertion();retention_and_active();refusal();cancel_callback_retry();puts("scheduler retry bridge: PASS");}

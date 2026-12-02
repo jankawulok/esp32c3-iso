@@ -18,6 +18,26 @@ static C3_SCHED_RT const c3_sched_event_t *find_event(const c3_sched_bridge_t *b
 {for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++)if(b->events.events[i].used&&b->events.events[i].key.id==id)return &b->events.events[i];return NULL;}
 static C3_SCHED_RT bool scan_interval_clear(const c3_iso_sched_request_t *scan,const c3_iso_sched_request_t *reserved)
 {c3_iso_native_relation_t rel;return c3_iso_scheduler_native_conflict(scan,reserved,&rel)&&(rel==C3_ISO_REL_BEFORE||rel==C3_ISO_REL_AFTER);}
+static C3_SCHED_RT void split_hus(uint64_t hus,uint32_t *coarse,uint32_t *fine)
+{
+ uint32_t hi=(uint32_t)(hus>>16);
+ uint32_t q_hi=hi/625u,r_hi=hi%625u;
+ uint32_t rem=(r_hi<<16)|(uint32_t)(hus&0xffffu);
+ uint32_t q_lo=rem/625u;
+ *coarse=(q_hi<<16)+q_lo;
+ *fine=rem-q_lo*625u;
+}
+static C3_SCHED_RT void shift_scan_prefix_after(const uint8_t staged[36],uint64_t cand_start_hus,
+ const c3_iso_sched_request_t *reserved,uint8_t out[36])
+{
+ uint32_t rc,rf,cc,cf;
+ split_hus(reserved->start_hus,&rc,&rf);
+ split_hus(cand_start_hus,&cc,&cf);(void)cc;
+ uint32_t end_fine=rf+reserved->duration_hus;
+ uint32_t coarse=(rc+(end_fine/625u)+(cf<(end_fine%625u)?1u:0u))&0x0fffffffu;
+ for(unsigned i=0;i<36;i++)out[i]=staged[i];
+ for(unsigned i=0;i<4;i++)out[4+i]=(uint8_t)(coarse>>(8*i));
+}
 static C3_SCHED_RT c3_sched_insert_service_result_t fault(c3_sched_insert_service_t *s)
 {s->uncertain=true;s->busy=false;s->engine->fault=true;s->engine->hs_owner.uncertain=true;s->engine->hus_owner.uncertain=true;return C3_INSERT_SERVICE_FAULT;}
 bool c3_sched_insert_service_init(c3_sched_insert_service_t *s,c3_sched_engine_t *e,const c3_sched_insert_driver_t *d,uint8_t delay)
@@ -65,10 +85,26 @@ C3_SCHED_RT c3_sched_insert_service_result_t c3_sched_insert_service_run(c3_sche
    }
   }
   orig_idx[pend_count]=(uint8_t)i;
-  s->pending[pend_count++]=c->pending[i].request;
+  s->pending[pend_count]=c->pending[i].request;
+  if(family==C3_SCHED_SCAN)s->pending[pend_count].priority=255u;
+  pend_count++;
  }
  const c3_iso_sched_request_t *active=c->event_live&&c->arbiter_owned?&c->active.request:NULL;
  if(c3_sched_arb_native_insert(s->prefix,36,active,s->pending,pend_count,nc,nf,s->prog_delay,&s->hook,&s->translated)!=C3_ARB_TRANSLATE_OK)goto failed;
+ if(family==C3_SCHED_SCAN&&s->translated.raw_status==0&&(s->decoded.options_raw>>14)!=0u) {
+  for(unsigned pass=0;pass<(unsigned)(b->retained_count+1u)&&s->translated.raw_status==0;pass++) {
+   const c3_iso_sched_request_t *blocker=NULL;
+   if(c->event_live&&!scan_interval_clear(&s->translated.policy.adjusted,&c->active.request))blocker=&c->active.request;
+   for(unsigned i=0;!blocker&&i<b->retained_count;i++) {
+    if(!scan_interval_clear(&s->translated.policy.adjusted,&b->retained_programs[i].request))blocker=&b->retained_programs[i].request;
+   }
+   if(!blocker)break;
+   uint8_t scan_prefix[36];
+   shift_scan_prefix_after(s->translated.staged_prefix,s->translated.policy.adjusted.start_hus,blocker,scan_prefix);
+   if(c3_sched_arb_native_insert(scan_prefix,36,active,s->pending,pend_count,nc,nf,s->prog_delay,&s->hook,&s->translated)!=C3_ARB_TRANSLATE_OK)goto failed;
+   s->translated.coarse_changed=s->decoded.timing.start_hus!=s->translated.policy.adjusted.start_hus;
+  }
+ }
  if(s->translated.raw_status==0) {
   bool policy_refuse=false;
   if(family==C3_SCHED_SCAN) {
@@ -99,7 +135,8 @@ C3_SCHED_RT c3_sched_insert_service_result_t c3_sched_insert_service_run(c3_sche
  if(s->translated.raw_status==1) {
   if(s->translated.coarse_changed&&(!s->driver.write_candidate(s->driver.context,cookie,s->prefix,s->translated.staged_prefix)||!current(s)))goto failed;
  } else {
-  if(s->translated.raw_status!=0||!c3_sched_engine_admit(s->engine,family,cookie,s->prefix,36,nc,nf,s->prog_delay,&s->admitted))goto failed;
+  const uint8_t *admit_prefix=(family==C3_SCHED_SCAN&&s->translated.coarse_changed)?s->translated.staged_prefix:s->prefix;
+  if(s->translated.raw_status!=0||!c3_sched_engine_admit(s->engine,family,cookie,admit_prefix,36,nc,nf,s->prog_delay,&s->admitted))goto failed;
   s->revision=s->engine->bridge.calendar.revision;
   const c3_sched_event_t *event=NULL;
   for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++)if(s->engine->bridge.events.events[i].used&&s->engine->bridge.events.events[i].key.id==s->admitted.id)event=&s->engine->bridge.events.events[i];

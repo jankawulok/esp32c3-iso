@@ -49,7 +49,11 @@ int c3_bis_acquisition_start(c3_bis_acquisition_task_t *task,
         return BLE_HS_EOS;
     }
     if (task->scan_started) return 0;
+#if C3_CIS_RE_SCHED_ROUTE_HANDOFF
+    const struct ble_gap_ext_disc_params uncoded={.itvl=0x60,.window=0x20,.passive=1};
+#else
     const struct ble_gap_ext_disc_params uncoded={.itvl=0x20,.window=0x10,.passive=1};
+#endif
     int rc=ble_gap_ext_disc(own_addr_type,0,0,duplicates,BLE_HCI_SCAN_FILT_NO_WL,
         0,&uncoded,NULL,scan_event,drain->gap);
     task->scan_started=rc==0;

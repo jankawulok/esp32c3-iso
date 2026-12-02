@@ -759,6 +759,19 @@ static void aux_tests(void)
   c3_sched_aux_plan_t opaque=f.publication.plan;opaque.after.conflict=0x9100;assert(!c3_sched_aux_valid(&f.x.e,&opaque));
   f.publication.conflict=0;
   assert(c3_sched_aux_sync(&f.publication,&f.x.e,&f.driver));assert(!get(f.image.plan)&&!f.image.conflict);
+  /* Pinned r_lld_scan_try_sched_eco temporary scan_evt_dur (0x09c4 LE) in params[4..5]. */
+  f.image.params[4]=0xc4u;f.image.params[5]=0x09u;
+  assert(c3_sched_aux_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.image.params[4]==0xc4u&&f.image.params[5]==0x09u);
+  assert(c3_sched_slice_background(&f.x.e.slices,0,false,&result));
+  assert(c3_sched_aux_sync(&f.publication,&f.x.e,&f.driver));
+ }
+ {
+  aux_fixture_t f;aux_init(&f);aux_seed(&f);
+  assert(c3_sched_aux_sync(&f.publication,&f.x.e,&f.driver));
+  f.image.params[4]=0xc5u;f.image.params[5]=0x09u;
+  assert(!c3_sched_aux_sync(&f.publication,&f.x.e,&f.driver));
+  assert(f.publication.uncertain&&f.x.e.fault&&!f.publication.busy);
  }
  for(unsigned mode=1;mode<=5;mode++) {
   aux_fixture_t f;aux_init(&f);aux_seed(&f);f.mode=mode;
@@ -864,7 +877,7 @@ static void remove_service_tests(void)
 
 typedef struct {
  remove_fixture_t base;c3_sched_insert_service_t service;c3_sched_insert_driver_t driver;
- c3_sched_arb_hook_t hook;uint8_t candidate[36];uintptr_t cookie;
+ c3_sched_arb_hook_t hook;uint8_t candidate[36];uintptr_t cookie;c3_sched_family_t family;
  char trace[32];unsigned trace_count,writes,sw;bool fail_now,fail_write,fail_sw,reenter;
 } insert_fixture_t;
 static void insert_trace(insert_fixture_t *f,char c)
@@ -890,7 +903,7 @@ static bool insert_sw(void *p)
 }
 static void insert_init(insert_fixture_t *f)
 {
- memset(f,0,sizeof *f);remove_init(&f->base,0);f->base.x.c=0;f->cookie=0x9000;
+ memset(f,0,sizeof *f);remove_init(&f->base,0);f->base.x.c=0;f->cookie=0x9000;f->family=C3_SCHED_ACL;
  memcpy(f->candidate,f->base.x.raw,36);put(f->candidate+12,1000);
  f->hook=(c3_sched_arb_hook_t){.profile=C3_ARB_PROFILE_ROM_REV3,.verified=true};
  f->driver=(c3_sched_insert_driver_t){f,insert_guard,insert_now,insert_publish,insert_write,insert_rearm,insert_sw};
@@ -905,7 +918,7 @@ static void insert_victim(insert_fixture_t *f,unsigned mode)
 static bool insert_nested(void *p)
 {
  insert_fixture_t *f=p;uint32_t out=99;
- c3_sched_insert_service_result_t rc=c3_sched_insert_service_run(&f->service,C3_SCHED_ACL,f->cookie,f->candidate,36,&f->hook,&out);
+ c3_sched_insert_service_result_t rc=c3_sched_insert_service_run(&f->service,f->family,f->cookie,f->candidate,36,&f->hook,&out);
  if(rc!=C3_INSERT_SERVICE_DONE||out)fprintf(stderr,"nested insert rc=%d out=%u trace=%s start=%d alarm=%d frame=%d retry=%u\n",rc,out,f->trace,f->base.x.e.bridge.calendar.start_callback_pending,f->base.x.e.alarms.callback_live,f->base.x.e.frame.live,f->service.retry.count);
  return rc==C3_INSERT_SERVICE_DONE&&out==0;
 }
@@ -975,6 +988,16 @@ static void insert_service_tests(void)
  put(f.candidate+4,32);f.base.x.nested_insert=insert_nested;f.base.x.nested_context=&f;
  assert(c3_sched_engine_cancel_step(&f.base.x.e,&f.base.x.driver)==C3_ENGINE_CANCELED);
  assert(f.base.rearms==1&&f.base.x.e.cancellations==1&&!f.base.x.e.bridge.calendar.dispatch_open&&c3_sched_engine_valid(&f.base.x.e));
+ /* Cancel callback rescheduling the same cookie via insert_service overlapping a retryable pending SCAN. */
+ insert_init(&f);insert_victim(&f,1);f.cookie=0x7001;f.family=C3_SCHED_ADV;
+ {c3_sched_key_t adv;uint8_t adv_raw[36];memcpy(adv_raw,f.base.x.raw,36);put(adv_raw+4,16);
+  assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_ADV,f.cookie,adv_raw,36,0,0,2,&adv));
+  assert(c3_sched_engine_cancel(&f.base.x.e,adv));}
+ put(f.candidate+4,32);f.candidate[22]=10;
+ f.base.x.nested_insert=insert_nested;f.base.x.nested_context=&f;
+ assert(c3_sched_engine_cancel_step(&f.base.x.e,&f.base.x.driver)==C3_ENGINE_CANCELED);
+ assert(!f.base.x.e.fault&&!f.service.uncertain&&!f.base.x.e.bridge.calendar.dispatch_open);
+ assert(f.base.x.e.bridge.calendar.count==2&&f.service.retry.reinserted==1u&&c3_sched_engine_valid(&f.base.x.e));
  insert_init(&f);insert_victim(&f,0);
  {c3_sched_key_t active;uint8_t raw[36];memcpy(raw,f.base.x.raw,36);
   assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_ACL,1,raw,36,0,0,2,&active));}
@@ -1019,14 +1042,21 @@ static void insert_service_scan_policy_tests(void)
  assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x8100,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
  assert(f.service.admitted.id&&f.base.x.e.bridge.calendar.count==1&&!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
 
- /* 2. Higher-priority scan overlapping pending ADV refuses cleanly (out==1), ADV untouched, no fault */
+ /* 2. Higher-priority NO_ASAP scan overlapping pending ADV refuses cleanly (out==1);
+  * ASAP scan slides cleanly past ADV without displacing it (out==0). */
  insert_init(&f);
  {uint8_t adv[36];memcpy(adv,f.candidate,36);put(adv+4,32);adv[22]=1;
   c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_ADV,0x7000,adv,36,0,0,2,&k));}
- put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x00;f.candidate[22]=255;out=99;
  assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x8101,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==1);
  assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==1&&f.base.x.e.records[0].admission.producer_cookie==0x7000);
  assert(get(f.candidate+4)==32&&!f.writes&&!strcmp(f.trace,"P"));
+
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ f.cookie=0x8101;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,f.cookie,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==2&&f.service.translated.policy.displaced_mask==0);
+ assert(f.base.x.e.records[0].admission.producer_cookie==0x7000&&get(f.candidate+4)>32);
 
  /* 3. Deadline ACL event reclaims conflicting higher-priority pending scan */
  insert_init(&f);
@@ -1083,14 +1113,21 @@ static void insert_service_bis_coex_tests(void)
  assert(f.base.x.e.bridge.calendar.count==1&&f.base.x.e.bridge.calendar.cancel_count==1);
  assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
 
- /* 4. Higher-priority scan overlapping pending BIS refuses cleanly without faulting */
+ /* 4. Higher-priority NO_ASAP scan overlapping pending BIS refuses cleanly without faulting;
+  * ASAP scan slides cleanly past pending BIS without displacing it. */
  insert_init(&f);
  {uint8_t bis[36];memcpy(bis,f.candidate,36);put(bis+4,32);bis[22]=1;
   c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_BIS,0x9107,bis,36,0,0,2,&k));}
- put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x00;f.candidate[22]=255;out=99;
  assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x9108,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==1);
  assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==1&&f.base.x.e.records[0].admission.producer_cookie==0x9107);
  assert(get(f.candidate+4)==32&&!f.writes&&!strcmp(f.trace,"P"));
+
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ f.cookie=0x9108;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,f.cookie,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==2&&f.service.translated.policy.displaced_mask==0);
+ assert(f.base.x.e.records[0].admission.producer_cookie==0x9107&&get(f.candidate+4)>32);
 }
 
 int main(void)

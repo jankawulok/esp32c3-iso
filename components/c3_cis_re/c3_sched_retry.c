@@ -35,18 +35,22 @@ C3_SCHED_RT c3_sched_retry_status_t  c3_sched_retry_apply(c3_sched_bridge_t *b,c
  const void *regions[]={b,m,out,w};size_t sizes[]={sizeof *b,n*sizeof *m,sizeof *out,sizeof *w};
  for(unsigned i=0;i<4;i++)for(unsigned j=0;j<i;j++)if(overlap(regions[i],sizes[i],regions[j],sizes[j]))return C3_SCHED_RETRY_INVALID;
  if(!c3_sched_bridge_valid(b)||inserted.generation!=b->events.generation||
- b->calendar.dispatch_open||b->calendar.callback_pending||b->calendar.revision==UINT32_MAX)return C3_SCHED_RETRY_INVALID;
+    (b->calendar.dispatch_open!=b->calendar.callback_pending)||
+    (b->calendar.dispatch_open&&b->calendar.dispatch_remaining>b->calendar.cancel_count)||
+    b->calendar.revision==UINT32_MAX)return C3_SCHED_RETRY_INVALID;
+ unsigned keep=b->calendar.dispatch_open?b->calendar.dispatch_remaining:0u;
  unsigned base=0;while(base<b->calendar.count&&b->calendar.pending[base].id!=inserted.id)base++;
- if(base==b->calendar.count||n!=(unsigned)b->calendar.count-base+b->calendar.cancel_count)return C3_SCHED_RETRY_INVALID;
+ if(base==b->calendar.count||n!=(unsigned)b->calendar.count-base+(b->calendar.cancel_count-keep))return C3_SCHED_RETRY_INVALID;
  for(unsigned i=0;i<n;i++)for(unsigned j=0;j<i;j++)if(keyeq(m[i].key,m[j].key))return C3_SCHED_RETRY_INVALID;
- w->bridge=*b;unsigned pc=b->calendar.count-base,dc=b->calendar.cancel_count;
+ w->bridge=*b;unsigned pc=b->calendar.count-base,dc=b->calendar.cancel_count-keep;
  for(unsigned i=0;i<pc;i++)if(!fill(&w->bridge,&b->calendar.pending[base+i],m,n,&w->pending[i]))return C3_SCHED_RETRY_INVALID;
- for(unsigned i=0;i<dc;i++)if(!fill(&w->bridge,&b->calendar.canceled[i],m,n,&w->deferred[i]))return C3_SCHED_RETRY_INVALID;
+ for(unsigned i=0;i<dc;i++)if(!fill(&w->bridge,&b->calendar.canceled[keep+i],m,n,&w->deferred[i]))return C3_SCHED_RETRY_INVALID;
  if(!c3_iso_shadow_retry_build(w->pending,pc,w->deferred,dc,&w->pass,w->blockers))return C3_SCHED_RETRY_INVALID;
  c3_iso_shadow_calendar_t *c=&w->bridge.calendar;
- c->count=(uint8_t)(base+w->pass.pending_count);c->cancel_count=w->pass.deferred_count;
+ c->count=(uint8_t)(base+w->pass.pending_count);c->cancel_count=(uint8_t)(keep+w->pass.deferred_count);
  for(unsigned i=0;i<w->pass.pending_count;i++)c->pending[base+i]=w->pass.pending[i].node;
- for(unsigned i=0;i<w->pass.deferred_count;i++)c->canceled[i]=w->pass.deferred[i].node;
+ for(unsigned i=0;i<w->pass.deferred_count;i++)c->canceled[keep+i]=w->pass.deferred[i].node;
+ for(unsigned i=c->cancel_count;i<b->calendar.cancel_count;i++)c->canceled[i]=(c3_iso_shadow_node_t){0};
  /* Reject any insertion before the preserved prefix that would invalidate its
   * ordering. The underlying pass only knows the inserted-node suffix. */
  for(unsigned i=1;i<c->count;i++) {

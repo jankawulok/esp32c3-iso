@@ -1717,6 +1717,26 @@ option(C3_CIS_RE_SCHED_ROUTE_HANDOFF "Unqualified explicit frozen-task IP table 
 if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ENTRY_CATALOG))
     message(FATAL_ERROR "Route handoff requires C3 and all native entry groups")
 endif()
+if(C3_CIS_RE_SCHED_ROUTE_HANDOFF)
+    set_source_files_properties(
+        "c3_iso_scheduler.c"
+        "c3_iso_arbiter_shadow.c"
+        "c3_sched_bridge.c"
+        "c3_sched_engine.c"
+        "c3_sched_engine_native.c"
+        "c3_sched_publication.c"
+        "c3_sched_aux_publication.c"
+        "c3_sched_dispatch.c"
+        "c3_sched_insert_service.c"
+        "c3_sched_runtime.c"
+        "c3_sched_runtime_native.c"
+        "c3_sched_program_capture.c"
+        "c3_sched_program_guard.c"
+        "c3_sched_program_observe.c"
+        "c3_sched_program_finish.c"
+        PROPERTIES COMPILE_OPTIONS "-O2"
+    )
+endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
 
 

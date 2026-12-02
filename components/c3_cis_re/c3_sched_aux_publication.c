@@ -11,8 +11,17 @@ static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
  }
  const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
 }
-static C3_SCHED_RT bool image_equal(const c3_sched_aux_image_t *a,const c3_sched_aux_image_t *b)
-{return equal(a->alarm,b->alarm,8)&&equal(a->plan,b->plan,8)&&equal(a->slice,b->slice,96)&&equal(a->params,b->params,8)&&a->msb==b->msb&&a->conflict==b->conflict;}
+static C3_SCHED_RT bool aux_image_matches(const c3_sched_aux_image_t *actual,const c3_sched_aux_image_t *expected)
+{
+ /* r_lld_scan_try_sched_eco temporarily overrides sch_slice_params[4..5] to 0x09c4
+  * (2500 hus) while invoking r_lld_scan_try_sched_hack -> slice_bg_remove(0). */
+ const bool params45_ok=(actual->params[4]==expected->params[4]&&actual->params[5]==expected->params[5])||
+  (actual->params[4]==0xc4u&&actual->params[5]==0x09u);
+ return equal(actual->alarm,expected->alarm,8)&&equal(actual->plan,expected->plan,8)&&
+  equal(actual->slice,expected->slice,96)&&equal(actual->params,expected->params,4)&&
+  params45_ok&&actual->params[6]==expected->params[6]&&actual->params[7]==expected->params[7]&&
+  actual->msb==expected->msb&&actual->conflict==expected->conflict;
+}
 static C3_SCHED_RT void put(uint8_t *p,uint32_t v)
 {for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
 static C3_SCHED_RT void half(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -168,7 +177,7 @@ C3_SCHED_RT bool c3_sched_aux_sync(c3_sched_aux_publication_t *s,c3_sched_engine
     s->plan.hs_epoch==e->hs_owner.epoch&&s->plan.hus_epoch==e->hus_owner.epoch&&
     s->plan.after.msb==(e->plans.time_msb?1:0)&&s->plan.after.conflict==s->conflict) {
   if(!current_light(e,&s->plan)||!driver.read(driver.context,&s->image,s->sources,C3_SCHED_AUX_NODES,&count)||
-     !image_equal(&s->image,&s->expected)||count!=s->plan.count)return fault(s,e);
+     !aux_image_matches(&s->image,&s->expected)||count!=s->plan.count)return fault(s,e);
   for(unsigned i=0;i<count;i++) {
    int at=find(&s->plan,s->sources[i].kind,s->sources[i].id);
    if(at<0||s->sources[i].cookie!=s->plan.nodes[at].source.cookie||!equal(s->sources[i].raw,s->plan.nodes[at].after,size(s->sources[i].kind)))return fault(s,e);
@@ -177,7 +186,7 @@ C3_SCHED_RT bool c3_sched_aux_sync(c3_sched_aux_publication_t *s,c3_sched_engine
   s->commits++;s->busy=false;return true;
  }
  if(!driver.read(driver.context,&s->image,s->sources,C3_SCHED_AUX_NODES,&count)||
-    !image_equal(&s->image,&s->expected)||
+    !aux_image_matches(&s->image,&s->expected)||
     !c3_sched_aux_build(e,&s->image,s->sources,count,s->conflict,&s->plan)||!driver.write(driver.context,&s->plan)||
     !driver.read(driver.context,&s->image,s->sources,C3_SCHED_AUX_NODES,&count)||count!=s->plan.count||!c3_sched_aux_valid(e,&s->plan)||
     !equal(s->image.alarm,s->plan.after.alarm,8)||!equal(s->image.plan,s->plan.after.plan,8)||

@@ -9,6 +9,15 @@ static C3_SCHED_RT bool  timing_equal(const c3_iso_sched_request_t *a,const c3_i
  a->token==b->token&&a->bis==b->bis&&a->copy==b->copy&&a->priority==b->priority;}
 static C3_SCHED_RT c3_sched_engine_record_t * record(c3_sched_engine_t *e,c3_sched_key_t k)
 {for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++)if(e->records[i].used&&keyeq(e->records[i].admission.key,k))return &e->records[i];return NULL;}
+static C3_SCHED_RT const c3_sched_event_t *find_bridge_event(const c3_sched_bridge_t *b,c3_sched_key_t k)
+{
+ if(k.generation!=b->events.generation||!k.id)return NULL;
+ for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++) {
+  const c3_sched_event_t *ev=&b->events.events[i];
+  if(ev->used&&ev->key.id==k.id)return ev;
+ }
+ return NULL;
+}
 C3_SCHED_RT bool  c3_sched_engine_valid(const c3_sched_engine_t *e)
 {
  c3_sched_slice_result_t slice;
@@ -30,17 +39,18 @@ C3_SCHED_RT bool  c3_sched_engine_valid(const c3_sched_engine_t *e)
  for(unsigned i=0;i<C3_ISO_SCHED_CAPACITY;i++) {
   if(e->bridge.events.events[i].used)ne++;
   if(!e->records[i].used)continue;
-  nr++;const c3_sched_native_admission_t *a=&e->records[i].admission;c3_sched_event_t v;
-  if(!c3_sched_bridge_lookup(&e->bridge,a->key,&v)||v.producer_cookie!=a->producer_cookie||v.family!=a->family||
-     !timing_equal(&v.timing,&e->records[i].current))return false;
+  nr++;const c3_sched_native_admission_t *a=&e->records[i].admission;
+  const c3_sched_event_t *v=find_bridge_event(&e->bridge,a->key);
+  if(!v||v->producer_cookie!=a->producer_cookie||v->family!=a->family||
+     !timing_equal(&v->timing,&e->records[i].current))return false;
   for(unsigned j=0;j<i;j++)if(e->records[j].used&&keyeq(e->records[j].admission.key,a->key))return false;
  }
  if(nr!=ne)return false;
  for(unsigned i=0;i<C3_SCHED_PROGRAM_SLOTS;i++) {
   if((e->frame_claimed&(1u<<i))&&!e->programmer.slots[i].used)return false;
   if(!e->programmer.slots[i].used)continue;
-  c3_sched_event_t v;
-  if(!c3_sched_bridge_lookup(&e->bridge,e->programmer.slots[i].key,&v)||!(v.owners&C3_SCHED_OWNER_PROGRAMMER))return false;
+  const c3_sched_event_t *v=find_bridge_event(&e->bridge,e->programmer.slots[i].key);
+  if(!v||!(v->owners&C3_SCHED_OWNER_PROGRAMMER))return false;
  }
  return true;
 }
@@ -319,15 +329,18 @@ C3_SCHED_RT c3_sched_retry_status_t  c3_sched_engine_retry(c3_sched_engine_t *e,
  c3_sched_retry_evidence_t proof,c3_sched_retry_result_t *out)
 {
  if(proof!=C3_SCHED_RETRY_PASS_ROM_REV3)return C3_SCHED_RETRY_UNSUPPORTED;
- if(!ready(e)||(e->dispatch_busy&&!e->frame.live&&!e->bridge.calendar.start_callback_pending&&!e->alarms.callback_live)||
+ if(!ready(e)||(e->dispatch_busy&&!e->frame.live&&!e->bridge.calendar.start_callback_pending&&
+    !e->bridge.calendar.callback_pending&&!e->alarms.callback_live)||
  e->hus_command.busy||e->hs_command.busy||!out||
  overlap(e,sizeof *e,out,sizeof *out))return C3_SCHED_RETRY_INVALID;
  unsigned base=0,n=0;
  while(base<e->bridge.calendar.count&&e->bridge.calendar.pending[base].id!=inserted.id)base++;
  if(inserted.generation!=e->bridge.events.generation||base==e->bridge.calendar.count)return C3_SCHED_RETRY_INVALID;
- unsigned pc=e->bridge.calendar.count-base,dc=e->bridge.calendar.cancel_count;
+ unsigned keep=e->bridge.calendar.dispatch_open?e->bridge.calendar.dispatch_remaining:0u;
+ if(keep>e->bridge.calendar.cancel_count)return C3_SCHED_RETRY_INVALID;
+ unsigned pc=e->bridge.calendar.count-base,dc=e->bridge.calendar.cancel_count-keep;
  for(unsigned i=0;i<pc+dc;i++) {
-  uint32_t id=i<pc?e->bridge.calendar.pending[base+i].id:e->bridge.calendar.canceled[i-pc].id;
+  uint32_t id=i<pc?e->bridge.calendar.pending[base+i].id:e->bridge.calendar.canceled[keep+(i-pc)].id;
   c3_sched_key_t k={e->bridge.events.generation,id};c3_sched_engine_record_t *r=record(e,k);
   if(!r)return C3_SCHED_RETRY_INVALID;
   e->retry_metadata[n++]=(c3_sched_retry_metadata_t){k,r->retry_options,r->admission.submitted.latest_coarse_raw};

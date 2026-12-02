@@ -65,7 +65,7 @@ static uint8_t s_saved_vol = CONFIG_AURACAST_SPEAKER_INITIAL_VOLUME;
 static bool s_saved_muted = false;
 
 static StaticTask_t s_ctrl_tcb;
-static StackType_t s_ctrl_stack[3584 / sizeof(StackType_t)];
+static StackType_t s_ctrl_stack[2560 / sizeof(StackType_t)];
 
 static void nvs_load_volume(uint8_t *out_vol, bool *out_muted)
 {
@@ -386,10 +386,12 @@ static void on_acl_disconnected(void)
 static void on_nimble_sync(void)
 {
     atomic_store(&s_host_synced, true);
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
     c3_le_audio_peripheral_on_host_sync();
     portENTER_CRITICAL(&s_ctrl_lock);
     speaker_control_on_acl_disconnected(&s_ctrl, esp_timer_get_time());
     portEXIT_CRITICAL(&s_ctrl_lock);
+#endif
 }
 
 static void nimble_host_task(void *context)
@@ -634,13 +636,6 @@ void app_main(void)
 #endif
 
     ESP_ERROR_CHECK(nimble_port_init());
-#if AURACAST_SPEAKER_REPLACEMENT_SCHED
-    if (!speaker_sched_install()) {
-        ESP_LOGE(TAG, "Replacement scheduler install failed; aborting startup");
-        return;
-    }
-    c3_bt_probe_start();
-#endif
     const c3_le_audio_peripheral_config_t periph_cfg = {
         .device_name = CONFIG_AURACAST_SPEAKER_DEVICE_NAME,
         .initial_volume = init_vol,
@@ -657,6 +652,26 @@ void app_main(void)
 
     ble_hs_cfg.sync_cb = on_nimble_sync;
     nimble_port_freertos_init(nimble_host_task);
+
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    for (unsigned i = 0u; i < 500u && !atomic_load(&s_host_synced); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10u));
+    }
+    if (!atomic_load(&s_host_synced)) {
+        ESP_LOGE(TAG, "NimBLE host sync timeout; aborting replacement scheduler install");
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50u));
+    if (!speaker_sched_install()) {
+        ESP_LOGE(TAG, "Replacement scheduler install failed; aborting startup");
+        return;
+    }
+    c3_bt_probe_start();
+    c3_le_audio_peripheral_on_host_sync();
+    portENTER_CRITICAL(&s_ctrl_lock);
+    speaker_control_on_acl_disconnected(&s_ctrl, esp_timer_get_time());
+    portEXIT_CRITICAL(&s_ctrl_lock);
+#endif
 
     if (!xTaskCreateStatic(control_task, "auracast_ctrl",
                            sizeof(s_ctrl_stack) / sizeof(StackType_t),

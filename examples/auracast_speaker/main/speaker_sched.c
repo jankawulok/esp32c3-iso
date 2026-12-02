@@ -16,6 +16,7 @@
 #include "c3_sync_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,7 +35,7 @@ extern uintptr_t *r_ip_funcs_p;
 
 static const char *TAG = "speaker_sched";
 
-#define MODE_B_RX_RING_SLOTS    16u
+#define MODE_B_RX_RING_SLOTS    8u
 #define MODE_B_MAX_FRAME_BYTES  SPEAKER_PAIR_MAX_BYTES
 #define MODE_B_MAX_ENC_PLAIN    (MODE_B_MAX_FRAME_BYTES - 4u)
 #define MODE_B_BAD_CODE_FAILS   10u
@@ -68,7 +69,6 @@ typedef struct {
 
 /* Fixed static storage in .dram0.bss (avoids bloating .data or DRAM limit). */
 static c3_sched_owner_t s_sched_owner;
-static c3_sched_route_capture_t s_scratch_routes;
 static c3_sched_owner_idle_receipt_t s_scratch_receipt;
 
 static StaticTask_t s_bis_tcb;
@@ -81,11 +81,16 @@ static atomic_bool s_bis_stop_req = false;
 static atomic_bool s_stream_bound = false;
 static atomic_uint s_frame_bytes_cap = 0u;
 
-static mode_b_rx_item_t s_rx_ring[MODE_B_RX_RING_SLOTS];
 static atomic_uint s_rx_head;
 static atomic_uint s_rx_tail;
 
-static speaker_stream_pair_t s_pair_window;
+static union {
+    c3_sched_route_capture_t scratch_routes;
+    struct {
+        mode_b_rx_item_t rx_ring[MODE_B_RX_RING_SLOTS];
+        speaker_stream_pair_t pair_window;
+    } stream;
+} s_sched_mem;
 
 static unsigned IRAM_ATTR speaker_sched_finish_begin(void *ctx, c3_sched_finish_kind_t kind)
 {
@@ -122,7 +127,7 @@ bool speaker_sched_install(void)
 
     bool idle_ok = false;
     for (unsigned attempt = 0u; attempt < 25u; ++attempt) {
-        if (c3_sched_owner_capture_idle(&s_scratch_routes, &s_scratch_receipt, true)) {
+        if (c3_sched_owner_capture_idle(&s_sched_mem.scratch_routes, &s_scratch_receipt, true)) {
             idle_ok = true;
             break;
         }
@@ -150,14 +155,15 @@ bool speaker_sched_install(void)
     cfg.finish.begin = speaker_sched_finish_begin;
     cfg.finish.end = speaker_sched_finish_end;
 
-    const bool prepared = c3_sched_owner_prepare(&s_sched_owner, &s_scratch_routes, &cfg);
+    const bool prepared = c3_sched_owner_prepare(&s_sched_owner, &s_sched_mem.scratch_routes, &cfg);
     const bool installed = prepared && c3_sched_owner_install(&s_sched_owner);
     ESP_LOGI(TAG,
-             "install prepared=%d installed=%d live_ok=%d table=%08lx->%08lx step=%u/%u",
+             "install prepared=%d installed=%d live_ok=%d table=%08lx->%08lx step=%u/%u free_heap=%lu",
              prepared, installed, s_sched_owner.live_table_verified,
              (unsigned long)s_sched_owner.baseline_copy.ip_table, (unsigned long)r_ip_funcs_p,
              (unsigned)s_sched_owner.bootstrap.step_started,
-             (unsigned)s_sched_owner.bootstrap.step_completed);
+             (unsigned)s_sched_owner.bootstrap.step_completed,
+             (unsigned long)esp_get_free_heap_size());
     return installed && s_sched_owner.live_table_verified;
 }
 
@@ -240,7 +246,7 @@ static bool mode_b_rx_sink(uint8_t bis,
     if ((w - r) >= MODE_B_RX_RING_SLOTS) {
         return true; /* Drop cleanly on backpressure without faulting the controller lease. */
     }
-    mode_b_rx_item_t *item = &s_rx_ring[w % MODE_B_RX_RING_SLOTS];
+    mode_b_rx_item_t *item = &s_sched_mem.stream.rx_ring[w % MODE_B_RX_RING_SLOTS];
     item->counter = counter & SPEAKER_PAIR_MASK;
     item->bis = bis;
     item->length = (uint16_t)length;
@@ -255,8 +261,8 @@ static void drain_rx_ring_and_flush(int64_t now_us)
 {
     unsigned r = atomic_load_explicit(&s_rx_tail, memory_order_relaxed);
     while (r != atomic_load_explicit(&s_rx_head, memory_order_acquire)) {
-        const mode_b_rx_item_t *item = &s_rx_ring[r % MODE_B_RX_RING_SLOTS];
-        speaker_stream_pair_offer(&s_pair_window,
+        const mode_b_rx_item_t *item = &s_sched_mem.stream.rx_ring[r % MODE_B_RX_RING_SLOTS];
+        speaker_stream_pair_offer(&s_sched_mem.stream.pair_window,
                                   item->bis,
                                   item->counter,
                                   item->length ? item->data : NULL,
@@ -266,7 +272,7 @@ static void drain_rx_ring_and_flush(int64_t now_us)
                                   audio_output_deliver);
         atomic_store_explicit(&s_rx_tail, ++r, memory_order_release);
     }
-    speaker_stream_pair_flush(&s_pair_window,
+    speaker_stream_pair_flush(&s_sched_mem.stream.pair_window,
                               now_us,
                               audio_output_can_deliver,
                               audio_output_deliver);
@@ -435,7 +441,7 @@ static void mode_b_bis_worker(void *arg)
 
         atomic_store_explicit(&s_rx_head, 0u, memory_order_relaxed);
         atomic_store_explicit(&s_rx_tail, 0u, memory_order_relaxed);
-        speaker_stream_pair_reset(&s_pair_window, stream_channels, single_bis, sdu_bytes);
+        speaker_stream_pair_reset(&s_sched_mem.stream.pair_window, stream_channels, single_bis, sdu_bytes);
         atomic_store_explicit(&s_frame_bytes_cap, sdu_bytes, memory_order_release);
 
         if (!atomic_load_explicit(&s_stream_bound, memory_order_acquire)) {

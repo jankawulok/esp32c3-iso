@@ -32,7 +32,16 @@ static C3_SCHED_RT bool range(const void *p,size_t n)
 static C3_SCHED_RT bool overlap(const void *a,size_t an,const void *b,size_t bn)
 {uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;return x<=y?y-x<an:x-y<bn;}
 static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
-{const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;}
+{
+ if(!(((uintptr_t)a|(uintptr_t)b)&3u)) {
+  const uint32_t *wa=a,*wb=b;size_t words=n/4u,tail=n&3u;
+  for(size_t i=0;i<words;i++)if(wa[i]!=wb[i])return false;
+  const uint8_t *xa=(const uint8_t *)a+(n-tail),*xb=(const uint8_t *)b+(n-tail);
+  for(size_t i=0;i<tail;i++)if(xa[i]!=xb[i])return false;
+  return true;
+ }
+ const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
+}
 static C3_SCHED_RT void copy(void *to,const void *from,size_t n)
 {uint8_t *x=to;const volatile uint8_t *y=from;for(size_t i=0;i<n;i++)x[i]=y[i];}
 static C3_SCHED_RT bool executable(uintptr_t p)
