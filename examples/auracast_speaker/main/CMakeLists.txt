@@ -8,7 +8,7 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "speaker_control.c" "audio_output.c"
+    SRCS "main.c" "speaker_control.c" "audio_output.c" "speaker_sched.c"
     INCLUDE_DIRS "."
     REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash
 )
@@ -17,4 +17,10 @@ if(C3_AURACAST_TWO_BIS)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_CHANNELS=2)
 else()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_CHANNELS=1)
+endif()
+
+if(C3_AURACAST_REPLACEMENT_SCHED)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_REPLACEMENT_SCHED=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AURACAST_SPEAKER_REPLACEMENT_SCHED=0)
 endif()

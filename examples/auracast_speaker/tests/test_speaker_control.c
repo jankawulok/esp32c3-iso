@@ -109,10 +109,72 @@ static void test_encrypted_bcode_flow(void)
     assert(memcmp(dec.bcode, snap.bcode, 16u) == 0);
 }
 
+static void test_concurrent_acl_bis_mode(void)
+{
+    speaker_control_t ctrl;
+    speaker_control_init(&ctrl, true, true, 2u, 1000LL);
+    speaker_control_set_concurrent_acl_bis(&ctrl, true);
+
+    speaker_control_on_acl_connected(&ctrl);
+    assert(ctrl.acl_connected);
+    assert(speaker_control_poll(&ctrl, true, 1000LL + SPEAKER_AUTO_SCAN_US) == SPEAKER_POLL_NONE);
+
+    c3_le_audio_bass_slot_t snap = {
+        .occupied = true,
+        .src_id = 3u,
+        .addr_type = 0u,
+        .addr = {0x10u, 0x20u, 0x30u, 0x40u, 0x50u, 0x60u},
+        .adv_sid = 1u,
+        .broadcast_id = 0x123456u,
+        .pa_sync_req = 2u,
+        .bis_sync_req = C3_LE_AUDIO_BASS_NO_PREF,
+    };
+    bool req_stop = false;
+    speaker_control_on_bass_action(
+        &ctrl, C3_LE_AUDIO_BASS_ACTION_SYNC_REQUESTED, 0u, &snap, 2000000LL, &req_stop);
+    assert(req_stop);
+    assert(speaker_control_poll(&ctrl, true, 2100000LL) == SPEAKER_POLL_NONE);
+    /* Mode B starts BIS directly after grace period without disconnecting ACL */
+    assert(speaker_control_poll(&ctrl, true, 2000000LL + SPEAKER_BASS_GRACE_US) ==
+           SPEAKER_POLL_START_BASS_BIS);
+    assert(ctrl.acl_connected);
+    speaker_control_mark_bass_started(&ctrl, 0x03u);
+
+    speaker_big_decision_t dec;
+    speaker_control_resolve_biginfo(&ctrl, 2u, false, &dec);
+    assert(dec.action == SPEAKER_BIG_SYNC && dec.num_bis == 2u && dec.bis_bitfield == 0x03u);
+
+    /* Encrypted broadcast without Broadcast_Code preserves slot for BCODE_UPDATED over live ACL */
+    speaker_control_resolve_biginfo(&ctrl, 2u, true, &dec);
+    assert(dec.action == SPEAKER_BIG_NEED_BCODE && ctrl.waiting_bcode);
+    bool clear_bass = true;
+    uint8_t slot = 99u;
+    speaker_control_on_session_complete(&ctrl, 3000000LL, &clear_bass, &slot);
+    assert(!clear_bass && slot == 0u);
+    assert(ctrl.acl_connected);
+
+    snap.has_bcode = true;
+    memset(snap.bcode, 0xA5, sizeof(snap.bcode));
+    speaker_control_on_bass_action(
+        &ctrl, C3_LE_AUDIO_BASS_ACTION_BCODE_UPDATED, 0u, &snap, 3500000LL, &req_stop);
+    assert(!ctrl.waiting_bcode && ctrl.bass_pending);
+    assert(speaker_control_poll(&ctrl, true, 3500000LL + SPEAKER_BASS_GRACE_US) ==
+           SPEAKER_POLL_START_BASS_BIS);
+    assert(ctrl.acl_connected);
+    speaker_control_mark_bass_started(&ctrl, 0x03u);
+
+    speaker_control_on_bass_action(
+        &ctrl, C3_LE_AUDIO_BASS_ACTION_STOP_REQUESTED, 0u, &snap, 4000000LL, &req_stop);
+    assert(req_stop);
+    assert(!ctrl.bass_session_active);
+    assert(ctrl.acl_connected);
+}
+
 int main(void)
 {
     test_bass_handoff_and_dynamic_bis();
     test_encrypted_bcode_flow();
+    test_concurrent_acl_bis_mode();
     puts("Auracast speaker control state machine (BASS, BIS resolve, BCODE): PASS");
     return 0;
 }

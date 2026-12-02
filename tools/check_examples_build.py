@@ -13,6 +13,7 @@ repo = Path(__file__).resolve().parent.parent
 BUILDS = [
     ("auracast_speaker_mono", "examples/auracast_speaker", []),
     ("auracast_speaker_dual", "examples/auracast_speaker", ["-DC3_AURACAST_TWO_BIS=ON"]),
+    ("auracast_speaker_sched", "examples/auracast_speaker", ["-DC3_AURACAST_REPLACEMENT_SCHED=ON"]),
     ("auracast_speaker_payload", "examples/auracast_speaker", ["-DC3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON"]),
     ("iso_receiver_default", "examples/iso_receiver", []),
     ("iso_receiver_bap", "examples/iso_receiver", ["-DC3_ISO_RECEIVER_BAP_STREAMS=ON"]),
@@ -48,6 +49,7 @@ def main() -> int:
                     str(proj_dir),
                     "-B",
                     build_dir,
+                    f"-DSDKCONFIG={Path(build_dir) / 'sdkconfig'}",
                     "-DIDF_TARGET=esp32c3",
                     *cmake_args,
                     "build",

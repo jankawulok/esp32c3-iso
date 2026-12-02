@@ -41,6 +41,7 @@ typedef bool (*c3_acl_stream_sink_t)(uint8_t bis,uint64_t counter,
     const uint8_t *data,unsigned length,void *context);
 bool c3_acl_controller_stream_bind(c3_acl_stream_sink_t,void *);
 bool c3_acl_controller_stream_stopping(void);
+void c3_acl_controller_stream_request_stop(void);
 /* Owner-only timer teardown when no native RX has been published. */
 bool c3_acl_controller_stream_cancel_idle(void);
 void c3_acl_controller_stream_finish(bool clean);
@@ -80,7 +81,7 @@ bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *,c3_iso_sched_
 bool c3_acl_controller_rx_pair_skip_tail(void);
 #endif
 
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY || C3_CIS_RE_STANDALONE_STREAM
 /* No native program or live RX context; permits dropping a never-inserted plan. */
 bool c3_acl_controller_rx_unpublished(void);
 #endif

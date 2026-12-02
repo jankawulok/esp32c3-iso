@@ -29,6 +29,7 @@ typedef struct {
 typedef struct {
     bool auto_scan_enabled;
     bool auto_disconnect_enabled;
+    bool concurrent_acl_bis;
     uint8_t max_channels;
     bool acl_connected;
     bool waiting_bcode;
@@ -53,6 +54,7 @@ void speaker_control_init(speaker_control_t *ctrl,
                           bool auto_disconnect_enabled,
                           uint8_t max_channels,
                           int64_t now_us);
+void speaker_control_set_concurrent_acl_bis(speaker_control_t *ctrl, bool enabled);
 void speaker_control_on_acl_connected(speaker_control_t *ctrl);
 void speaker_control_on_acl_disconnected(speaker_control_t *ctrl, int64_t now_us);
 void speaker_control_on_bass_action(speaker_control_t *ctrl,

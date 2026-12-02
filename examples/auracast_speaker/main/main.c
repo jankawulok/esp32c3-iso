@@ -1,13 +1,19 @@
 #include "audio_output.h"
 #include "speaker_control.h"
+#include "speaker_sched.h"
 
 #include "c3_bis_owner_task.h"
 #include "c3_bis_receiver.h"
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+#include "c3_bt_probe.h"
+#endif
 #include "c3_le_audio_gatt.h"
 #include "c3_le_audio_peripheral.h"
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
 #include "c3_native_receiver_owner.h"
 #include "c3_native_receiver_stream.h"
 #include "esp_ble_iso_common_api.h"
+#endif
 
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
@@ -32,6 +38,7 @@ static const char *TAG = "auracast_speaker";
 #define NVS_VOLUME_NAMESPACE        "auracast"
 
 static c3_bis_acquisition_t s_acquisition;
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
 static c3_native_receiver_owner_t s_owner;
 static c3_native_receiver_stream_t s_stream;
 static esp_ble_iso_big_t *s_big;
@@ -39,14 +46,20 @@ static esp_ble_iso_chan_t s_channels[AURACAST_SPEAKER_CHANNELS];
 #if AURACAST_SPEAKER_CHANNELS == 2
 static c3_bis_dual_t s_dual_storage;
 #endif
+#else
+static atomic_uint_fast16_t s_acl_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static atomic_int_fast64_t s_acl_conn_since_us = 0;
+#endif
 
 static portMUX_TYPE s_ctrl_lock = portMUX_INITIALIZER_UNLOCKED;
 static speaker_control_t s_ctrl;
 
+static atomic_bool s_host_synced = false;
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
 static atomic_int s_path_status = ESP_OK;
 static atomic_int s_api_error = ESP_OK;
-static atomic_bool s_host_synced = false;
 static atomic_bool s_bcode_notify_pending = false;
+#endif
 static atomic_bool s_vol_dirty = false;
 static uint8_t s_saved_vol = CONFIG_AURACAST_SPEAKER_INITIAL_VOLUME;
 static bool s_saved_muted = false;
@@ -82,6 +95,7 @@ static void nvs_save_volume(uint8_t vol, bool muted)
     nvs_close(h);
 }
 
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
 static void iso_recv(esp_ble_iso_chan_t *channel,
                      const esp_ble_iso_recv_info_t *info,
                      const uint8_t *payload,
@@ -307,6 +321,7 @@ static bool owner_entry(void *context)
              s_owner.path_rc, s_owner.retire_rc);
     return clean;
 }
+#endif /* !AURACAST_SPEAKER_REPLACEMENT_SCHED */
 
 static void on_vcs_changed(uint8_t volume, bool muted)
 {
@@ -325,7 +340,11 @@ static void on_bass_action(c3_le_audio_bass_action_t action,
     portEXIT_CRITICAL(&s_ctrl_lock);
 
     if (req_stop) {
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+        speaker_sched_bis_request_stop();
+#else
         (void)c3_bis_receiver_request_stop();
+#endif
     }
     if (action == C3_LE_AUDIO_BASS_ACTION_STOP_REQUESTED ||
         action == C3_LE_AUDIO_BASS_ACTION_SOURCE_REMOVED) {
@@ -339,15 +358,26 @@ static void on_bass_action(c3_le_audio_bass_action_t action,
 
 static void on_acl_connected(uint16_t conn_handle)
 {
-    (void)conn_handle;
     portENTER_CRITICAL(&s_ctrl_lock);
     speaker_control_on_acl_connected(&s_ctrl);
     portEXIT_CRITICAL(&s_ctrl_lock);
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    atomic_store(&s_acl_conn_since_us, esp_timer_get_time());
+    atomic_store(&s_acl_conn_handle, conn_handle);
+    c3_bt_probe_link_up(conn_handle);
+#else
+    (void)conn_handle;
     (void)c3_bis_receiver_request_stop();
+#endif
 }
 
 static void on_acl_disconnected(void)
 {
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    atomic_store(&s_acl_conn_handle, BLE_HS_CONN_HANDLE_NONE);
+    atomic_store(&s_acl_conn_since_us, 0);
+    c3_bt_probe_link_down();
+#endif
     portENTER_CRITICAL(&s_ctrl_lock);
     speaker_control_on_acl_disconnected(&s_ctrl, esp_timer_get_time());
     portEXIT_CRITICAL(&s_ctrl_lock);
@@ -376,6 +406,16 @@ static void start_bis_session(bool bass_targeted,
                               uint32_t bis_sync,
                               bool has_bcode)
 {
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    const c3_broadcast_source_t *target_src =
+        (bass_targeted && source) ? source : NULL;
+    if (!speaker_sched_bis_start(&s_acquisition, &s_ctrl_lock, &s_ctrl,
+                                 bass_targeted, slot, broadcast_id,
+                                 target_src, bis_sync, has_bcode)) {
+        ESP_LOGW(TAG, "Mode B BIS start deferred or unavailable (state=%u)",
+                 (unsigned)speaker_sched_bis_state_code());
+    }
+#else
     c3_le_audio_peripheral_set_adv_resume(false);
     c3_le_audio_peripheral_stop_adv();
 
@@ -422,12 +462,17 @@ static void start_bis_session(bool bass_targeted,
             has_bcode ? C3_LE_AUDIO_BASS_ENC_DECRYPTING : C3_LE_AUDIO_BASS_ENC_NONE,
             effective_bis);
     }
+#endif
 }
 
 static void control_task(void *context)
 {
     (void)context;
     int64_t next_log_us = 0;
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    uint8_t acl_upd_tries = 0u;
+    int64_t acl_upd_next_us = 0;
+#endif
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100u));
@@ -447,8 +492,41 @@ static void control_task(void *context)
         }
 
         int64_t now = esp_timer_get_time();
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+        uint16_t ch = (uint16_t)atomic_load(&s_acl_conn_handle);
+        if (ch == BLE_HS_CONN_HANDLE_NONE) {
+            acl_upd_tries = 0u;
+            acl_upd_next_us = 0;
+        } else if (acl_upd_tries < 3u) {
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(ch, &desc) == 0) {
+                if (desc.conn_itvl >= 160u && desc.conn_latency == 0u &&
+                    desc.supervision_timeout >= 400u) {
+                    acl_upd_tries = 3u;
+                } else {
+                    int64_t conn_since = atomic_load(&s_acl_conn_since_us);
+                    if (now >= conn_since + 1000000LL && now >= acl_upd_next_us) {
+                        struct ble_gap_upd_params upd = {
+                            .itvl_min = 160u,
+                            .itvl_max = 240u,
+                            .latency = 0u,
+                            .supervision_timeout = 400u,
+                        };
+                        (void)ble_gap_update_params(ch, &upd);
+                        ++acl_upd_tries;
+                        acl_upd_next_us = now + 2000000LL;
+                    }
+                }
+            }
+        }
+        const bool receiver_idle = speaker_sched_bis_is_idle();
+        const unsigned bis_state = speaker_sched_bis_state_code();
+#else
         c3_bis_receiver_status_t status;
         c3_bis_receiver_get_status(&status);
+        const bool receiver_idle = (status.state == C3_BIS_RECEIVER_IDLE);
+        const unsigned bis_state = (unsigned)status.state;
+#endif
 
         uint8_t slot = 0u;
         uint32_t bcast_id = 0u;
@@ -458,7 +536,7 @@ static void control_task(void *context)
 
         portENTER_CRITICAL(&s_ctrl_lock);
         speaker_poll_action_t act = speaker_control_poll(
-            &s_ctrl, status.state == C3_BIS_RECEIVER_IDLE, now);
+            &s_ctrl, receiver_idle, now);
         slot = s_ctrl.active_slot;
         bcast_id = s_ctrl.pending_broadcast_id;
         src = s_ctrl.pending_source;
@@ -485,12 +563,27 @@ static void control_task(void *context)
             bool muted = false;
             audio_output_get_stats(&valid, &plc, &errs);
             c3_le_audio_gatt_get_volume(&vol, &muted);
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+            uint32_t adv = 0u, aux_adv = 0u, scan = 0u, sync = 0u, con = 0u, bis = 0u;
+            bool sched_fault = false;
+            (void)speaker_sched_get_stats(&adv, &aux_adv, &scan, &sync, &con, &bis, &sched_fault);
+            ESP_LOGI(TAG,
+                     "acl=%u bis_state=%u frames_ok=%" PRIu32 " plc=%" PRIu32 " dec_err=%" PRIu32
+                     " vol=%u mute=%u sched adv=%" PRIu32 "/%" PRIu32 " scan=%" PRIu32
+                     " sync=%" PRIu32 " con=%" PRIu32 " bis=%" PRIu32 " fault=%u",
+                     (unsigned)c3_le_audio_peripheral_is_connected(),
+                     bis_state,
+                     valid, plc, errs,
+                     (unsigned)vol, (unsigned)muted,
+                     adv, aux_adv, scan, sync, con, bis, (unsigned)sched_fault);
+#else
             ESP_LOGI(TAG,
                      "acl=%u bis_state=%u frames_ok=%" PRIu32 " plc=%" PRIu32 " dec_err=%" PRIu32 " vol=%u mute=%u",
                      (unsigned)c3_le_audio_peripheral_is_connected(),
-                     (unsigned)status.state,
+                     bis_state,
                      valid, plc, errs,
                      (unsigned)vol, (unsigned)muted);
+#endif
         }
     }
 }
@@ -508,12 +601,14 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to initialize BIS acquisition");
         return;
     }
+#if !AURACAST_SPEAKER_REPLACEMENT_SCHED
     for (unsigned i = 0u; i < AURACAST_SPEAKER_CHANNELS; ++i) {
         s_channels[i] = (esp_ble_iso_chan_t){
             .qos = &s_iso_qos,
             .ops = &s_iso_ops,
         };
     }
+#endif
 
     uint8_t init_vol = (uint8_t)CONFIG_AURACAST_SPEAKER_INITIAL_VOLUME;
     bool init_muted = false;
@@ -534,8 +629,18 @@ void app_main(void)
 #endif
                          AURACAST_SPEAKER_CHANNELS,
                          0);
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    speaker_control_set_concurrent_acl_bis(&s_ctrl, true);
+#endif
 
     ESP_ERROR_CHECK(nimble_port_init());
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    if (!speaker_sched_install()) {
+        ESP_LOGE(TAG, "Replacement scheduler install failed; aborting startup");
+        return;
+    }
+    c3_bt_probe_start();
+#endif
     const c3_le_audio_peripheral_config_t periph_cfg = {
         .device_name = CONFIG_AURACAST_SPEAKER_DEVICE_NAME,
         .initial_volume = init_vol,

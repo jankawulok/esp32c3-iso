@@ -18,6 +18,14 @@ void speaker_control_init(speaker_control_t *ctrl,
     ctrl->idle_since_us = now_us;
 }
 
+void speaker_control_set_concurrent_acl_bis(speaker_control_t *ctrl, bool enabled)
+{
+    if (!ctrl) {
+        return;
+    }
+    ctrl->concurrent_acl_bis = enabled;
+}
+
 void speaker_control_on_acl_connected(speaker_control_t *ctrl)
 {
     if (!ctrl) {
@@ -102,7 +110,7 @@ speaker_poll_action_t speaker_control_poll(speaker_control_t *ctrl,
         return SPEAKER_POLL_NONE;
     }
     if (ctrl->bass_pending && now_us >= ctrl->grace_deadline_us) {
-        if (ctrl->acl_connected) {
+        if (ctrl->acl_connected && !ctrl->concurrent_acl_bis) {
             return ctrl->auto_disconnect_enabled ? SPEAKER_POLL_DISCONNECT_ACL : SPEAKER_POLL_NONE;
         }
         if (receiver_idle) {

@@ -350,6 +350,8 @@ bool c3_acl_controller_stream_stopping(void)
     return atomic_load(&stream_stop) || esp_timer_get_time()>=stream_until;
 #endif
 }
+void c3_acl_controller_stream_request_stop(void)
+{ atomic_store_explicit(&stream_stop,true,memory_order_release); }
 void c3_acl_controller_stream_finish(bool clean)
 { atomic_store(&stream_clean,clean);atomic_store_explicit(&stream_done,true,memory_order_release); }
 bool c3_acl_controller_stream_done(bool *clean)
@@ -1226,7 +1228,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
 #endif
     return true;
 }
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY || C3_CIS_RE_STANDALONE_STREAM
 bool c3_acl_controller_rx_unpublished(void)
 {
     if(!timer || RX_CURRENT.object || atomic_load(&RX_CURRENT.published) || atomic_load(&fault) ||
