@@ -23,6 +23,7 @@ typedef enum {
     C3_SCHED_OWNER_PROFILE_CUSTOM = 0,
     C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL,
     C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL,
+    C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS,
     C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE,
 } c3_sched_owner_profile_t;
 
@@ -49,9 +50,27 @@ typedef struct {
                            c3_sched_timer_quiescence_t *hus);
 } c3_sched_owner_policy_t;
 
+/* Optional IRAM finish-event hooks forwarded to runtime.finish_observer_*. */
+typedef struct {
+    void *context;
+    unsigned (*begin)(void *context, c3_sched_finish_kind_t kind);
+    void (*end)(void *context, c3_sched_finish_kind_t kind,
+                unsigned token, c3_sched_finish_result_t result);
+} c3_sched_owner_finish_hooks_t;
+
+/* Required IRAM BIS/BIG verifiers when using C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS. */
+typedef struct {
+    bool (*is_node)(uintptr_t node, uint32_t start_cbk, uint32_t cancel_cbk);
+    bool (*is_control_node)(uintptr_t node, uint32_t start_cbk, uint32_t cancel_cbk);
+    bool (*verify_callback)(uintptr_t node, uint32_t target, bool is_cancel);
+    bool (*verify_frame)(uint32_t target, uint32_t token);
+} c3_sched_owner_bis_hooks_t;
+
 typedef struct {
     c3_sched_owner_profile_t profile;
     c3_sched_owner_policy_t policy;
+    c3_sched_owner_finish_hooks_t finish;
+    c3_sched_owner_bis_hooks_t bis;
     uint32_t generation;
     uint8_t slice_rows;
     uint16_t slice_limit_hus;
@@ -83,6 +102,7 @@ typedef struct {
     uint32_t scan_inserts;
     uint32_t sync_inserts;
     uint32_t con_inserts;
+    uint32_t bis_inserts;
     uint32_t removes;
     uint32_t pushes;
     uint32_t starts;
@@ -178,6 +198,7 @@ typedef struct {
     volatile uint32_t scan_inserts;
     volatile uint32_t sync_inserts;
     volatile uint32_t con_inserts;
+    volatile uint32_t bis_inserts;
 } c3_sched_owner_t;
 
 void c3_sched_owner_config_default(c3_sched_owner_config_t *cfg,

@@ -26,12 +26,20 @@ bool c3_sched_owner_config_valid(const c3_sched_owner_config_t *cfg)
     if (cfg->profile != C3_SCHED_OWNER_PROFILE_CUSTOM &&
         cfg->profile != C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL &&
         cfg->profile != C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL &&
+        cfg->profile != C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS &&
         cfg->profile != C3_SCHED_OWNER_PROFILE_PREFLIGHT_REFUSE) {
         return false;
     }
     if (cfg->generation == 0u || cfg->slice_rows == 0u ||
         cfg->slice_rows > C3_SCHED_SLICE_ROWS ||
         cfg->slice_limit_hus == 0u || cfg->plan_step_budget == 0u) {
+        return false;
+    }
+    if ((cfg->finish.begin != NULL) != (cfg->finish.end != NULL)) {
+        return false;
+    }
+    if (cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS &&
+        (!cfg->bis.is_node || !cfg->bis.verify_callback || !cfg->bis.verify_frame)) {
         return false;
     }
     return true;
@@ -46,6 +54,7 @@ static void owner_fill_stats(const c3_sched_owner_t *owner, c3_sched_owner_stats
     out->scan_inserts = owner->scan_inserts;
     out->sync_inserts = owner->sync_inserts;
     out->con_inserts = owner->con_inserts;
+    out->bis_inserts = owner->bis_inserts;
     out->removes = owner->remove_entry.service.completed;
     out->pushes = owner->program_guard.pushes;
     out->starts = owner->engine.starts;
@@ -115,6 +124,7 @@ extern void r_lld_adv_evt_canceled_cbk_hack(void);
 extern void r_lld_scan_evt_start_cbk_eco(void);
 extern void r_lld_con_evt_start_cbk_eco(void);
 extern void r_lld_con_evt_canceled_cbk_eco(void);
+extern void r_lld_con_frm_cbk(void);
 
 static DRAM_ATTR portMUX_TYPE owner_mux = portMUX_INITIALIZER_UNLOCKED;
 static DRAM_ATTR c3_sched_owner_t *volatile active_owner = NULL;
@@ -815,6 +825,66 @@ static bool IRAM_ATTR owner_le_audio_verify_frame(void *ctx, const c3_sched_fram
     return false;
 }
 
+static bool IRAM_ATTR owner_le_audio_bis_insert_source(void *ctx, const c3_sched_engine_t *e,
+                                                       uintptr_t node, const uint8_t raw[36],
+                                                       c3_sched_family_t *fam,
+                                                       c3_sched_arb_hook_t *hook)
+{
+    if (owner_le_audio_insert_source(ctx, e, node, raw, fam, hook)) {
+        return true;
+    }
+    c3_sched_owner_t *owner = (c3_sched_owner_t *)ctx;
+    if (!c3_sched_owner_rt_ready(owner) || e != &owner->engine || !raw || !fam || !hook) {
+        return false;
+    }
+    const uint32_t start_cbk = owner_u32_le(raw + 24);
+    const uint32_t cancel_cbk = owner_u32_le(raw + 32);
+    if (owner->config.bis.is_control_node &&
+        owner->config.bis.is_control_node(node, start_cbk, cancel_cbk)) {
+        *fam = C3_SCHED_BIG_CONTROL;
+    } else if (owner->config.bis.is_node &&
+               owner->config.bis.is_node(node, start_cbk, cancel_cbk)) {
+        *fam = C3_SCHED_BIS;
+    } else {
+        return false;
+    }
+    owner->bis_inserts++;
+    *hook = owner_rom_rev3_hook();
+    return true;
+}
+
+static bool IRAM_ATTR owner_le_audio_bis_verify_callback(void *ctx,
+                                                         const c3_sched_callback_request_t *r)
+{
+    if (owner_le_audio_verify_callback(ctx, r)) {
+        return true;
+    }
+    const c3_sched_owner_t *owner = active_owner;
+    if (!c3_sched_owner_rt_ready(owner) || ctx != &owner->program_guard ||
+        !xPortInIsrContext() || !r || !owner->config.bis.verify_callback) {
+        return false;
+    }
+    if (r->domain == C3_NATIVE_CALLBACK_START || r->domain == C3_NATIVE_CALLBACK_CANCEL) {
+        return owner->config.bis.verify_callback(r->argument_raw, r->target_raw,
+                                                 r->domain == C3_NATIVE_CALLBACK_CANCEL);
+    }
+    return false;
+}
+
+static bool IRAM_ATTR owner_le_audio_bis_verify_frame(void *ctx, const c3_sched_frame_request_t *r)
+{
+    const c3_sched_owner_t *owner = (const c3_sched_owner_t *)ctx;
+    if (!c3_sched_owner_rt_ready(owner) || !xPortInIsrContext() || !r) {
+        return false;
+    }
+    /* BIS RX uses explicit software tokens (>= MAX_ACT_EFF); check them first. */
+    if (owner->config.bis.verify_frame &&
+        owner->config.bis.verify_frame(r->target_raw, r->token_raw)) {
+        return true;
+    }
+    return owner_le_audio_verify_frame(ctx, r);
+}
+
 static bool IRAM_ATTR owner_acl_verify_slice(void *ctx, const c3_sched_engine_t *e)
 {
     const c3_sched_owner_t *owner = (const c3_sched_owner_t *)ctx;
@@ -1077,6 +1147,9 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
     owner->runtime.hus = &services->hus;
     owner->runtime.context = owner;
     owner->runtime.verify_context = owner_verify_runtime;
+    owner->runtime.finish_observer_context = cfg->finish.context;
+    owner->runtime.finish_observer_begin = cfg->finish.begin;
+    owner->runtime.finish_observer_end = cfg->finish.end;
 
     owner->timer_source = (c3_sched_bootstrap_timer_source_t){
         .engine = &owner->engine,
@@ -1099,10 +1172,12 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
     owner->runtime.prog_delay = prog_delay;
 
     if (cfg->profile == C3_SCHED_OWNER_PROFILE_ACL_PERIPHERAL ||
-        cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL) {
+        cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_CONTROL ||
+        cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS) {
         const uint32_t adv_cancel_expected = (uint32_t)(uintptr_t)r_lld_adv_evt_canceled_cbk_hack;
         const uint32_t con_start_expected = (uint32_t)(uintptr_t)r_lld_con_evt_start_cbk_eco;
         const uint32_t con_cancel_expected = (uint32_t)(uintptr_t)r_lld_con_evt_canceled_cbk_eco;
+        const uint32_t con_frm_expected = (uint32_t)(uintptr_t)r_lld_con_frm_cbk;
         owner->adv_start_cbk = owner->baseline_copy.image.words[0x1a8u / sizeof(uint32_t)];
         owner->adv_cancel_cbk = owner->baseline_copy.image.words[0x1a4u / sizeof(uint32_t)];
         owner->adv_frm_cbk = owner->baseline_copy.image.words[0x1b4u / sizeof(uint32_t)];
@@ -1115,7 +1190,7 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
             owner->adv_frm_cbk != 0x40001028u ||
             owner->con_start_cbk != con_start_expected ||
             owner->con_cancel_cbk != con_cancel_expected ||
-            owner->con_frm_cbk != 0x400010ccu ||
+            owner->con_frm_cbk != con_frm_expected ||
             owner->con_move_cbk != 0x40000ec4u) {
             return false;
         }
@@ -1155,9 +1230,15 @@ static bool wire_owner_components(c3_sched_owner_t *owner, const c3_sched_owner_
             owner->sync_frm_cbk != 0x400012d8u) {
             return false;
         }
-        owner->insert_entry.source = owner_le_audio_insert_source;
-        owner->callbacks.verify_context = owner_le_audio_verify_callback;
-        owner->frame.verify_context = owner_le_audio_verify_frame;
+        if (cfg->profile == C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS) {
+            owner->insert_entry.source = owner_le_audio_bis_insert_source;
+            owner->callbacks.verify_context = owner_le_audio_bis_verify_callback;
+            owner->frame.verify_context = owner_le_audio_bis_verify_frame;
+        } else {
+            owner->insert_entry.source = owner_le_audio_insert_source;
+            owner->callbacks.verify_context = owner_le_audio_verify_callback;
+            owner->frame.verify_context = owner_le_audio_verify_frame;
+        }
         return true;
     }
 

@@ -1,13 +1,13 @@
 # Status and remaining work
 
-## Current Snapshot (2026-12-01)
+## Current Snapshot (2026-12-02)
 
 | Area | Current State | Open Gates |
 | --- | --- | --- |
 | **Official ISO APIs (`esp_ble_iso_common_api.h`)** | **21/21 functions** implemented at host/API boundary; `check_iso_api.py` passes | Silicon RF qualification beyond admitted 10 ms / 2M unencrypted BIS profiles |
 | **LE Audio & BAP APIs** | **52 `esp_ble_audio_*` APIs** + reusable `C3_CIS_RE_LE_AUDIO_GATT` (`DIS`, `CAS`, `TMAS`, `PACS`, 2-slot `BASS`, `VCS`) + standalone host-tested `c3_le_audio_ascs` | Live Android phone interop & mounting `ASCS` in NimBLE if needed |
 | **`examples/auracast_speaker`** | Builds in mono LC3+I2S, dual-BIS stereo (with runtime 1-BIS fallback), and payload-only modes; ExtAdv -> SC bonding -> DIS/CAS/TMAS/PACS -> VCS -> 2-slot BASS -> ACL handoff **verified in `esp-emu --ble-hci` + Bumble** (`tools/test_auracast_emu.py`) | Live ESP32-C3 silicon playback + Android UI check; encrypted live BIS handoff |
-| **Scheduler (`c3_sched_*`)** | Fixed-storage replacement scheduler passed live ESP32-C3 v0.4 ACL+GATT takeover in `examples/scheduler_baseline` (default-OFF); reusable [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) now supports `ACL_PERIPHERAL` and `LE_AUDIO_CONTROL` (ExtAdv primary/aux + ExtScan + PA Sync + ACL) with clean host + C3 ELF audits | Physical C3 v0.4 soak of refactored `ACL_PERIPHERAL` + new `C3_SAMPLE_SCHED_LIVE_LE_AUDIO_CTRL=ON`; wiring BIS descriptors into `auracast_speaker` for continuous concurrent ACL+BIS |
+| **Scheduler (`c3_sched_*`)** | Fixed-storage replacement scheduler passed live ESP32-C3 v0.4 ACL+GATT takeover in `examples/scheduler_baseline` (default-OFF); reusable [`c3_sched_owner`](../components/c3_cis_re/include/c3_sched_owner.h) now supports `ACL_PERIPHERAL`, `LE_AUDIO_CONTROL`, and `LE_AUDIO_BIS` (with unified `examples/bis_player/main/mixed_sched_activator.c`) and passes host + C3 ELF audits | Physical C3 v0.4 soak of refactored `ACL_PERIPHERAL`, `LE_AUDIO_CONTROL`, and `LE_AUDIO_BIS` (`bis_player`), plus Milestone 3 opt-in wiring into `auracast_speaker` |
 | **Optional RMT Hardware Suite (`c3_rmt_*`)** | Documented in [`docs/rmt_hardware.md`](rmt_hardware.md); pure-C sequencer, copy-recovery, watchdog, and RF/PPM drift units PASS host ASan/UBSan suites (`rmt_features`, `rmt_watchdog`, `rmt_copy_recovery`), default-OFF | Silicon qualification of mixed controller-stream hardware runs |
 
 ---
@@ -16,7 +16,17 @@
 ## Historical Milestone Log (Reverse-Chronological)
 
 > [!NOTE]
-> Entries below are preserved point-in-time engineering records in reverse chronological order. Statements like "currently runs", "remains 8/21", or "unflashed" inside older entries reflect the date of that milestone; see the [Current Snapshot](#current-snapshot-2026-12-01) above and [`README.md`](../README.md) for current status.
+> Entries below are preserved point-in-time engineering records in reverse chronological order. Statements like "currently runs", "remains 8/21", or "unflashed" inside older entries reflect the date of that milestone; see the [Current Snapshot](#current-snapshot-2026-12-02) above and [`README.md`](../README.md) for current status.
+
+## Milestone 2: BIS RX (`LE_AUDIO_BIS`), finish hooks, and unified `mixed_sched_activator` — 2026-12-02
+
+- Extended [`c3_sched_owner.h`](../components/c3_cis_re/include/c3_sched_owner.h) / [`c3_sched_owner.c`](../components/c3_cis_re/c3_sched_owner.c) with `C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS`, `c3_sched_owner_finish_hooks_t` (`finish.begin` / `finish.end` forwarded to `runtime.finish_observer_*`), `c3_sched_owner_bis_hooks_t` (`is_node`, optional `is_control_node`, `verify_callback`, `verify_frame` prioritizing BIS software tokens before controller activity indices), `bis_inserts` counters, and wrapped `r_lld_con_frm_cbk` symbol resolution in `wire_owner_components()`.
+- Refactored [`examples/bis_player/main/mixed_sched_activator.c`](../examples/bis_player/main/mixed_sched_activator.c) (`#elif C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES`, `997 -> 238` lines) onto `c3_sched_owner` while keeping the `C3_CIS_RE_RT_SCHED` fast path untouched; removed duplicate `c3_sched_route_capture_t` scratch storage and gated `lc3_dec_iram.lf` in [`examples/bis_player/main/CMakeLists.txt`](../examples/bis_player/main/CMakeLists.txt) when running the 32 KB `c3_sched_owner` mixed-replacement configuration so `dram0_0_seg` fits cleanly.
+- Verification PASS (host + C3 builds + static ELF audits; physical ESP32-C3 v0.4 live run pending hardware flash):
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py`: full PASS including `test_le_audio_bis_profile_validation_and_lifecycle()` in [`test_sched_owner.c`](../components/c3_cis_re/tests/test_sched_owner.c) and `insert_service_bis_coex_tests()` in [`test_sched_engine.c`](../components/c3_cis_re/tests/test_sched_engine.c).
+  - `examples/bis_player` mixed-replacement C3 build (`mixed_acl_bis_replacement.cmake`, `C3_CIS_RE_RT_SCHED=OFF`, `sdkconfig.defaults.mixed_replacement`): linked cleanly (`c3_bis_player.bin` `0xb1070` B, `31%` app partition free); `tools/check_scheduler_rt_closure.py` across 26 IRAM/RT roots (`c3_sched_*`, `owner_le_audio_bis_*`, `owner_le_audio_*`, `owner_acl_*`, `owner_verify_*`, `mixed_finish_begin`, `mixed_finish_end`) PASS (`212` ELF functions / `42,198` B, `0` flash leaks, `0` `__udivdi3`/`__umoddi3` calls in `c3_sched_*`/`owner_*`/`mixed_finish_*`).
+  - `examples/scheduler_baseline` (`acl` + clean `-DSDKCONFIG` `le_audio_ctrl`) builds + `tools/audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher` PASS (`0` unapproved app transfers, `1` approved `r_sch_prog_push`, `rom_ip_0x860_loads: []`).
+  - `tools/check_examples_build.py` (all 5 `auracast_speaker` / `iso_receiver` C3 builds) & `tools/check_iso_api.py` (`21/21`): PASS.
 
 ## Milestone 1b: LE Audio control producers (`LE_AUDIO_CONTROL`) & scan arbitration — 2026-12-01
 

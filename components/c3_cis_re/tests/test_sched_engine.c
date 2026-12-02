@@ -1050,10 +1050,54 @@ static void insert_service_scan_policy_tests(void)
  assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e)&&!f.writes);
 }
 
+static void insert_service_bis_coex_tests(void)
+{
+ insert_fixture_t f;uint32_t out=99;
+ /* 1. Concurrent ACL + BIS + BIG_CONTROL in non-overlapping windows all admit cleanly */
+ insert_init(&f);
+ put(f.candidate+4,16);f.candidate[22]=5;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_ACL,0x9100,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ put(f.candidate+4,32);f.candidate[22]=8;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_BIS,0x9101,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ put(f.candidate+4,48);f.candidate[22]=9;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_BIG_CONTROL,0x9102,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(f.base.x.e.bridge.calendar.count==3&&!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
+
+ /* 2. Incoming BIS reclaims conflicting higher-priority pending scan */
+ insert_init(&f);
+ {uint8_t scan[36];memcpy(scan,f.candidate,36);put(scan+4,32);scan[22]=255;scan[21]=0;scan[20]=0x21;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_SCAN,0x9103,scan,36,0,0,2,&k));}
+ put(f.candidate+4,32);f.candidate[22]=4;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_BIS,0x9104,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(f.service.translated.policy.displaced_mask==1u&&f.service.retry.count==1u&&f.sw==1u);
+ assert(f.base.x.e.bridge.calendar.count==1&&f.base.x.e.bridge.calendar.cancel_count==1);
+ assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
+
+ /* 3. Incoming BIG_CONTROL reclaims conflicting higher-priority pending scan */
+ insert_init(&f);
+ {uint8_t scan[36];memcpy(scan,f.candidate,36);put(scan+4,32);scan[22]=255;scan[21]=0;scan[20]=0x21;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_SCAN,0x9105,scan,36,0,0,2,&k));}
+ put(f.candidate+4,32);f.candidate[22]=4;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_BIG_CONTROL,0x9106,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==0);
+ assert(f.service.translated.policy.displaced_mask==1u&&f.service.retry.count==1u&&f.sw==1u);
+ assert(f.base.x.e.bridge.calendar.count==1&&f.base.x.e.bridge.calendar.cancel_count==1);
+ assert(!f.base.x.e.fault&&c3_sched_engine_valid(&f.base.x.e));
+
+ /* 4. Higher-priority scan overlapping pending BIS refuses cleanly without faulting */
+ insert_init(&f);
+ {uint8_t bis[36];memcpy(bis,f.candidate,36);put(bis+4,32);bis[22]=1;
+  c3_sched_key_t k;assert(c3_sched_engine_admit(&f.base.x.e,C3_SCHED_BIS,0x9107,bis,36,0,0,2,&k));}
+ put(f.candidate+4,32);put(f.candidate+12,100);f.candidate[21]=0x40;f.candidate[22]=255;out=99;
+ assert(c3_sched_insert_service_run(&f.service,C3_SCHED_SCAN,0x9108,f.candidate,36,&f.hook,&out)==C3_INSERT_SERVICE_DONE&&out==1);
+ assert(!f.base.x.e.fault&&f.base.x.e.bridge.calendar.count==1&&f.base.x.e.records[0].admission.producer_cookie==0x9107);
+ assert(get(f.candidate+4)==32&&!f.writes&&!strcmp(f.trace,"P"));
+}
+
 int main(void)
 {
  insert_service_tests();
  insert_service_scan_policy_tests();
+ insert_service_bis_coex_tests();
  remove_service_tests();
  frame_successor();
  frame_driver_tests();
