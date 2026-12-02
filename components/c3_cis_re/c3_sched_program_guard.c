@@ -43,7 +43,16 @@ static C3_SCHED_RT bool equal(const void *a,const void *b,size_t n)
  const uint8_t *x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return false;return true;
 }
 static C3_SCHED_RT void copy(void *to,const void *from,size_t n)
-{uint8_t *x=to;const volatile uint8_t *y=from;for(size_t i=0;i<n;i++)x[i]=y[i];}
+{
+ if(!(((uintptr_t)to|(uintptr_t)from)&3u)) {
+  uint32_t *wx=to;const volatile uint32_t *wy=from;size_t words=n/4u,tail=n&3u;
+  for(size_t i=0;i<words;i++)wx[i]=wy[i];
+  uint8_t *x=(uint8_t *)to+(n-tail);const volatile uint8_t *y=(const volatile uint8_t *)from+(n-tail);
+  for(size_t i=0;i<tail;i++)x[i]=y[i];
+  return;
+ }
+ uint8_t *x=to;const volatile uint8_t *y=from;for(size_t i=0;i<n;i++)x[i]=y[i];
+}
 static C3_SCHED_RT bool executable(uintptr_t p)
 {return p&&!(p&1u)&&(esp_ptr_in_iram((void *)p)||(p>=SOC_IROM_MASK_LOW&&p<SOC_IROM_MASK_HIGH));}
 static C3_SCHED_RT bool params(const c3_sched_program_guard_t *s)
