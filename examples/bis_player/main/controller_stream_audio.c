@@ -73,6 +73,18 @@ static void drain_inputs(bool count_stale,unsigned *stale,unsigned *future,
         atomic_store_explicit(&tail,++r,memory_order_release);
     }
 }
+static bool queue_pcm(bool timed, uint16_t counter, uint64_t presentation, bool plc)
+{
+#if C3_BIS_PLAYER_CONTINUOUS
+    /* Compensate for the +12 dB amplifier setting on the player board. */
+    for (unsigned i = 0; i < 2u * codec.samples_per_channel; ++i) codec.pcm[i] /= 4;
+#endif
+    for (unsigned w = 0; w < 10 && !c3_bis_pcm_output_can_push(); ++w) vTaskDelay(1);
+    if (!c3_bis_pcm_output_can_push()) return false;
+    size_t bytes = 2u * codec.samples_per_channel * sizeof(codec.pcm[0]);
+    return timed ? c3_bis_pcm_output_push_timed(codec.pcm, bytes, counter, presentation, plc)
+                 : c3_bis_pcm_output_push(codec.pcm, bytes);
+}
 static void worker(void *arg)
 {
     (void)arg;
@@ -133,7 +145,7 @@ static void worker(void *arg)
                     bool expired_incomplete=!both_ready &&
                         age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+2000u) &&
                         age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
-                    bool too_late_for_start=both_ready &&
+                    bool too_late_for_start=C3_SAMPLE_TIMED_START && both_ready &&
                         (lead_hus<32000u || lead_hus>=C3_BIS_SDU_CLOCK_WRAP/2u);
                     if(expired_incomplete || too_late_for_start) {
                         (void)controller_pair_take(&window,&pair);
@@ -141,7 +153,7 @@ static void worker(void *arg)
                         continue;
                     }
                 }
-                if(both_ready && (!have_timing || (lead_hus>=32000u && lead_hus<=70000u))) {
+                if(both_ready && (!C3_SAMPLE_TIMED_START || !have_timing || (lead_hus>=32000u && lead_hus<=70000u))) {
                     uint8_t mask=controller_pair_take(&window,&pair);
                     uint64_t pres_hus=cached_pres_hus;
                     cached_valid=false;
@@ -155,7 +167,7 @@ static void worker(void *arg)
                     if(us>10000u)++decode_gt10ms;
                     if(decoded!=3u){++errors;atomic_store(&fault,true);}
                     bool still_on_time=true;
-                    if(have_timing) {
+                    if(C3_SAMPLE_TIMED_START && have_timing) {
                         c3_bt_probe_time_read(&c,&f);
                         if(c>=0x10000000u || f>=625u)still_on_time=false;
                         else {
@@ -166,10 +178,7 @@ static void worker(void *arg)
                         }
                     }
                     if(!still_on_time)continue;
-                    for(unsigned w=0u;w<10u && !c3_bis_pcm_output_can_push();++w)vTaskDelay(1);
-                    bool pushed=c3_bis_pcm_output_can_push() && (have_timing
-                        ? c3_bis_pcm_output_push_timed(codec.pcm,480u*4u,(uint16_t)pair.counter,pres_hus,mask!=3u)
-                        : c3_bis_pcm_output_push(codec.pcm,480u*4u));
+                    bool pushed=queue_pcm(have_timing,(uint16_t)pair.counter,pres_hus,mask!=3u);
                     if(!pushed)++dropped;
                     for(unsigned ch=0u;ch<2u;++ch)if(mask&(1u<<ch))++valid[ch];else ++plc[ch];
                     if(mask==3u)++both;
@@ -204,10 +213,7 @@ static void worker(void *arg)
                 if(us>max_decode_us)max_decode_us=us;
                 if(us>10000u)++decode_gt10ms;
                 if(decoded!=3u){++errors;atomic_store(&fault,true);}
-                for(unsigned w=0u;w<10u && !c3_bis_pcm_output_can_push();++w)vTaskDelay(1);
-                bool pushed=c3_bis_pcm_output_can_push() && (have_timing
-                    ? c3_bis_pcm_output_push_timed(codec.pcm,480u*4u,(uint16_t)pair.counter,pres_hus,mask!=3u)
-                    : c3_bis_pcm_output_push(codec.pcm,480u*4u));
+                bool pushed=queue_pcm(have_timing,(uint16_t)pair.counter,pres_hus,mask!=3u);
                 if(!pushed)++dropped;
                 for(unsigned ch=0u;ch<2u;++ch)if(mask&(1u<<ch))++valid[ch];else ++plc[ch];
                 if(mask==3u)++both;
@@ -233,9 +239,9 @@ static void worker(void *arg)
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
                         unsigned d0=plc[0]-last_plc[0],d1=plc[1]-last_plc[1];
                         last_plc[0]=plc[0];last_plc[1]=plc[1];
-                        if(stale || future || dropped || errors || d0>50u || d1>50u) {
-                            ESP_LOGW("acl_stereo_audio","DIAG frames=%u dPLC=%u/%u stale=%u future=%u drop=%u err=%u avg_dec=%u max_dec=%u",
-                                frames,d0,d1,stale,future,dropped,errors,avg_decode_us,max_decode_us);
+                        if(stale || future || dropped || errors || d0>50u || d1>50u || frames%3000u==0u) {
+                            ESP_LOGW("acl_stereo_audio","frames=%u PLC=%u/%u dPLC=%u/%u stale=%u future=%u drop=%u err=%u avg_dec=%u max_dec=%u",
+                                frames,plc[0],plc[1],d0,d1,stale,future,dropped,errors,avg_decode_us,max_decode_us);
                         }
 #endif
                         ESP_LOGI("acl_stereo_audio","frames=%u paired=%u valid=%u/%u PLC=%u/%u stale=%u future=%u output_drop=%u errors=%u max_decode_us=%u avg_decode_us=%u gt10ms=%u",

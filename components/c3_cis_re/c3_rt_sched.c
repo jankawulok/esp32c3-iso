@@ -87,9 +87,106 @@ static inline uintptr_t rt_ptr(uint32_t u)
 #define RT_BIS_NATIVE_PRIO 250u
 #define RT_BIS_NATIVE_GUARD_HUS 2600u
 
+#if C3_SCHED_V3
+#if defined(ESP_PLATFORM)
+#include "c3_acl_controller_noop.h"
+#include "c3_acl_controller_rx.h"
+_Static_assert(CONFIG_ESP32C3_REV_MIN_FULL >= 3, "V3 requires the pinned ECO3 controller");
+extern uintptr_t lld_adv_env[], lld_con_env[], lld_sync_env[];
+extern uint8_t *lld_scan_env;
+
+extern void r_lld_adv_evt_canceled_cbk_hack(void), r_lld_con_evt_start_cbk_eco(void);
+extern void r_lld_con_evt_canceled_cbk_eco(void), r_lld_con_frm_cbk(void);
+extern void r_lld_scan_evt_start_cbk_eco(void);
+
+static bool rt_v3_baseline(const uint32_t *table)
+{
+    if (!esp_ptr_in_dram(table + 632) || lld_scan_env) return false;
+    for (unsigned i = 0; i < CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (lld_adv_env[i] || lld_con_env[i] || lld_sync_env[i]) return false;
+    }
+    return table[0x1a8 / 4] == 0x4000101cu &&
+        table[0x1a4 / 4] == (uintptr_t)r_lld_adv_evt_canceled_cbk_hack &&
+        table[0x1b4 / 4] == 0x40001028u &&
+        table[0x348 / 4] == (uintptr_t)r_lld_con_evt_start_cbk_eco &&
+        table[0x33c / 4] == (uintptr_t)r_lld_con_evt_canceled_cbk_eco &&
+        table[0x358 / 4] == (uintptr_t)r_lld_con_frm_cbk &&
+        table[0x18c / 4] == 0x40001000u && table[0x188 / 4] == 0x40000ffcu &&
+        table[0x3ec / 4] == (uintptr_t)r_lld_scan_evt_start_cbk_eco &&
+        table[0x3e8 / 4] == 0x40001260u && table[0x3f0 / 4] == 0x40001268u &&
+        table[0x144 / 4] == 0x400012d4u && table[0x140 / 4] == 0x400012d0u &&
+        table[0x148 / 4] == 0x400012d8u;
+}
+
+static bool RT_IRAM rt_dram(uintptr_t node, size_t bytes)
+{
+    return node && !(node & 3u) && node <= UINTPTR_MAX - (bytes - 1) &&
+        esp_ptr_in_dram((void *)node) && esp_ptr_in_dram((void *)(node + bytes - 1));
+}
+
+static bool RT_IRAM rt_frame_valid(uint32_t cb, uint32_t token)
+{
+    if (c3_acl_controller_rx_verify_frame(cb, token)) return true;
+    if (cb == g_rt_sched.table[0x3f0 / 4]) {
+        return token < 2 && rt_dram((uintptr_t)lld_scan_env, 8) &&
+            rt_dram(((const uintptr_t *)lld_scan_env)[token], 36);
+    }
+    if (token >= CONFIG_BT_CTRL_BLE_MAX_ACT_EFF) return false;
+    if (cb == g_rt_sched.table[0x358 / 4]) return rt_dram(lld_con_env[token], 36);
+    if (cb == g_rt_sched.table[0x1b4 / 4]) return rt_dram(lld_adv_env[token], 36);
+    return cb == g_rt_sched.table[0x148 / 4] && rt_dram(lld_sync_env[token], 36);
+}
+
+static bool RT_IRAM rt_callbacks(uintptr_t node, unsigned start, unsigned cancel)
+{
+    return NODE_CB_START(node) == g_rt_sched.table[start / 4] &&
+           NODE_CB_CANCEL(node) == g_rt_sched.table[cancel / 4];
+}
+
+/* Same embedded nodes and callback pairs as the pinned Mode B owner. */
+static c3_rt_family_t RT_IRAM rt_family(uintptr_t node)
+{
+    if (!rt_dram(node, 36)) return C3_RT_UNKNOWN;
+    for (unsigned i = 0; i < CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        uintptr_t adv = lld_adv_env[i];
+        if (node == adv && rt_callbacks(node, 0x1a8, 0x1a4)) return C3_RT_ADV;
+        if (adv && node == adv + 52u && rt_callbacks(node, 0x18c, 0x188)) return C3_RT_AUX;
+        if (node == lld_con_env[i] && rt_callbacks(node, 0x348, 0x33c)) return C3_RT_ACL;
+        if (node == lld_sync_env[i] && rt_callbacks(node, 0x144, 0x140)) return C3_RT_SYNC;
+    }
+    const uintptr_t *params = (const uintptr_t *)lld_scan_env;
+    if (rt_dram((uintptr_t)params, 8) &&
+        (params[0] == node || params[1] == node) && rt_callbacks(node, 0x3ec, 0x3e8))
+        return C3_RT_SCAN;
+    if (c3_acl_controller_noop_is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
+        return C3_RT_BIS;
+    return C3_RT_UNKNOWN;
+}
+#else
+static c3_rt_family_t rt_family(uintptr_t node)
+{
+    return g_test_io->family(node);
+}
+#endif
+/* The controller can remove/reuse the arbiter node while its program is still
+ * on air. Keep timing by programmer slot until confirmed END or SKIP. */
+static RT_DRAM uint32_t retained[16][6];
+static RT_DRAM uint16_t retained_mask;
+static RT_DRAM uint16_t finishing_mask;
+static RT_DRAM uint16_t bis_programs;
+#endif
+
 static inline __attribute__((always_inline)) bool rt_is_bis_node(uintptr_t elt)
 {
+#if C3_SCHED_V3
+    uintptr_t rbase = (uintptr_t)retained;
+    if (elt >= rbase && elt < rbase + sizeof(retained)) {
+        return (*(const uint32_t *)elt) != 0u;
+    }
+    return rt_family(elt) == C3_RT_BIS;
+#else
     return NODE_PRIO(elt) == RT_BIS_NATIVE_PRIO;
+#endif
 }
 
 enum {
@@ -286,6 +383,47 @@ static inline __attribute__((always_inline)) uint32_t rt_pair_action(
     return ACT_REFUSE;
 }
 
+#if C3_SCHED_V3
+static bool RT_IRAM rt_opportunistic(c3_rt_family_t f)
+{
+    return f == C3_RT_ADV || f == C3_RT_AUX || f == C3_RT_SCAN;
+}
+
+static uint32_t RT_IRAM rt_tier_action(uint32_t rel, c3_rt_family_t family, uintptr_t existing,
+                                       bool active, unsigned mode, uint32_t native_action)
+{
+    if (rel == REL_BEFORE || rel == REL_AFTER) return native_action;
+    c3_rt_family_t other = rt_family(existing);
+    if (other == C3_RT_UNKNOWN) return ACT_REFUSE;
+    /* Mode B scanning may shift around any owner, including advertising. */
+    if (family == C3_RT_SCAN) return mode ? ACT_SHIFT : ACT_REFUSE;
+    if (family == C3_RT_BIS && other == C3_RT_ACL) {
+        if (!active && g_rt_sched.acl_skip_streak == 0u &&
+            NODE_PRIO(existing) < RT_BIS_NATIVE_PRIO) {
+            return rt_pair_action(rel, 1, 0, false, mode);
+        }
+        return ACT_REFUSE;
+    }
+    if (other == C3_RT_BIS || other == C3_RT_ACL) {
+        return rt_opportunistic(family) && mode ? ACT_SHIFT : ACT_REFUSE;
+    }
+    if ((family == C3_RT_BIS || family == C3_RT_ACL) && rt_opportunistic(other))
+        return active ? ACT_REFUSE : rt_pair_action(rel, 1, 0, false, mode);
+    return native_action;
+}
+
+static uintptr_t RT_IRAM rt_retained_blocker(uintptr_t node)
+{
+    unsigned mask = retained_mask;
+    for (unsigned slot = 0; mask; ++slot, mask >>= 1) {
+        if (!(mask & 1u)) continue;
+        uint32_t rel = rt_conflict_sched(node, (uintptr_t)retained[slot]);
+        if (rel != REL_BEFORE && rel != REL_AFTER) return (uintptr_t)retained[slot];
+    }
+    return 0;
+}
+#endif
+
 static void RT_IRAM rt_shift_after_sched(uintptr_t elt, uintptr_t b)
 {
     uint32_t rf = NODE_FINE(elt);
@@ -384,14 +522,16 @@ static inline __attribute__((always_inline)) void rt_cancel_append(uintptr_t fir
         NODE_NEXT(rt_ptr(ARB_CANCEL_LAST)) = rt_u32(first);
     }
     ARB_CANCEL_LAST = rt_u32(last);
+#if C3_SCHED_V3
+    if (first == last && rt_family(first) == C3_RT_ACL &&
+        g_rt_sched.acl_skip_streak < 255u) {
+        ++g_rt_sched.acl_skip_streak;
+    }
+#endif
 }
 
-static void RT_IRAM rt_retry_displaced(uintptr_t inserted_elt)
+static void RT_IRAM rt_retry_chain(uintptr_t inserted_elt, uintptr_t pending)
 {
-    uintptr_t pending = rt_ptr(ARB_CANCEL_FIRST);
-    if (!pending) return;
-    ARB_CANCEL_FIRST = 0u;
-    ARB_CANCEL_LAST = 0u;
 
     while (pending) {
         uintptr_t v = pending;
@@ -431,6 +571,9 @@ static void RT_IRAM rt_retry_displaced(uintptr_t inserted_elt)
             prev = walk;
             walk = rt_ptr(NODE_NEXT(walk));
         }
+#if C3_SCHED_V3
+        if (rt_retained_blocker(v)) deferred = true;
+#endif
         if (deferred) {
             rt_cancel_append(v, v);
             continue;
@@ -444,6 +587,13 @@ static void RT_IRAM rt_retry_displaced(uintptr_t inserted_elt)
     if (ARB_CANCEL_FIRST) {
         rt_sw_int_req();
     }
+}
+
+static void RT_IRAM rt_retry_displaced(uintptr_t inserted_elt)
+{
+    uintptr_t pending = rt_ptr(ARB_CANCEL_FIRST);
+    ARB_CANCEL_FIRST = ARB_CANCEL_LAST = 0u;
+    rt_retry_chain(inserted_elt, pending);
 }
 
 static uint32_t RT_IRAM rt_arb_conflict(uint32_t a, uint32_t b)
@@ -461,6 +611,12 @@ static void RT_IRAM rt_arb_init(uint32_t reset)
     ARB_CURR = 0u;
     ARB_CANCEL_FIRST = 0u;
     ARB_CANCEL_LAST = 0u;
+#if C3_SCHED_V3
+    retained_mask = 0u;
+    finishing_mask = 0u;
+    bis_programs = 0u;
+    g_rt_sched.acl_skip_streak = 0u;
+#endif
     rt_unlock(saved);
 }
 
@@ -480,6 +636,30 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
     unsigned saved = rt_lock();
 #if defined(ESP_PLATFORM)
     uint32_t t0 = esp_cpu_get_cycle_count();
+#endif
+#if C3_SCHED_V3
+    c3_rt_family_t family = rt_family(elt);
+    if (family == C3_RT_UNKNOWN || g_rt_sched.fault) {
+        rt_unlock(saved);
+        return 1u;
+    }
+#endif
+#if C3_SCHED_AUDIT
+    uintptr_t last = 0;
+    unsigned count = 0;
+    for (uintptr_t n = rt_ptr(ARB_WAIT_FIRST); n; n = rt_ptr(NODE_NEXT(n))) {
+        if (++count > 64 || n == elt) {
+            g_rt_sched.fault = 1;
+            rt_unlock(saved);
+            return 1u;
+        }
+        last = n;
+    }
+    if (last != rt_ptr(ARB_WAIT_LAST)) {
+        g_rt_sched.fault = 1;
+        rt_unlock(saved);
+        return 1u;
+    }
 #endif
     uint32_t now_c, now_f;
     rt_time_get(&now_c, &now_f);
@@ -509,6 +689,28 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
         return 1u;
     }
 
+#if C3_SCHED_V3
+    unsigned shifted_programs = 0;
+    bool displaced_acl = false;
+restart_gap_search:;
+    displaced_acl = false;
+    uintptr_t blocker;
+    while ((blocker = rt_retained_blocker(elt)) != 0) {
+        if (!rt_opportunistic(family) || !mode || shifted_programs++ >= 16) {
+            if (family == C3_RT_ACL && rt_is_bis_node(blocker) &&
+                g_rt_sched.acl_skip_streak < 255u) {
+                ++g_rt_sched.acl_skip_streak;
+            }
+            rt_unlock(saved);
+            return 1u;
+        }
+        rt_shift_after_sched(elt, blocker);
+        if (!rt_deadline_ok(elt)) {
+            rt_unlock(saved);
+            return 1u;
+        }
+    }
+#endif
     uintptr_t cand_prev = 0u, victim_start = 0u, victim_end = 0u;
     uintptr_t walk = rt_ptr(ARB_WAIT_FIRST);
     uintptr_t curr = rt_ptr(ARB_CURR);
@@ -516,7 +718,16 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
     if (curr) {
         uint32_t rel = rt_conflict_sched(elt, curr);
         uint32_t act = rt_pair_action(rel, prio, NODE_PRIO(curr), true, mode);
+#if C3_SCHED_V3
+        act = rt_tier_action(rel, family, curr, true, mode, act);
+#endif
         if (act == ACT_REFUSE) {
+#if C3_SCHED_V3
+            if (family == C3_RT_ACL && rt_family(curr) == C3_RT_BIS &&
+                g_rt_sched.acl_skip_streak < 255u) {
+                ++g_rt_sched.acl_skip_streak;
+            }
+#endif
             rt_unlock(saved);
             return 1u;
         }
@@ -535,15 +746,36 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
     while (walk) {
         uint32_t rel = rt_conflict_sched(elt, walk);
         uint32_t act = rt_pair_action(rel, prio, NODE_PRIO(walk), false, mode);
+#if C3_SCHED_V3
+        act = rt_tier_action(rel, family, walk, false, mode, act);
+#endif
         if (act == ACT_STOP_BEFORE) {
             break;
         }
         if (act == ACT_DISPLACE_STOP) {
+#if C3_SCHED_V3
+            if (family == C3_RT_BIS && rt_family(walk) == C3_RT_ACL) {
+                if (displaced_acl) {
+                    rt_unlock(saved);
+                    return 1u;
+                }
+                displaced_acl = true;
+            }
+#endif
             if (!victim_start) victim_start = walk;
             victim_end = walk;
             break;
         }
         if (act == ACT_DISPLACE_WALK) {
+#if C3_SCHED_V3
+            if (family == C3_RT_BIS && rt_family(walk) == C3_RT_ACL) {
+                if (displaced_acl) {
+                    rt_unlock(saved);
+                    return 1u;
+                }
+                displaced_acl = true;
+            }
+#endif
             if (!victim_start) victim_start = walk;
             victim_end = walk;
             walk = rt_ptr(NODE_NEXT(walk));
@@ -552,6 +784,9 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
         if (act == ACT_SHIFT) {
             victim_start = 0u;
             victim_end = 0u;
+#if C3_SCHED_V3
+            displaced_acl = false;
+#endif
             rt_shift_after_sched(elt, walk);
             if (!rt_deadline_ok(elt)) {
                 rt_unlock(saved);
@@ -562,6 +797,12 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
             continue;
         }
         if (act == ACT_REFUSE) {
+#if C3_SCHED_V3
+            if (family == C3_RT_ACL && rt_family(walk) == C3_RT_BIS &&
+                g_rt_sched.acl_skip_streak < 255u) {
+                ++g_rt_sched.acl_skip_streak;
+            }
+#endif
             rt_unlock(saved);
             return 1u;
         }
@@ -570,10 +811,17 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
     }
 
 splice:;
+#if C3_SCHED_V3
+    if (rt_retained_blocker(elt)) goto restart_gap_search;
+#endif
     uintptr_t after;
     if (victim_start) {
         after = rt_ptr(NODE_NEXT(victim_end));
+#if C3_SCHED_V3
+        NODE_NEXT(victim_end) = 0u;
+#else
         rt_cancel_append(victim_start, victim_end);
+#endif
     } else {
         after = cand_prev ? rt_ptr(NODE_NEXT(cand_prev)) : rt_ptr(ARB_WAIT_FIRST);
     }
@@ -584,11 +832,18 @@ splice:;
     if (!after) ARB_WAIT_LAST = rt_u32(elt);
 
     if (victim_start) {
+#if C3_SCHED_V3
+        rt_retry_chain(elt, victim_start);
+#else
         rt_retry_displaced(elt);
+#endif
     }
     if (new_head || victim_start) {
         rt_prog_timer_at(now_c, now_f);
     }
+#if C3_SCHED_V3
+    ++g_rt_sched.accepted[family];
+#endif
     ++g_rt_sched.inserts;
 #if defined(ESP_PLATFORM)
     uint32_t cyc = esp_cpu_get_cycle_count() - t0;
@@ -673,6 +928,15 @@ static void RT_IRAM rt_arb_event_start_isr(void)
         uint32_t kind = rt_prepare_classify(NODE_COARSE(head), NODE_FINE(head),
                                             now_c, now_f, g_rt_sched.prog_delay);
         if (kind == PREP_WAIT) break;
+#if C3_SCHED_V3
+        /* Hold non-BIS nodes while a BIS program is on air, and hold BIS nodes
+         * while a foreign program is on air. Allow a follow-on BIS recovery or
+         * ISR-chain node to enter started() and defer cleanly against our own
+         * active BIS program rather than timing out into PREP_LATE cancel. */
+        const bool head_is_bis = (rt_family(head) == C3_RT_BIS);
+        if (kind != PREP_LATE &&
+            ((bis_programs && !head_is_bis) || (!bis_programs && PROG_COUNT && head_is_bis))) break;
+#endif
 
         ARB_WAIT_FIRST = NODE_NEXT(head);
         if (!ARB_WAIT_FIRST) ARB_WAIT_LAST = 0u;
@@ -684,11 +948,25 @@ static void RT_IRAM rt_arb_event_start_isr(void)
         }
 
         ARB_CURR = rt_u32(head);
+#if C3_SCHED_V3
+        c3_rt_family_t head_fam = rt_family(head);
+        if (head_fam == C3_RT_UNKNOWN || g_rt_sched.fault) {
+            g_rt_sched.fault = 1u;
+            rt_unlock(saved);
+            return;
+        }
+#endif
         uint32_t cbk = NODE_CB_START(head);
         ++g_rt_sched.starts;
+#if C3_SCHED_V3
+        if (head_fam == C3_RT_ACL) {
+            g_rt_sched.acl_skip_streak = 0u;
+        }
+#else
         if (!rt_is_bis_node(head) && (NODE_OPT(head) >> 14) == 0u) {
             g_rt_sched.acl_skip_streak = 0u;
         }
+#endif
         if (cbk) {
             rt_call_arb_cb(cbk, head, false);
             have_time = false;
@@ -731,12 +1009,21 @@ static void RT_IRAM rt_arb_sw_isr(void)
         ARB_CANCEL_FIRST = NODE_NEXT(head);
         if (!ARB_CANCEL_FIRST) ARB_CANCEL_LAST = 0u;
         NODE_NEXT(head) = 0u;
+#if C3_SCHED_V3
+        if (rt_family(head) == C3_RT_UNKNOWN || g_rt_sched.fault) {
+            g_rt_sched.fault = 1u;
+            rt_unlock(saved);
+            return;
+        }
+#endif
         uint32_t cbk = NODE_CB_CANCEL(head);
         ++g_rt_sched.cancels;
+#if !C3_SCHED_V3
         if (!rt_is_bis_node(head) && (NODE_OPT(head) >> 14) == 0u &&
             g_rt_sched.acl_skip_streak < 255u) {
             ++g_rt_sched.acl_skip_streak;
         }
+#endif
         if (cbk) {
             rt_call_arb_cb(cbk, head, true);
         }
@@ -746,11 +1033,29 @@ static void RT_IRAM rt_arb_sw_isr(void)
 
 static bool RT_IRAM rt_prog_push_body(void *descriptor)
 {
-    if (!descriptor || PROG_COUNT >= 14u) {
+    if (!g_rt_sched.active || !descriptor || PROG_COUNT >= 14u) {
         g_rt_sched.fault = 1u;
         return false;
     }
     unsigned prod = PROG_PRODUCER;
+#if C3_SCHED_V3
+    uintptr_t node = rt_ptr(ARB_CURR);
+    unsigned count = PROG_COUNT;
+#if defined(ESP_PLATFORM)
+    const uint32_t *words = descriptor;
+    if (!rt_dram((uintptr_t)descriptor, 32) ||
+        !(c3_acl_controller_rx_prepared_program(node, descriptor) || rt_frame_valid(words[0], words[4])) ||
+        words[1] > RT_COARSE_MASK || words[2] >= 625) {
+        g_rt_sched.fault = 1u;
+        return false;
+    }
+#endif
+    if (!node || prod >= 16u || PROG_VALID(prod) || (retained_mask & (1u << prod)) ||
+        g_rt_sched.fault || rt_family(node) == C3_RT_UNKNOWN) {
+        g_rt_sched.fault = 1u;
+        return false;
+    }
+#endif
     if (prod >= 16u) {
         g_rt_sched.fault = 1u;
         return false;
@@ -782,6 +1087,23 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
         g_rt_sched.fault = 1u;
         return false;
     }
+#endif
+#if C3_SCHED_V3
+    const uint32_t *desc = descriptor;
+    if (!PROG_VALID(prod) || PROG_COUNT != count + 1u || PROG_PRODUCER != ((prod + 1u) & 15u) ||
+        PROG_CBK(prod) != desc[0] || PROG_COARSE(prod) != desc[1] || PROG_TOKEN(prod) != desc[4]) {
+        g_rt_sched.fault = 1u;
+        return false;
+    }
+    bool is_bis = (rt_family(node) == C3_RT_BIS);
+    uintptr_t saved = (uintptr_t)retained[prod];
+    retained[prod][0] = is_bis ? 1u : 0u;
+    NODE_COARSE(saved) = desc[1];
+    NODE_FINE(saved) = desc[2];
+    NODE_DUR(saved) = desc[3] > NODE_DUR(node) ? desc[3] : NODE_DUR(node);
+    NODE_PRIO(saved) = NODE_PRIO(node);
+    retained_mask |= 1u << prod;
+    if (is_bis) bis_programs |= 1u << prod;
 #endif
     ++g_rt_sched.pushes;
     return true;
@@ -821,6 +1143,18 @@ static void RT_IRAM rt_prog_end_isr(void)
         return;
     }
 
+#if C3_SCHED_V3
+    unsigned bit = 1u << slot;
+#if defined(ESP_PLATFORM)
+    if (!rt_frame_valid(PROG_CBK(slot), PROG_TOKEN(slot))) g_rt_sched.fault = 1u;
+#endif
+    if (g_rt_sched.fault || !(retained_mask & bit) || (finishing_mask & bit)) {
+        g_rt_sched.fault = 1u;
+        rt_unlock(saved);
+        return;
+    }
+    finishing_mask |= bit;
+#endif
     uint32_t coarse = PROG_COARSE(slot);
     uint32_t cbk = PROG_CBK(slot);
     uint32_t token = PROG_TOKEN(slot);
@@ -831,6 +1165,15 @@ static void RT_IRAM rt_prog_end_isr(void)
         rt_call_prog_cb(cbk, coarse, token, status);
     }
 
+#if C3_SCHED_V3
+    if (g_rt_sched.fault) {
+        rt_unlock(saved);
+        return;
+    }
+    bis_programs &= ~bit;
+    retained_mask &= ~bit;
+    finishing_mask &= ~bit;
+#endif
     PROG_VALID(slot) = 0u;
     uint8_t n = (uint8_t)(PROG_COUNT - 1u);
     PROG_COUNT = n;
@@ -859,6 +1202,11 @@ static void RT_IRAM rt_prog_skip_isr(void)
         return;
     }
     unsigned cursor = PROG_CONSUMER;
+    if (cursor >= 16u || PROG_PRODUCER >= 16u) {
+        g_rt_sched.fault = 1u;
+        rt_unlock(saved);
+        return;
+    }
     for (unsigned scanned = 0u; scanned < 16u; ++scanned) {
         if (!PROG_COUNT) break;
         if (cursor == PROG_PRODUCER) {
@@ -874,18 +1222,44 @@ static void RT_IRAM rt_prog_skip_isr(void)
             uint16_t ctrl = *(volatile const uint16_t *)(g_test_io->em_base + 16u * cursor);
 #endif
             if (((ctrl >> 3) & 7u) == 6u) {
+#if C3_SCHED_V3
+                unsigned bit = 1u << cursor;
+#if defined(ESP_PLATFORM)
+                if (!rt_frame_valid(PROG_CBK(cursor), PROG_TOKEN(cursor))) g_rt_sched.fault = 1u;
+#endif
+                if (g_rt_sched.fault || !(retained_mask & bit) || (finishing_mask & bit)) {
+                    g_rt_sched.fault = 1u;
+                    rt_unlock(saved);
+                    return;
+                }
+                finishing_mask |= bit;
+#endif
                 uint32_t coarse = PROG_COARSE(cursor);
                 uint32_t cbk = PROG_CBK(cursor);
                 uint32_t token = PROG_TOKEN(cursor);
                 if (cbk) {
                     rt_call_prog_cb(cbk, coarse, token, 4u);
                 }
-                if (cursor == PROG_CONSUMER) {
-                    PROG_CONSUMER = (uint8_t)((cursor + 1u) & 15u);
+#if C3_SCHED_V3
+                if (g_rt_sched.fault) {
+                    rt_unlock(saved);
+                    return;
                 }
+                bis_programs &= ~bit;
+                retained_mask &= ~bit;
+                finishing_mask &= ~bit;
+#endif
                 PROG_VALID(cursor) = 0u;
                 --PROG_COUNT;
                 ++g_rt_sched.skips;
+                if (cursor == PROG_CONSUMER) {
+                    unsigned prod = PROG_PRODUCER;
+                    unsigned next = cursor;
+                    do {
+                        next = (next + 1u) & 15u;
+                    } while (next != prod && !PROG_VALID(next));
+                    PROG_CONSUMER = (uint8_t)next;
+                }
             }
         }
         cursor = (cursor + 1u) & 15u;
@@ -904,6 +1278,20 @@ const c3_rt_sched_t *RT_IRAM c3_rt_sched_state(void)
 bool RT_IRAM c3_rt_sched_acl_defer_allowed(void)
 {
     return g_rt_sched.acl_skip_streak == 0u;
+}
+
+bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)
+{
+#if C3_SCHED_V3
+    return rt_family(elt) == C3_RT_ACL &&
+        g_rt_sched.acl_skip_streak == 0u &&
+        NODE_PRIO(elt) < RT_BIS_NATIVE_PRIO;
+#else
+    return elt != 0u && !rt_is_bis_node(elt) &&
+        (NODE_OPT(elt) >> 14) == 0u &&
+        NODE_PRIO(elt) < RT_BIS_NATIVE_PRIO &&
+        g_rt_sched.acl_skip_streak == 0u;
+#endif
 }
 
 uint32_t RT_IRAM c3_rt_sched_insert(uintptr_t elt)
@@ -1021,11 +1409,20 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
 
     bool ok = stock && !(stock & 3u) &&
         esp_ptr_in_dram((const void *)stock) &&
+#if C3_SCHED_V3
+        rt_v3_baseline((const uint32_t *)stock) &&
+#endif
         em_a0 && !(em_a0 & 1u) && esp_ptr_in_dram((const void *)em_a0) &&
         btdm_power_state_active() && idle_hardware();
 
     if (ok) {
         memset(&g_rt_sched, 0, sizeof g_rt_sched);
+#if C3_SCHED_V3
+        memset(retained, 0, sizeof retained);
+        retained_mask = 0u;
+        finishing_mask = 0u;
+        bis_programs = 0u;
+#endif
         memcpy(g_rt_sched.table, (const void *)stock, sizeof g_rt_sched.table);
         g_rt_sched.stock_table = stock;
         g_rt_sched.em_base = em_a0;
@@ -1079,6 +1476,9 @@ bool c3_rt_sched_retire(c3_rt_sched_stats_t *out)
     esp_cpu_intr_disable(irq8);
 
     bool ok = idle_hardware() &&
+#if C3_SCHED_V3
+        !g_rt_sched.fault && !retained_mask && !finishing_mask && !bis_programs &&
+#endif
         (uintptr_t)*(uintptr_t *volatile *)&r_ip_funcs_p == (uintptr_t)g_rt_sched.table &&
         g_rt_sched.stock_table != 0u;
     if (ok) {
@@ -1127,6 +1527,9 @@ void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
                             c3_rt_finish_end_fn_t finish_end)
 {
     memset(&g_rt_sched, 0, sizeof g_rt_sched);
+#if C3_SCHED_V3
+    retained_mask = finishing_mask = bis_programs = 0;
+#endif
     s_host_ptr_count = 0u;
     g_test_io = io;
     if (io) {

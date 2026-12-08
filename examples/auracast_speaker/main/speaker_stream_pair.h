@@ -11,7 +11,7 @@ extern "C" {
 #define SPEAKER_PAIR_SLOTS      4u
 #define SPEAKER_PAIR_MAX_BYTES  200u
 #define SPEAKER_PAIR_MASK       ((UINT64_C(1) << 39) - 1u)
-#define SPEAKER_PAIR_DEADLINE_US 16000LL
+#define SPEAKER_PAIR_DEADLINE_US 9000LL
 #define SPEAKER_PAIR_MAX_PLC_GAP 8u
 
 typedef struct {

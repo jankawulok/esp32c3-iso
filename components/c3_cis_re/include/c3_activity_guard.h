@@ -26,6 +26,7 @@ bool c3_activity_guard_claim_acl_radio(void);
 bool c3_activity_guard_abort_acl_unstarted(void);
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM
+bool c3_activity_guard_acquire_standalone_slots(const uint8_t *activities, unsigned id_count);
 bool c3_activity_guard_acquire_standalone(const uint8_t activities[7]);
 bool c3_activity_guard_release_standalone(void);
 bool c3_activity_guard_standalone_active(void);

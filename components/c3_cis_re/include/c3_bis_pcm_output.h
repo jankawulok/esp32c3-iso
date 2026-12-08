@@ -38,3 +38,5 @@ bool c3_bis_pcm_output_can_push(void);
 #if C3_CIS_RE_I2S_STREAM_FRACTIONAL
 bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm);
 #endif
+void c3_bis_pcm_output_get_health(uint32_t *out_underruns,uint32_t *out_drops,
+                                  int32_t *out_ppm,uint32_t *out_frac_writes);

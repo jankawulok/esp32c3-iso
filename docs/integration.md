@@ -9,6 +9,12 @@
 
 ---
 
+## Experimental V3 scheduler
+
+Use `-DC3_BIS_PLAYER_SCHED_V3=ON` for the bounded hardware bench. The speaker selects the same component with `-DC3_AURACAST_SCHED_V3=ON`. The latter installs before host discovery and has a separate startup qualification gate. Use a fresh build directory and sdkconfig for each profile. [Player build and test instructions](../examples/bis_player/README.md#v3-scheduler-bench)
+
+V3 uses Mode B's pinned producer identities, BIS finish hooks and receiver ownership checks. It installs the flat arbiter and programmer entries. Remaining routes use the captured controller table. Waiting reservations live in the controller's ordered intrusive list. Published programs retain timing in a fixed 16-entry table indexed by the hardware queue slot, including after the producer reuses its node. Movable scan and advertising windows shift around reserved BIS and ACL intervals. The arbiter preserves native durations and latest-start constraints. If BIS retirement is outstanding, another prepare interrupt leaves the next node linked. Queue publication and retirement checks run in production. `-DC3_SCHED_AUDIT=ON` adds a bounded wait-list check on insertion.
+
 ## Replacement Scheduler Integration (`c3_sched_*`)
 
 The fixed-storage global replacement scheduler (`c3_sched_*`), dual HS/HUS GPTimer owners, and 38-route atomic `r_ip_funcs_p` takeover are default-OFF in `components/c3_cis_re`. Live no-radio (`2026-11-21`) and live ACL + GATT (`2026-11-24`) takeovers passed on ESP32-C3 v0.4 silicon in [`examples/scheduler_baseline`](../examples/scheduler_baseline/README.md); wiring `c3_sched_*` into `auracast_speaker` / `c3_native_receiver_owner` for simultaneous ACL + BIS playback remains ongoing integration work. See [**Replacement Global Scheduler (`scheduler.md`)**](scheduler.md) for the architecture, atomic handoff sequence, module map, and build targets.

@@ -16,6 +16,7 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 bool c3_acl_controller_noop_ready(uint16_t *handle);
 void c3_acl_controller_noop_get_diag(uint32_t out[6]);
+void c3_acl_controller_noop_get_fault_slot0(uint32_t out[4]);
 bool c3_acl_controller_stream_reset_for_next(void);
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM

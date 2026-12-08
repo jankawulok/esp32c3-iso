@@ -12,7 +12,11 @@
 #include "c3_bis_receiver.h"
 #include "c3_bis_sdu_view.h"
 #include "c3_le_audio_gatt.h"
+#if C3_SCHED_V3
+#include "c3_rt_sched.h"
+#else
 #include "c3_sched_owner.h"
+#endif
 #include "c3_sync_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -35,7 +39,7 @@ extern uintptr_t *r_ip_funcs_p;
 
 static const char *TAG = "speaker_sched";
 
-#define MODE_B_RX_RING_SLOTS    8u
+#define MODE_B_RX_RING_SLOTS    16u
 #define MODE_B_MAX_FRAME_BYTES  SPEAKER_PAIR_MAX_BYTES
 #define MODE_B_MAX_ENC_PLAIN    (MODE_B_MAX_FRAME_BYTES - 4u)
 #define MODE_B_BAD_CODE_FAILS   10u
@@ -68,8 +72,10 @@ typedef struct {
 } mode_b_job_t;
 
 /* Fixed static storage in .dram0.bss (avoids bloating .data or DRAM limit). */
+#if !C3_SCHED_V3
 static c3_sched_owner_t s_sched_owner;
 static c3_sched_owner_idle_receipt_t s_scratch_receipt;
+#endif
 
 static StaticTask_t s_bis_tcb;
 static StackType_t s_bis_stack[3584 / sizeof(StackType_t)];
@@ -85,13 +91,57 @@ static atomic_uint s_rx_head;
 static atomic_uint s_rx_tail;
 
 static union {
+#if !C3_SCHED_V3
     c3_sched_route_capture_t scratch_routes;
+#endif
     struct {
         mode_b_rx_item_t rx_ring[MODE_B_RX_RING_SLOTS];
         speaker_stream_pair_t pair_window;
     } stream;
 } s_sched_mem;
 
+#if C3_SCHED_V3
+static unsigned IRAM_ATTR speaker_rt_begin(void)
+{
+    unsigned token = c3_acl_controller_rx_end_before();
+    if (token) c3_acl_epoch_transition_begin();
+    return token;
+}
+
+static void IRAM_ATTR speaker_rt_end(unsigned token)
+{
+    if (token) {
+        c3_acl_epoch_transition_end();
+        c3_acl_controller_rx_end_after(token);
+    }
+}
+
+bool speaker_sched_install(void)
+{
+    return speaker_sched_is_installed() || c3_rt_sched_activate(speaker_rt_begin, speaker_rt_end);
+}
+
+bool speaker_sched_is_installed(void)
+{
+    const c3_rt_sched_t *s = c3_rt_sched_state();
+    return s->active && !s->fault && (uintptr_t)r_ip_funcs_p == (uintptr_t)s->table;
+}
+
+bool speaker_sched_get_stats(uint32_t *adv, uint32_t *aux, uint32_t *scan,
+                             uint32_t *sync, uint32_t *con, uint32_t *bis, bool *fault)
+{
+    const c3_rt_sched_t *s = c3_rt_sched_state();
+    if (!s->active) return false;
+    if (adv) *adv = s->accepted[C3_RT_ADV];
+    if (aux) *aux = s->accepted[C3_RT_AUX];
+    if (scan) *scan = s->accepted[C3_RT_SCAN];
+    if (sync) *sync = s->accepted[C3_RT_SYNC];
+    if (con) *con = s->accepted[C3_RT_ACL];
+    if (bis) *bis = s->accepted[C3_RT_BIS];
+    if (fault) *fault = s->fault;
+    return true;
+}
+#else
 static unsigned IRAM_ATTR speaker_sched_finish_begin(void *ctx, c3_sched_finish_kind_t kind)
 {
     (void)ctx;
@@ -211,6 +261,8 @@ bool speaker_sched_get_stats(uint32_t *adv,
     return true;
 }
 
+#endif
+
 bool speaker_sched_bis_is_idle(void)
 {
     return atomic_load_explicit(&s_bis_state, memory_order_acquire) == MODE_B_BIS_IDLE;
@@ -254,6 +306,9 @@ static bool mode_b_rx_sink(uint8_t bis,
         memcpy(item->data, data, length);
     }
     atomic_store_explicit(&s_rx_head, w + 1u, memory_order_release);
+    if (s_bis_task) {
+        xTaskNotifyGive(s_bis_task);
+    }
     return true;
 }
 
@@ -501,7 +556,17 @@ static void mode_b_bis_worker(void *arg)
             vTaskDelay(pdMS_TO_TICKS(5u));
         }
 
-        if (job.bass_targeted && lease_ready) {
+        if (!lease_ready) {
+            ESP_LOGE(TAG, "Mode B standalone lease timeout");
+            c3_sync_probe_log_manager_states();
+            c3_acl_controller_rx_clear_crypto();
+            audio_output_finish();
+            finish_session_control(&job, true);
+            atomic_store_explicit(&s_bis_state, MODE_B_BIS_IDLE, memory_order_release);
+            continue;
+        }
+
+        if (job.bass_targeted) {
             portENTER_CRITICAL(job.ctrl_lock);
             speaker_control_mark_bass_started(job.ctrl, dec.bis_bitfield);
             portEXIT_CRITICAL(job.ctrl_lock);
@@ -519,11 +584,21 @@ static void mode_b_bis_worker(void *arg)
 
         bool clean = false;
         bool bad_code_detected = false;
+        int64_t next_health_us = esp_timer_get_time() + 1000000LL;
         while (!c3_acl_controller_stream_done(&clean)) {
             if (atomic_load_explicit(&s_bis_stop_req, memory_order_acquire)) {
                 c3_acl_controller_stream_request_stop();
             }
-            drain_rx_ring_and_flush(esp_timer_get_time());
+            const int64_t loop_now = esp_timer_get_time();
+            drain_rx_ring_and_flush(loop_now);
+            if (loop_now >= next_health_us) {
+                next_health_us = loop_now + 1000000LL;
+                int32_t ppm = 0;
+                if (c3_acl_controller_rx_clock_ppm(&ppm)) {
+                    audio_output_set_rate_ppm(ppm);
+                }
+                audio_output_check_health();
+            }
             if (dec.encrypted && !bad_code_detected) {
                 uint32_t valid_frames = 0u, plc_frames = 0u, dec_err = 0u;
                 audio_output_get_stats(&valid_frames, &plc_frames, &dec_err);
@@ -536,7 +611,7 @@ static void mode_b_bis_worker(void *arg)
                     c3_acl_controller_stream_request_stop();
                 }
             }
-            vTaskDelay(1);
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2u));
         }
         drain_rx_ring_and_flush(esp_timer_get_time());
         c3_acl_controller_rx_clear_crypto();
@@ -566,6 +641,20 @@ static void mode_b_bis_worker(void *arg)
 
         const bool reusable = clean && c3_acl_controller_stream_reset_for_next();
         if (!reusable) {
+            c3_acl_controller_noop_drain();
+            uint32_t nd[6] = {0}, rd[6] = {0}, f0[4] = {0};
+            c3_acl_controller_noop_get_diag(nd);
+            c3_acl_controller_rx_get_diag(rd);
+            c3_acl_controller_noop_get_fault_slot0(f0);
+            ESP_LOGW(TAG,
+                     "Mode B fault diag noop=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                     "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                     " rx=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                     "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                     " f0=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32,
+                     nd[0], nd[1], nd[2], nd[3], nd[4], nd[5],
+                     rd[0], rd[1], rd[2], rd[3], rd[4], rd[5],
+                     f0[0], f0[1], f0[2], f0[3]);
             ESP_LOGW(TAG, "Mode B controller lease cannot rearm (clean=%u); keeping safe exhaustion",
                      (unsigned)clean);
         }
@@ -600,7 +689,7 @@ bool speaker_sched_bis_start(c3_bis_acquisition_t *acq,
     if (!s_bis_task) {
         s_bis_task = xTaskCreateStatic(mode_b_bis_worker, "mode_b_bis",
                                        sizeof(s_bis_stack) / sizeof(StackType_t),
-                                       NULL, 4, s_bis_stack, &s_bis_tcb);
+                                       NULL, 6, s_bis_stack, &s_bis_tcb);
         if (!s_bis_task) {
             atomic_store_explicit(&s_bis_state, MODE_B_BIS_IDLE, memory_order_release);
             return false;

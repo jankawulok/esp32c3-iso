@@ -1,5 +1,28 @@
 # Packaging validation
 
+## V3 flat scheduler — BIS player (2026-12-03)
+
+ESP32-C3 rev v0.4, controller `51d9dfd`, two unencrypted BIS, 10 ms ISO interval, NSE 3, 120-byte frames at 48 kHz. The player discovered the transmitter using stock periodic sync, installed V3 after handoff, decoded stereo LC3 and drove I2S. The final firmware ELF SHA-256 was `899e1394229b1fa479624ab6a1fbafac8d6db6fde3e87ba458a5d55afee04500`.
+
+| 20-second playback measurement | Standalone, before advertising startup reorder | Final build, Mac ACL connected during playback |
+| --- | ---: | ---: |
+| Radio events | 3,961 | 3,856 |
+| Good packets, left / right | 1,968 / 1,958 | 1,924 / 1,927 |
+| PCM frames queued / consumed | 2,001 / 2,001 | 1,999 / 1,999 |
+| Stereo frames with both channels valid | 1,929 | 1,887 |
+| Concealed frames, left / right | 33 / 43 | 76 / 73 |
+| Decoder errors / output drops | 0 / 0 | 0 / 0 |
+| Maximum insert time | 8 µs | 8 µs |
+| Scheduler pushes / ends | 4,066 / 4,066 | 3,980 / 3,980 |
+
+Both capture checks passed with the default 5% worst-channel concealment limit. In the concurrent run the Mac accepted a 285 ms ACL interval. Receiver lease restoration preceded audio shutdown. The player then disconnected the ACL and retired the scheduler with `fault=0`. These are bounded playback and ownership checks. Acoustic latency, long-duration stability and encrypted reception were outside these runs.
+
+The full receiver host gate passed. The V3 insertion and retained-program regression also passed with Clang ASan/UBSan and audit enabled. On the final ELF, the direct IRAM closure check covered 13 arbiter, programmer and finish roots, reaching 54 functions and 7,580 bytes with zero placement failures. The flat scheduler object and retained interval storage occupied 3,006 bytes of static data by symbol size. Indirect controller callbacks are outside the direct closure calculation.
+
+Earlier runs exposed a live BIS owner being replaced before its native pop receipt and a player applying the timed-I2S startup threshold to immediate playback. V3 now holds the pending head during BIS retirement. The player applies the startup lead threshold only to timestamped I2S starts. One subsequent startup stopped at the first rearm and retained ownership. The final build configures advertising before publishing the BIS source, and distinguishes backing validation failure in the task log. Earlier runs also lost the USB endpoint and restarted with the bench untouched. The captures did not establish the cause. The checker rejects captures spanning disconnects or multiple boots.
+
+An earlier **speaker** V3 image advertised successfully, then hit `lld_scan.c:1029` on scan insertion. Disassembly of the pinned image shows the assertion follows a nonzero return from the arbiter insert route. Movable scan windows now shift around retained programs and pending advertising. Final speaker firmware was built. The player acquires periodic sync before takeover, so its successful runs leave the speaker scan-start case open.
+
 ## Live ACL + GATT scheduler takeover — 2026-11-24
 
 Final receipt: ESP32-C3 v0.4 (`/dev/cu.usbmodem1101`) live BLE advertising + peripheral ACL + GATT takeover PASS (`pass=1`, `connects=2`, `disconnects=2`, `gatt_reads=31`, `gatt_writes=30`, `param_upd_req=1`, `param_updates=1`, `upd_status=0` (`itvl=9 -> 36`), `adv_inserts=32`, `con_inserts=261`, `removes=295`, `pushes=293`, `starts=293`, `finish_completed=293`, `frame_returns=293`, `slice_completed=18`, `plan_completed=7`, `runtime_passes=586`, `cb_returns=293`, `fault=0`, `pre_retire_idle=1`, `hs_disabled=1`, `hus_disabled=1`, `queue=5/5/0`, `retired=1`, `can_disable=1`, `restored_exact=1`, `owners=1:3/1:3`, `post_idle=1`, `step=9/9`, `rel=1/1`, `stack_hwm=1384`, zero panics/traps/IWDT/resets); Mac `bleak` central PASS (`LIVE_ACL_CENTRAL PASS sessions=2 reads=31 writes=30`); complete receiver host gate (`tools/check_receiver_host.py`) PASS (radio not tested, including 6 positive/negative in-place ACL duration sync tests in `tests/test_sched_engine.c`); all 3 sibling `examples/scheduler_baseline` CMake configurations (`-O2`, `CONFIG_FREERTOS_ISR_STACKSIZE=3072`) built cleanly; strict direct-transfer audit (`audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`) PASS (`Direct scheduler transfers {'app': 1, 'rom': 39}`, 1 approved transfer `push -> 0x40001540 r_sch_prog_push`, `unapproved_app_transfers: []`, `rom_ip_0x860_loads: []`); 39-root RT IRAM closure audit (`check_scheduler_rt_closure.py`) PASS (`direct_code_placement_pass: true`, 276 ELF functions / 83,134 bytes, `failures: []`, `rom_targets` contains only `__call_memset`, `__call_r_emi_get_mem_addr_by_offset`, `__call_r_sdk_config_get_opts`, zero `__call___udivdi3`/`__call___umoddi3`).

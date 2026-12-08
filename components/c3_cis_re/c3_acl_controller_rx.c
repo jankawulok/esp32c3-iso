@@ -70,6 +70,11 @@ static void rmt_seq_hop_cb(unsigned hop_index, const c3_rmt_seq_hop_t *hop,
 extern uint8_t sch_arb_env[],sch_prog_env[];
 extern uintptr_t __real_r_sch_prog_push(uintptr_t);
 #define TOKEN 0x531101u
+#if C3_CIS_RE_STANDALONE_STREAM
+#define RX_BACKING_ACTIVITY 8u
+#else
+#define RX_BACKING_ACTIVITY 2u
+#endif
 #define BUDGET_US (C3_CIS_RE_ACL_CONTROLLER_BIS?((C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_ACL_STREAM_EARLY_END)?620u:(C3_CIS_RE_ACL_STREAM_ISR_CHAIN?750u:1100u)):900u)
 #define Q8(n) (*(volatile uint8_t *)(sch_prog_env+(n)))
 /* Component-owned records, not a recovered controller ABI. The physical
@@ -456,14 +461,14 @@ static uintptr_t IRAM_ATTR call1(uintptr_t fn,uintptr_t arg)
 static bool IRAM_ATTR drain_rx(void)
 {
     for(unsigned n=0;n<10u;++n) {
-        if(!__real_r_lld_rxdesc_check_hack(2u))return true;
+        if(!__real_r_lld_rxdesc_check_hack(RX_BACKING_ACTIVITY))return true;
         uintptr_t env=(uintptr_t)p_lld_env;
         if(env<0x3fc80000u || env>0x3fce0000u-217u)return false;
         unsigned cursor=*(volatile uint8_t *)(env+216u);if(cursor>=10u)return false;
         uintptr_t base=call1(r_plf_funcs_p[47],0x1000u);
         if(base<0x3fc80000u || base>0x3fce0000u-200u)return false;
         volatile uint16_t *d=(volatile uint16_t *)(base+20u*cursor);
-        if((d[6]>>11)!=2u)return false;
+        if((d[6]>>11)!=RX_BACKING_ACTIVITY)return false;
         ++RX_CURRENT.packets;unsigned len=d[2]>>8;
         if(!(d[1]&15u) && len && len<=sizeof payload) {
             uintptr_t p=call1(r_plf_funcs_p[47],d[9]);
@@ -1197,7 +1202,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     program[0]=(uintptr_t)frame;program[1]=word((const uint8_t *)node,4);
     program[2]=word((const uint8_t *)node,8);program[3]=C3_CIS_RE_ACL_CONTROLLER_BIS?((C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_ACL_STREAM_EARLY_END)?2000u:2600u):2000u;program[4]=TOKEN+attempt;
     ((uint8_t *)program)[20]=5;((uint8_t *)program)[23]=15;
-    ((uint8_t *)program)[24]=2;((uint8_t *)program)[26]=1;
+    ((uint8_t *)program)[24]=(uint8_t)RX_BACKING_ACTIVITY;((uint8_t *)program)[26]=1;
 #if C3_CIS_RE_ARBITER_RECEIPT_REPLAY
     RX_CURRENT.receipt.expected_callback=program[0];RX_CURRENT.receipt.expected_token=program[4];
 #endif
@@ -2173,6 +2178,14 @@ bool c3_acl_controller_rx_reset_session(void)
     portEXIT_CRITICAL(&mux);
     if(idle)c3_acl_controller_rx_clear_crypto();
     return idle;
+}
+#endif
+
+#if C3_SCHED_V3
+bool IRAM_ATTR c3_acl_controller_rx_prepared_program(uintptr_t node, const void *descriptor)
+{
+    return descriptor == program && RX_CURRENT.object == node &&
+        !atomic_load_explicit(&RX_CURRENT.published, memory_order_acquire);
 }
 #endif
 

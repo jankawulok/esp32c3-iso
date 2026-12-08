@@ -1,0 +1,7 @@
+[mapping:speaker_lc3_hot]
+archive: libesp_audio_codec.a
+entries:
+    lc3_mdct (noflash_text)
+    lc3_mdct_base (noflash_text)
+    lc3_ltpf (noflash_text)
+    lc3_dct2 (noflash_text)

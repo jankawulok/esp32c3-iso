@@ -23,6 +23,10 @@ static c3_iso_shadow_calendar_t receipt_replay_scratch;
 #include "c3_activity_guard.h"
 #include "c3_backing_observation.h"
 #endif
+#if C3_CIS_RE_STANDALONE_STREAM
+#include "c3_rx_owner.h"
+#include "c3_sync_probe.h"
+#endif
 #include "c3_bt_probe.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
@@ -422,7 +426,11 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
             continue;
         }
         if(defer_ok && !acl_deferred_one && wmode==0u && wprio<250u &&
-           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u) {
+           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u
+#if C3_CIS_RE_RT_SCHED
+           && c3_rt_sched_node_is_deferrable_acl(live_wait)
+#endif
+           ) {
             acl_deferred_one=true;
             live_wait=*(volatile uintptr_t *)live_wait;
             continue;
@@ -437,10 +445,11 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
         break;
     }
     if(hop==8u && live_wait!=0u)live_ok=false;
+    const uint32_t entry_lead=(model->count>1u)?(3075u+60u*model->count):3200u;
     for(unsigned i=0u;i<model->count && live_ok;++i) {
         uint64_t st=model->entries[i].request.start_hus;
         uint64_t lead=st>=now_live?st-now_live:C3_ISO_SCHED_WRAP-(now_live-st);
-        if(lead<3200u || lead>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        if(lead<entry_lead || lead>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
         if(has_cutoff && (lead>cutoff || model->entries[i].request.duration_hus>cutoff-lead))live_ok=false;
     }
     if(!live_ok) {
@@ -833,6 +842,14 @@ void c3_acl_controller_noop_get_diag(uint32_t out[6])
     out[4]=*(volatile uint32_t *)(sch_arb_env+8u);
     out[5]=queue_word();
 }
+void c3_acl_controller_noop_get_fault_slot0(uint32_t out[4])
+{
+    if(!out)return;
+    out[0]=receipts[0].kind;
+    out[1]=insertion_rc[0];
+    out[2]=publication_lead[0];
+    out[3]=submit_us_max;
+}
 #endif
 void c3_acl_controller_noop_owner_poll(uint16_t handle)
 {
@@ -880,20 +897,30 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM
     if(state==0u) {
+        static bool standalone_fail_logged;
         (void)handle;
-        if(!c3_acl_controller_rx_source_ready())return;
-        static const uint8_t ids[7]={2,3,8,4,5,6,7};
-        if(c3_activity_guard_acquire_standalone(ids)) {
+        if(!c3_acl_controller_rx_source_ready()) {
+            standalone_fail_logged=false;
+            return;
+        }
+        static const uint8_t sid = 8u;
+        if(c3_activity_guard_acquire_standalone_slots(&sid, 1u)) {
+            standalone_fail_logged=false;
             bool staged=c3_coex_backing_stage_standalone(false) && c3_acl_controller_rx_prepare();
             stream_handle=UINT16_MAX;stream_owner=xTaskGetCurrentTaskHandle();
             atomic_store_explicit(&lease_state,staged?1u:3u,memory_order_release);
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-            ESP_LOGW("c3_acl_ctrl_lease","standalone acquired mask=1f8 stage_ok=%u rx_enabled=%u",
+            ESP_LOGW("c3_acl_ctrl_lease","standalone acquired slot=8 stage_ok=%u rx_enabled=%u",
                 staged,C3_CIS_RE_ACL_CONTROLLER_RX);
 #else
-            ESP_LOGI("c3_acl_ctrl_lease","standalone acquired mask=1f8 stage_ok=%u rx_enabled=%u",
+            ESP_LOGI("c3_acl_ctrl_lease","standalone acquired slot=8 stage_ok=%u rx_enabled=%u",
                 staged,C3_CIS_RE_ACL_CONTROLLER_RX);
 #endif
+        } else if (!standalone_fail_logged) {
+            standalone_fail_logged=true;
+            ESP_LOGW("c3_acl_ctrl_lease","standalone acquire slot=8 refused sync_rel=%u rx_idle=%u",
+                (unsigned)c3_sync_probe_activity_released(),(unsigned)c3_rx_owner_idle());
+            c3_sync_probe_log_manager_states();
         }
         return;
     }
@@ -999,7 +1026,8 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
         ) {
 #if C3_CIS_RE_STANDALONE_STREAM
-            bool rearmed=c3_coex_backing_rearm_standalone() && c3_acl_controller_rx_rearm();
+            bool backing_ok=c3_coex_backing_rearm_standalone();
+            bool rearmed=backing_ok && c3_acl_controller_rx_rearm();
 #elif C3_CIS_RE_ACL_CONTROLLER_STREAM
             bool rearmed=c3_coex_backing_rearm(handle) && c3_acl_controller_rx_rearm();
 #else
@@ -1008,7 +1036,11 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
             if(!rearmed) {
                 atomic_store_explicit(&lease_state,3u,memory_order_release);
+#if C3_CIS_RE_STANDALONE_STREAM
+                ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained (backing=%u)",(unsigned)backing_ok);
+#else
                 ESP_LOGE("c3_acl_ctrl_lease","rearm failed; ownership retained");
+#endif
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
                 c3_acl_controller_stream_finish(false);
 #if C3_CIS_RE_ACL_CONTROLLER_RX

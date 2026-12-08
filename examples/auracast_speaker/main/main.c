@@ -5,6 +5,8 @@
 #include "c3_bis_owner_task.h"
 #include "c3_bis_receiver.h"
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
+#include "c3_acl_controller_noop.h"
+#include "c3_acl_controller_rx.h"
 #include "c3_bt_probe.h"
 #endif
 #include "c3_le_audio_gatt.h"
@@ -81,18 +83,17 @@ static void nvs_load_volume(uint8_t *out_vol, bool *out_muted)
     *out_muted = (mute != 0u);
 }
 
-static void nvs_save_volume(uint8_t vol, bool muted)
+static bool nvs_save_volume(uint8_t vol, bool muted)
 {
     nvs_handle_t h = 0;
     if (nvs_open(NVS_VOLUME_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
-        return;
+        return false;
     }
     esp_err_t rc1 = nvs_set_u8(h, "vol", vol);
     esp_err_t rc2 = nvs_set_u8(h, "mute", muted ? 1u : 0u);
-    if (rc1 == ESP_OK && rc2 == ESP_OK) {
-        (void)nvs_commit(h);
-    }
+    bool saved = rc1 == ESP_OK && rc2 == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    return saved;
 }
 
 #if !AURACAST_SPEAKER_REPLACEMENT_SCHED
@@ -470,10 +471,14 @@ static void start_bis_session(bool bass_targeted,
 static void control_task(void *context)
 {
     (void)context;
+    int64_t volume_due_us = 0;
     int64_t next_log_us = 0;
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
     uint8_t acl_upd_tries = 0u;
     int64_t acl_upd_next_us = 0;
+    uint16_t last_acl_itvl = UINT16_MAX;
+    uint16_t last_acl_lat = UINT16_MAX;
+    uint16_t last_acl_to = UINT16_MAX;
 #endif
 
     for (;;) {
@@ -482,42 +487,59 @@ static void control_task(void *context)
             continue;
         }
 
-        if (atomic_exchange(&s_vol_dirty, false)) {
+        int64_t now = esp_timer_get_time();
+        if (atomic_exchange(&s_vol_dirty, false)) volume_due_us = now + 3000000;
+        if (volume_due_us &&
+            (now >= volume_due_us || (uint16_t)atomic_load(&s_acl_conn_handle) == BLE_HS_CONN_HANDLE_NONE)) {
             uint8_t v = 0u;
             bool m = false;
             c3_le_audio_gatt_get_volume(&v, &m);
-            if (v != s_saved_vol || m != s_saved_muted) {
-                nvs_save_volume(v, m);
+            if ((v == s_saved_vol && m == s_saved_muted) || nvs_save_volume(v, m)) {
+                volume_due_us = 0;
                 s_saved_vol = v;
                 s_saved_muted = m;
+            } else {
+                volume_due_us = now + 3000000;
             }
         }
 
-        int64_t now = esp_timer_get_time();
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
         uint16_t ch = (uint16_t)atomic_load(&s_acl_conn_handle);
         if (ch == BLE_HS_CONN_HANDLE_NONE) {
             acl_upd_tries = 0u;
             acl_upd_next_us = 0;
-        } else if (acl_upd_tries < 3u) {
+            last_acl_itvl = UINT16_MAX;
+            last_acl_lat = UINT16_MAX;
+            last_acl_to = UINT16_MAX;
+        } else {
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(ch, &desc) == 0) {
-                if (desc.conn_itvl >= 160u && desc.conn_latency == 0u &&
-                    desc.supervision_timeout >= 400u) {
+                if (desc.conn_itvl >= 204u && desc.conn_itvl <= 228u &&
+                    desc.conn_latency >= 2u && desc.supervision_timeout >= 400u) {
                     acl_upd_tries = 3u;
-                } else {
+                } else if (acl_upd_tries < 3u) {
                     int64_t conn_since = atomic_load(&s_acl_conn_since_us);
-                    if (now >= conn_since + 1000000LL && now >= acl_upd_next_us) {
+                    if (now >= conn_since + 500000LL && now >= acl_upd_next_us) {
                         struct ble_gap_upd_params upd = {
-                            .itvl_min = 160u,
-                            .itvl_max = 240u,
-                            .latency = 0u,
-                            .supervision_timeout = 400u,
+                            .itvl_min = 204u,
+                            .itvl_max = 228u,
+                            .latency = 3u,
+                            .supervision_timeout = 500u,
                         };
                         (void)ble_gap_update_params(ch, &upd);
                         ++acl_upd_tries;
                         acl_upd_next_us = now + 2000000LL;
                     }
+                }
+                if (desc.conn_itvl != last_acl_itvl ||
+                    desc.conn_latency != last_acl_lat ||
+                    desc.supervision_timeout != last_acl_to) {
+                    last_acl_itvl = desc.conn_itvl;
+                    last_acl_lat = desc.conn_latency;
+                    last_acl_to = desc.supervision_timeout;
+                    ESP_LOGI(TAG, "ACL params itvl=%u lat=%u to=%u",
+                             (unsigned)desc.conn_itvl, (unsigned)desc.conn_latency,
+                             (unsigned)desc.supervision_timeout);
                 }
             }
         }
@@ -569,15 +591,39 @@ static void control_task(void *context)
             uint32_t adv = 0u, aux_adv = 0u, scan = 0u, sync = 0u, con = 0u, bis = 0u;
             bool sched_fault = false;
             (void)speaker_sched_get_stats(&adv, &aux_adv, &scan, &sync, &con, &bis, &sched_fault);
+            uint32_t i2s_u = 0u, i2s_d = 0u, fw = 0u;
+            int32_t i2s_ppm = 0;
+            audio_output_get_i2s_health(&i2s_u, &i2s_d, &i2s_ppm, &fw);
+            uint32_t rx_ev = 0u, rx_good[2] = {0}, rx_miss[2] = {0}, rx_copy[3] = {0};
+            c3_acl_controller_rx_get_stats(&rx_ev, rx_good, rx_miss, rx_copy);
             ESP_LOGI(TAG,
                      "acl=%u bis_state=%u frames_ok=%" PRIu32 " plc=%" PRIu32 " dec_err=%" PRIu32
                      " vol=%u mute=%u sched adv=%" PRIu32 "/%" PRIu32 " scan=%" PRIu32
-                     " sync=%" PRIu32 " con=%" PRIu32 " bis=%" PRIu32 " fault=%u",
+                     " sync=%" PRIu32 " con=%" PRIu32 " bis=%" PRIu32 " fault=%u"
+                     " i2s_u=%" PRIu32 " d=%" PRIu32 " ppm=%" PRId32 " fw=%" PRIu32
+                     " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32,
                      (unsigned)c3_le_audio_peripheral_is_connected(),
                      bis_state,
                      valid, plc, errs,
                      (unsigned)vol, (unsigned)muted,
-                     adv, aux_adv, scan, sync, con, bis, (unsigned)sched_fault);
+                     adv, aux_adv, scan, sync, con, bis, (unsigned)sched_fault,
+                     i2s_u, i2s_d, i2s_ppm, fw,
+                     rx_copy[0], rx_copy[1], rx_copy[2]);
+            if (bis_state == 3u) {
+                uint32_t nd[6] = {0}, rd[6] = {0}, f0[4] = {0};
+                c3_acl_controller_noop_get_diag(nd);
+                c3_acl_controller_rx_get_diag(rd);
+                c3_acl_controller_noop_get_fault_slot0(f0);
+                ESP_LOGW(TAG,
+                         "exhausted noop=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                         "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                         " rx=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                         "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32
+                         " f0=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32,
+                         nd[0], nd[1], nd[2], nd[3], nd[4], nd[5],
+                         rd[0], rd[1], rd[2], rd[3], rd[4], rd[5],
+                         f0[0], f0[1], f0[2], f0[3]);
+            }
 #else
             ESP_LOGI(TAG,
                      "acl=%u bis_state=%u frames_ok=%" PRIu32 " plc=%" PRIu32 " dec_err=%" PRIu32 " vol=%u mute=%u",

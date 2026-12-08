@@ -864,10 +864,11 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_APP_RESTART_PROBE=$<BOOL:${C3_CIS_RE_APP_RESTART_PROBE}>)
 
 option(C3_CIS_RE_I2S_PLAYBACK "Board WS1/BCLK2/DATA3/Gain4 listening image" OFF)
-set(C3_CIS_RE_PCM_PREBUFFER_FRAMES "2" CACHE STRING "PCM startup prebuffer: one to three 10ms frames")
+set(C3_CIS_RE_PCM_PREBUFFER_FRAMES "2" CACHE STRING "PCM startup prebuffer: one to four 10ms frames")
 set(C3_CIS_RE_I2S_DMA_BUFFERS "4" CACHE STRING "I2S DMA descriptor count: two to four")
-if(NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES MATCHES "^[123]$" OR
-   NOT C3_CIS_RE_I2S_DMA_BUFFERS MATCHES "^[234]$")
+if(NOT C3_CIS_RE_PCM_PREBUFFER_FRAMES MATCHES "^[1234]$" OR
+   NOT C3_CIS_RE_I2S_DMA_BUFFERS MATCHES "^[234]$" OR
+   (C3_CIS_RE_LEAN_BUILD AND C3_CIS_RE_PCM_PREBUFFER_FRAMES STREQUAL "4"))
     message(FATAL_ERROR "Invalid PCM prebuffer or I2S DMA buffer count")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
@@ -1764,7 +1765,13 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
 
 
+option(C3_CIS_RE_SCHED_V3 "Mode B flat scheduler with deadline reservations" OFF)
+option(C3_SCHED_AUDIT "Check the flat scheduler wait-list before insertion" OFF)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_SCHED_V3=$<BOOL:${C3_CIS_RE_SCHED_V3}> C3_SCHED_AUDIT=$<BOOL:${C3_SCHED_AUDIT}>)
 option(C3_CIS_RE_RT_SCHED "Flat zero-allocation hard-realtime BLE arbiter/programmer replacement" OFF)
+if(C3_CIS_RE_SCHED_V3 AND NOT C3_CIS_RE_RT_SCHED)
+    message(FATAL_ERROR "C3_CIS_RE_SCHED_V3 requires C3_CIS_RE_RT_SCHED")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RT_SCHED=$<BOOL:${C3_CIS_RE_RT_SCHED}>)
 
 if(C3_CIS_RE_LEAN_BUILD AND (NOT C3_CIS_RE_RT_SCHED OR NOT C3_CIS_RE_ACL_CONTROLLER_STREAM))

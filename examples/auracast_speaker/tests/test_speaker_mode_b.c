@@ -301,6 +301,55 @@ static void test_encrypted_biginfo_decrypt_and_pair(void)
     assert(!c3_bis_crypto_decrypt(&wrong_ctx, ctr, hdr_l, cipher_l, 124u, dec_l, sizeof(dec_l), &dec_l_len));
 }
 
+static void test_2bis_double_miss_no_stall(void)
+{
+    speaker_stream_pair_t pair;
+    uint8_t left[80], right[80];
+    reset_log();
+    speaker_stream_pair_reset(&pair, 2u, 1u, 80u);
+
+    fill_pattern(left, 80u, 0x10u);
+    fill_pattern(right, 80u, 0x20u);
+    speaker_stream_pair_offer(&pair, 1u, 10u, left, 80u, 1000LL, test_can_deliver, test_deliver);
+    speaker_stream_pair_offer(&pair, 2u, 10u, right, 80u, 1100LL, test_can_deliver, test_deliver);
+    assert(g_delivery_count == 1u);
+    assert(g_deliveries[0].ch[0].valid && g_deliveries[0].ch[1].valid);
+    assert(g_deliveries[0].ch[0].event_counter == 10u);
+
+    /* Counter 11 completely missed; counter 12 BIS1 arrives -> 11 flushes immediately as dual PLC. */
+    fill_pattern(left, 80u, 0x12u);
+    fill_pattern(right, 80u, 0x22u);
+    speaker_stream_pair_offer(&pair, 1u, 12u, left, 80u, 21000LL, test_can_deliver, test_deliver);
+    assert(g_delivery_count == 2u);
+    assert(!g_deliveries[1].ch[0].valid && !g_deliveries[1].ch[1].valid);
+    assert(g_deliveries[1].ch[0].event_counter == 11u);
+
+    /* Counter 12 BIS2 arrives -> counter 12 delivers both valid. */
+    speaker_stream_pair_offer(&pair, 2u, 12u, right, 80u, 21500LL, test_can_deliver, test_deliver);
+    assert(g_delivery_count == 3u);
+    assert(g_deliveries[2].ch[0].valid && g_deliveries[2].ch[1].valid);
+    assert(g_deliveries[2].ch[0].event_counter == 12u);
+    assert(memcmp(g_deliveries[2].ch[0].data, left, 80u) == 0);
+    assert(memcmp(g_deliveries[2].ch[1].data, right, 80u) == 0);
+
+    /* Two consecutive double misses (13, 14) followed by 15 BIS1+BIS2. */
+    fill_pattern(left, 80u, 0x15u);
+    fill_pattern(right, 80u, 0x25u);
+    speaker_stream_pair_offer(&pair, 1u, 15u, left, 80u, 51000LL, test_can_deliver, test_deliver);
+    assert(g_delivery_count == 5u);
+    assert(!g_deliveries[3].ch[0].valid && !g_deliveries[3].ch[1].valid &&
+           g_deliveries[3].ch[0].event_counter == 13u);
+    assert(!g_deliveries[4].ch[0].valid && !g_deliveries[4].ch[1].valid &&
+           g_deliveries[4].ch[0].event_counter == 14u);
+
+    speaker_stream_pair_offer(&pair, 2u, 15u, right, 80u, 51500LL, test_can_deliver, test_deliver);
+    assert(g_delivery_count == 6u);
+    assert(g_deliveries[5].ch[0].valid && g_deliveries[5].ch[1].valid);
+    assert(g_deliveries[5].ch[0].event_counter == 15u);
+    assert(memcmp(g_deliveries[5].ch[0].data, left, 80u) == 0);
+    assert(memcmp(g_deliveries[5].ch[1].data, right, 80u) == 0);
+}
+
 int main(void)
 {
     test_1bis_mono_and_plc();
@@ -308,6 +357,7 @@ int main(void)
     test_2bis_pairing_ooo_wrap_and_deadline();
     test_multi_session_resets();
     test_encrypted_biginfo_decrypt_and_pair();
+    test_2bis_double_miss_no_stall();
     puts("Auracast speaker Mode B (1/2-BIS pairing, wrap/PLC, multi-session, AES-CCM): PASS");
     return 0;
 }

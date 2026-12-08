@@ -192,7 +192,11 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
             continue;
         }
         if(allow_acl_defer && !acl_deferred_one && mode==0u && prio<250u &&
-           lead>=3500u && lead<C3_ISO_SCHED_WRAP/2u) {
+           lead>=3500u && lead<C3_ISO_SCHED_WRAP/2u
+#if C3_CIS_RE_RT_SCHED
+           && c3_rt_sched_node_is_deferrable_acl(w)
+#endif
+           ) {
             acl_deferred_one=true;
             w=*(volatile uintptr_t *)w;
             continue;
@@ -212,6 +216,35 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
     *out_cutoff=0u;
     return true;
 }
+static bool standalone_load_and_fit(uint64_t now,const c3_iso_sched_request_t *reqs,unsigned count,
+    bool has_cutoff,uint64_t cutoff,uint32_t min_lead)
+{
+    if(++stream_generation==0u)++stream_generation;
+    return c3_iso_scheduler_load_workspace(&stream_model,stream_generation,reqs,count,
+        NULL,0u,now,min_lead,&stream_workspace) &&
+        standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,min_lead);
+}
+static bool standalone_try_defer_fit(uint64_t now,bool has_cutoff,const c3_iso_sched_request_t *reqs,
+    unsigned count,uint32_t min_lead,bool *defer_cached,bool *defer_valid,
+    bool *defer_has_cutoff,uint64_t *defer_cutoff,bool *used_acl_defer)
+{
+#if C3_CIS_RE_RT_SCHED
+    if(!has_cutoff || !c3_rt_sched_acl_defer_allowed())return false;
+    if(!*defer_cached) {
+        *defer_cached=true;
+        *defer_valid=standalone_find_cutoff(now,true,defer_has_cutoff,defer_cutoff,NULL);
+    }
+    if(!*defer_valid)return false;
+    if(standalone_load_and_fit(now,reqs,count,*defer_has_cutoff,*defer_cutoff,min_lead)) {
+        *used_acl_defer=true;
+        return true;
+    }
+#else
+    (void)now;(void)has_cutoff;(void)reqs;(void)count;(void)min_lead;
+    (void)defer_cached;(void)defer_valid;(void)defer_has_cutoff;(void)defer_cutoff;(void)used_acl_defer;
+#endif
+    return false;
+}
 static void stream_poll(void)
 {
     uint16_t handle;
@@ -230,6 +263,8 @@ static void stream_poll(void)
     bool has_cutoff=false;uint64_t cutoff=0u;
     bool adv_overlap=false;
     bool used_acl_defer=false;
+    bool defer_cached=false,defer_valid=false,defer_has_cutoff=false;
+    uint64_t defer_cutoff=0u;
     if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap))ok=false;
     if(ok)atomic_fetch_add(&stream_stage[0],1u);
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
@@ -238,6 +273,7 @@ static void stream_poll(void)
     if(selected)atomic_fetch_add(&request_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
     if(++stream_generation==0u)++stream_generation;
     if(ok) {
+        const uint32_t min_lead=3075u;
         bool admit=false,used_primary_only=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY
         if(stream_request.copy==0u) {
@@ -251,31 +287,18 @@ static void stream_poll(void)
                 static const unsigned slices[3]={6u,4u,3u};
                 unsigned first_slice=adv_overlap?1u:0u;
                 for(unsigned si=first_slice;si<2u && !admit;++si) {
-                    if(++stream_generation==0u)++stream_generation;
-                    admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_rec_batch,slices[si],
-                        NULL,0u,now,3075u,&stream_workspace) &&
-                        standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+                    admit=standalone_load_and_fit(now,stream_rec_batch,slices[si],has_cutoff,cutoff,min_lead);
                 }
-#if C3_CIS_RE_RT_SCHED
-                if(!admit && has_cutoff && c3_rt_sched_acl_defer_allowed()) {
-                    bool defer_has_cutoff=false;
-                    uint64_t defer_cutoff=0u;
-                    if(standalone_find_cutoff(now,true,&defer_has_cutoff,&defer_cutoff,NULL)) {
-                        for(unsigned si=first_slice;si<2u && !admit;++si) {
-                            if(++stream_generation==0u)++stream_generation;
-                            admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_rec_batch,slices[si],
-                                NULL,0u,now,3075u,&stream_workspace) &&
-                                standalone_check_fit(&stream_model,stream_generation,now,defer_has_cutoff,defer_cutoff,3075u);
-                            if(admit)used_acl_defer=true;
-                        }
-                    }
+                for(unsigned si=first_slice;si<2u && !admit;++si) {
+                    admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[si],min_lead,
+                        &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
                 }
-#endif
                 if(!admit) {
-                    if(++stream_generation==0u)++stream_generation;
-                    admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_rec_batch,slices[2],
-                        NULL,0u,now,3075u,&stream_workspace) &&
-                        standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+                    admit=standalone_load_and_fit(now,stream_rec_batch,slices[2],has_cutoff,cutoff,min_lead);
+                    if(!admit) {
+                        admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[2],min_lead,
+                            &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    }
                     if(admit)used_primary_only=true;
                 }
             }
@@ -283,10 +306,11 @@ static void stream_poll(void)
             if(!admit && !batch_built &&
                c3_acl_controller_rx_rmt_recovery_batch(&stream_request,stream_rec_batch,&rec_count,false,false) &&
                rec_count==3u) {
-                if(++stream_generation==0u)++stream_generation;
-                admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_rec_batch,3u,
-                    NULL,0u,now,3075u,&stream_workspace) &&
-                    standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+                admit=standalone_load_and_fit(now,stream_rec_batch,3u,has_cutoff,cutoff,min_lead);
+                if(!admit) {
+                    admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,3u,min_lead,
+                        &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                }
                 if(admit && C3_CIS_RE_ACL_STREAM_ISR_CHAIN && stream_request.bis==1u)used_primary_only=true;
             }
         } else {
@@ -294,10 +318,11 @@ static void stream_poll(void)
             if(stream_request.bis==1u) {
                 stream_chain[0]=stream_request;
                 if(c3_acl_controller_rx_chain_partner(&stream_request,&stream_chain[1])) {
-                    if(++stream_generation==0u)++stream_generation;
-                    admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_chain,2u,
-                        NULL,0u,now,3075u,&stream_workspace) &&
-                        standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+                    admit=standalone_load_and_fit(now,stream_chain,2u,has_cutoff,cutoff,min_lead);
+                    if(!admit) {
+                        admit=standalone_try_defer_fit(now,has_cutoff,stream_chain,2u,min_lead,
+                            &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    }
                 }
             }
 #endif
@@ -308,14 +333,15 @@ static void stream_poll(void)
         if(stream_request.bis==1u && c3_acl_controller_rx_chain_partner(&stream_request,&stream_chain[1]))
             count=2u;
         admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_chain,count,
-            NULL,0u,now,3075u,&stream_workspace) &&
-            standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+            NULL,0u,now,min_lead,&stream_workspace) &&
+            standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,min_lead);
 #endif
         if(!admit) {
-            if(++stream_generation==0u)++stream_generation;
-            admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,&stream_request,1u,
-                NULL,0u,now,3075u,&stream_workspace) &&
-                standalone_check_fit(&stream_model,stream_generation,now,has_cutoff,cutoff,3075u);
+            admit=standalone_load_and_fit(now,&stream_request,1u,has_cutoff,cutoff,min_lead);
+            if(!admit) {
+                admit=standalone_try_defer_fit(now,has_cutoff,&stream_request,1u,min_lead,
+                    &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+            }
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
             if(admit && stream_request.bis==1u)used_primary_only=true;
 #endif

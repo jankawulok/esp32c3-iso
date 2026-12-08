@@ -5,7 +5,15 @@
 typedef unsigned (*c3_rt_finish_begin_fn_t)(void);
 typedef void (*c3_rt_finish_end_fn_t)(unsigned ticket);
 
+typedef enum {
+    C3_RT_UNKNOWN, C3_RT_ADV, C3_RT_AUX, C3_RT_SCAN, C3_RT_SYNC, C3_RT_ACL, C3_RT_BIS,
+    C3_RT_FAMILY_COUNT
+} c3_rt_family_t;
+
 typedef struct {
+#if C3_SCHED_V3
+    volatile uint32_t accepted[C3_RT_FAMILY_COUNT];
+#endif
     uint32_t table[633];
     uintptr_t stock_table;
     uintptr_t em_base;
@@ -49,9 +57,11 @@ bool c3_rt_sched_prog_end(void);
 bool c3_rt_sched_prog_skip(void);
 bool c3_rt_sched_reconcile(void);
 bool c3_rt_sched_acl_defer_allowed(void);
+bool c3_rt_sched_node_is_deferrable_acl(uintptr_t elt);
 
 #if !defined(ESP_PLATFORM)
 typedef struct {
+    c3_rt_family_t (*family)(uintptr_t node);
     uint8_t *sch_arb_env;
     uint8_t *sch_prog_env;
     uint8_t *em_base;

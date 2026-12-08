@@ -31,6 +31,9 @@
 /* Raw a0 input/return shims recovered previously in ACL/DTM experiments.
  * lld_sync.o:r_lld_sync_process_pkt_rx +0x2c/+0x2e passes its activity
  * argument to IP+0x2a4 and tests returned a0. No new typed ABI is inferred. */
+#if C3_SCHED_V3
+#include "c3_rt_sched.h"
+#endif
 extern uintptr_t __real_r_sch_prog_push(uintptr_t descriptor_raw);
 extern uintptr_t __real_r_lld_rxdesc_check_hack(uintptr_t activity_raw);
 extern uint8_t *p_lld_env;
@@ -42,6 +45,9 @@ extern uintptr_t *r_ip_funcs_p;
 #endif
 #ifndef C3_CIS_RE_PERIODIC_EVENT_TRACE
 #define C3_CIS_RE_PERIODIC_EVENT_TRACE 0
+#endif
+#ifndef CONFIG_BT_CTRL_BLE_MAX_ACT_EFF
+#define CONFIG_BT_CTRL_BLE_MAX_ACT_EFF 10
 #endif
 extern uintptr_t lld_con_env[];
 #if CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST
@@ -398,9 +404,16 @@ bool c3_sync_probe_reset_candidate(void)
     portEXIT_CRITICAL(&bis_candidate_mux);
     return true;
 }
+static int IRAM_ATTR active_sync_id(void)
+{
+    for (unsigned i = 0u; i < (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
+        if (((volatile const uintptr_t *)lld_sync_env)[i] != 0u) return (int)i;
+    }
+    return -1;
+}
 bool IRAM_ATTR c3_sync_probe_activity_released(void)
 {
-    return ((volatile const uintptr_t *)lld_sync_env)[1] == 0;
+    return active_sync_id() < 0;
 }
 #if !C3_CIS_RE_LEAN_BUILD
 static uint8_t activity_sample_count;
@@ -531,7 +544,8 @@ void c3_sync_probe_log_manager_states(void)
 #if C3_CIS_RE_PERIODIC_CHAIN_RESERVE
 void IRAM_ATTR c3_sync_probe_reserve_chain(uintptr_t candidate)
 {
-    if(candidate!=(uintptr_t)lld_sync_env[1] || !candidate || (candidate&3u) ||
+    int sync_id = active_sync_id();
+    if(sync_id < 0 || candidate!=(uintptr_t)lld_sync_env[sync_id] || !candidate || (candidate&3u) ||
         !internal_range(candidate,101u) || lld_test_env ||
         !atomic_load_explicit(&sync_is_established,memory_order_acquire) ||
         *(volatile const uint8_t *)(candidate+85u)!=1u) return;
@@ -549,7 +563,8 @@ void IRAM_ATTR __wrap_r_rwbtdm_isr_wrapper_hack(void)
 {
     unsigned n=8u;
     unsigned seq=atomic_load_explicit(&sync_program_count,memory_order_relaxed);
-    if(!lld_test_env && seq>=4u && seq<=6u && lld_sync_env[1]) {
+    int sync_id = active_sync_id();
+    if(!lld_test_env && seq>=4u && seq<=6u && sync_id >= 0) {
         n=atomic_fetch_add_explicit(&bb_irq_count,1u,memory_order_relaxed);
         if(n<8u) {
             ble_irq_trace_t *t=&bb_irq_trace[n];
@@ -560,7 +575,7 @@ void IRAM_ATTR __wrap_r_rwbtdm_isr_wrapper_hack(void)
             t->indication=*(volatile const uint32_t *)0x600312d8u;
             uintptr_t mapper=r_plf_funcs_p ? r_plf_funcs_p[0xbcu/sizeof(uintptr_t)] : 0;
             if(mapper) {
-                uintptr_t activity=map_offset(mapper,0x400u)+90u;
+                uintptr_t activity=map_offset(mapper,0x400u)+90u*(unsigned)sync_id;
                 if(internal_range(activity,90u))
                     t->activity_raw70=*(volatile const uint16_t *)(activity+70u);
             }
@@ -580,7 +595,7 @@ void IRAM_ATTR __wrap_r_rwble_isr_hack(void)
 #endif
     unsigned n=8u;
     unsigned seq=atomic_load_explicit(&sync_program_count,memory_order_relaxed);
-    if(!lld_test_env && seq>=4u && seq<=6u && lld_sync_env[1]) {
+    if(!lld_test_env && seq>=4u && seq<=6u && active_sync_id() >= 0) {
         n=atomic_fetch_add_explicit(&ble_irq_count,1u,memory_order_relaxed);
         if(n<8u) {
             ble_irq_trace_t *t=&ble_irq_trace[n];
@@ -602,7 +617,7 @@ unsigned IRAM_ATTR c3_sync_probe_end_entry(uintptr_t raw)
 {
 #if C3_CIS_RE_PERIODIC_EVENT_TRACE
     unsigned seq=atomic_load_explicit(&sync_program_count,memory_order_relaxed);
-    if(!lld_test_env && seq>=4u && seq<=6u && lld_sync_env[1] && r_ip_funcs_p) {
+    if(!lld_test_env && seq>=4u && seq<=6u && active_sync_id() >= 0 && r_ip_funcs_p) {
         unsigned n=atomic_fetch_add_explicit(&scheduler_end_count,1u,memory_order_relaxed);
         if(n<4u) {
             scheduler_end_trace_t *t=&scheduler_end_trace[n];
@@ -640,8 +655,10 @@ uintptr_t IRAM_ATTR __wrap_r_lld_sync_process_pkt_rx_pkt_check(uintptr_t raw, ui
     unsigned program_sequence=atomic_load_explicit(&sync_program_count,memory_order_relaxed);
     bool window=!C3_CIS_RE_PERIODIC_EVENT_TRACE ||
                 (program_sequence>=4u && program_sequence<=6u);
-    uintptr_t env = raw == 1u ? ((volatile const uintptr_t *)lld_sync_env)[1] : 0u;
-    if (window && raw == 1u && selector <= 1u && !(env & 3u) && internal_range(env,101u) &&
+    uintptr_t env = raw < (uintptr_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF
+        ? ((volatile const uintptr_t *)lld_sync_env)[raw]
+        : 0u;
+    if (window && env != 0u && selector <= 1u && !(env & 3u) && internal_range(env,101u) &&
         internal_range((uintptr_t)p_lld_env,217u) && r_plf_funcs_p) {
         unsigned cursor = *(volatile const uint8_t *)(p_lld_env+216u);
         uintptr_t mapper = r_plf_funcs_p[188u/sizeof(uintptr_t)];
@@ -655,7 +672,7 @@ uintptr_t IRAM_ATTR __wrap_r_lld_sync_process_pkt_rx_pkt_check(uintptr_t raw, ui
                     t->cursor=cursor; t->selector=selector;
                     t->program_sequence=program_sequence;
                     t->event=*(volatile const uint16_t *)(env+74u);
-                    uintptr_t activity=map_offset(mapper,0x400u)+90u;
+                    uintptr_t activity=map_offset(mapper,0x400u)+90u*(unsigned)raw;
                     if(internal_range(activity,90u)) {
                         t->channel=*(volatile const uint16_t *)(activity+22u);
                         t->activity_raw4=*(volatile const uint16_t *)(activity+4u);
@@ -709,7 +726,8 @@ uintptr_t IRAM_ATTR __wrap_r_lld_sync_process_pkt_rx_pkt_check(uintptr_t raw, ui
         }
     }
     uintptr_t result=__real_r_lld_sync_process_pkt_rx_pkt_check(raw,selector);
-    if(n<PACKET_TRACE_COUNT && ((volatile const uintptr_t *)lld_sync_env)[1]==env) {
+    if(n<PACKET_TRACE_COUNT && raw < (uintptr_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF &&
+       ((volatile const uintptr_t *)lld_sync_env)[raw]==env) {
         pkt_chain_trace_t *t=&pkt_chain_trace[n];
         aux_clock_read(&t->exit_coarse,&t->exit_fine);
 #if C3_CIS_RE_PERIODIC_END_PROBE
@@ -745,10 +763,10 @@ uintptr_t IRAM_ATTR __wrap_r_lld_sync_frm_eof_isr(uintptr_t raw,uintptr_t callba
 {
     unsigned seq=atomic_load_explicit(&sync_program_count,memory_order_relaxed);
     unsigned n=4u;
-    uintptr_t env=raw==1u?lld_sync_env[1]:0u;
-    if(raw==1u && seq>=4u && seq<=6u && internal_range(env,101u) && !(env&3u) && r_plf_funcs_p) {
+    uintptr_t env=raw<(uintptr_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF ? ((volatile const uintptr_t *)lld_sync_env)[raw] : 0u;
+    if(seq>=4u && seq<=6u && internal_range(env,101u) && !(env&3u) && r_plf_funcs_p) {
         uintptr_t mapper=r_plf_funcs_p[188u/4u];
-        uintptr_t record=mapper?map_offset(mapper,0x400u)+90u:0u;
+        uintptr_t record=mapper?map_offset(mapper,0x400u)+90u*(unsigned)raw:0u;
         if(internal_range(record,90u)) {
             n=atomic_fetch_add_explicit(&sync_end_count,1u,memory_order_relaxed);
             if(n<4u) {
@@ -766,7 +784,7 @@ uintptr_t IRAM_ATTR __wrap_r_lld_sync_frm_eof_isr(uintptr_t raw,uintptr_t callba
         }
     }
     uintptr_t result=__real_r_lld_sync_frm_eof_isr(raw,callback_raw,raw2);
-    if(n<4u && lld_sync_env[1]==env) {
+    if(n<4u && raw<(uintptr_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF && ((volatile const uintptr_t *)lld_sync_env)[raw]==env) {
         sync_end_trace[n].after_event=*(volatile const uint16_t *)(env+74u);
         sync_end_trace[n].after_chain=*(volatile const uint8_t *)(env+99u);
         atomic_fetch_or_explicit(&sync_end_ready,1u<<n,memory_order_release);
@@ -779,7 +797,8 @@ uintptr_t IRAM_ATTR __wrap_r_lld_calc_aux_rx(uintptr_t destination,
                                             uintptr_t index, uintptr_t aux)
 {
     unsigned n = 4u;
-    uintptr_t env = ((volatile const uintptr_t *)lld_sync_env)[1];
+    int sync_id = active_sync_id();
+    uintptr_t env = sync_id >= 0 ? ((volatile const uintptr_t *)lld_sync_env)[sync_id] : 0u;
     bool observe = !(env & 3u) && internal_range(env, 101u) &&
                    destination == env + 36u && index < 10u && aux <= 0xffffffu;
     if (observe) n = atomic_fetch_add_explicit(&aux_calc_count, 1u, memory_order_relaxed);
@@ -853,7 +872,10 @@ static void capture_activity_record_task(void)
     uintptr_t mapper = r_plf_funcs_p[0xbcu / sizeof(uintptr_t)];
     if (mapper == 0)
         return;
-    uintptr_t record = map_offset(mapper, 0x400u) + 90u;
+    int sync_id = active_sync_id();
+    if (sync_id < 0)
+        return;
+    uintptr_t record = map_offset(mapper, 0x400u) + 90u * (unsigned)sync_id;
     if (!internal_range(record, 90u))
         return;
     if (!atomic_load_explicit(&activity_record_logged, memory_order_relaxed)) {
@@ -863,10 +885,10 @@ static void capture_activity_record_task(void)
             raw[i] = *(volatile const uint16_t *)(record + offsets[i]);
         atomic_store_explicit(&activity_record_logged, true,
                               memory_order_release);
-        ESP_LOGI("c3_sync_probe", "activity1 record=%08" PRIxPTR
+        ESP_LOGI("c3_sync_probe", "activity%d record=%08" PRIxPTR
                  " raw12=%04x raw14=%04x raw16=%04x raw18=%04x"
                  " raw22=%04x raw34=%04x raw80=%04x",
-                 record, raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]);
+                 sync_id, record, raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]);
     }
     if (activity_sample_count < 8) {
         activity_sequence[activity_sample_count][0] =
@@ -875,9 +897,10 @@ static void capture_activity_record_task(void)
             *(volatile const uint16_t *)(record + 80u);
         ++activity_sample_count;
         if (activity_sample_count == 8) {
-            ESP_LOGI("c3_sync_probe", "activity1 raw22/raw80 sequence:"
+            ESP_LOGI("c3_sync_probe", "activity%d raw22/raw80 sequence:"
                      " %04x/%04x %04x/%04x %04x/%04x %04x/%04x"
                      " %04x/%04x %04x/%04x %04x/%04x %04x/%04x",
+                     sync_id,
                      activity_sequence[0][0], activity_sequence[0][1],
                      activity_sequence[1][0], activity_sequence[1][1],
                      activity_sequence[2][0], activity_sequence[2][1],
@@ -895,8 +918,9 @@ unsigned IRAM_ATTR c3_sync_probe_end_entry(uintptr_t raw) { (void)raw; return 4u
 void IRAM_ATTR c3_sync_probe_end_exit(unsigned token) { (void)token; }
 #endif
 
-static void IRAM_ATTR capture_periodic_descriptor(void)
+static void IRAM_ATTR capture_periodic_descriptor(unsigned act_id)
 {
+    if (act_id >= (unsigned)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF) return;
     unsigned head = atomic_load_explicit(&snapshot_head, memory_order_relaxed);
     unsigned tail=atomic_load_explicit(&snapshot_tail,memory_order_acquire);
     if (head-tail>=SNAPSHOTS) {
@@ -918,14 +942,14 @@ static void IRAM_ATTR capture_periodic_descriptor(void)
     sample->buffer=0; sample->native_phy=255u;
     sample->timing_correction_us=0; sample->extra_correction_us=0;
     sample->cursor = cursor;
-    uintptr_t sync_env = lld_sync_env[1];
+    uintptr_t sync_env = ((volatile const uintptr_t *)lld_sync_env)[act_id];
     if (!(sync_env & 3u) && internal_range(sync_env, 101)) {
         /* Existing RX-check seam runs before the caller parses AuxPtr.
          * Raw offsets corroborated by ROM calculator/scheduler/EOF reads. */
         sample->raw98_before = *(volatile const uint8_t *)(sync_env + 98u);
         sample->raw99_before = *(volatile const uint8_t *)(sync_env + 99u);
         sample->raw100_before = *(volatile const uint8_t *)(sync_env + 100u);
-        uintptr_t activity = map_offset(mapper, 0x400u) + 90u;
+        uintptr_t activity = map_offset(mapper, 0x400u) + 90u * act_id;
         if (!(activity & 1u) && internal_range(activity, 90u)) {
             sample->activity_control = *(volatile const uint16_t *)activity;
             sample->activity_channel = *(volatile const uint16_t *)(activity + 22u);
@@ -1002,13 +1026,13 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
     if (atomic_load_explicit(&sync_program_count,memory_order_relaxed)<8u &&
         internal_range(descriptor_raw,32u) && !(descriptor_raw&3u) &&
         r_ip_funcs_p && r_plf_funcs_p && callback==r_ip_funcs_p[0x148u/4u] &&
-        *(volatile const uint8_t *)(descriptor_raw+24u)==1u &&
         atomic_load_explicit(&sync_is_established,memory_order_acquire)) {
-        uintptr_t env=lld_sync_env[1];
+        uint8_t act_id=*(volatile const uint8_t *)(descriptor_raw+24u);
+        uintptr_t env=(act_id<(uint8_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF)?lld_sync_env[act_id]:0u;
         uintptr_t mapper=r_plf_funcs_p[0xbcu/4u];
         if (mapper && internal_range(env,101u) && !(env&3u) &&
             *(volatile const uint8_t *)(env+85u)==1u) {
-            uintptr_t record=map_offset(mapper,0x400u)+90u;
+            uintptr_t record=map_offset(mapper,0x400u)+90u*(unsigned)act_id;
             if (internal_range(record,90u) && !(record&1u)) {
                 unsigned n=atomic_fetch_add_explicit(&sync_program_count,1u,memory_order_relaxed);
                 if (n<8u) {
@@ -1061,7 +1085,15 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
             }
         }
     }
-    uintptr_t result = __real_r_sch_prog_push(descriptor_raw);
+    uintptr_t result;
+#if C3_SCHED_V3
+    if (c3_rt_sched_state()->active) {
+        result = c3_rt_sched_prog_push((void *)descriptor_raw) ? 0u : UINTPTR_MAX;
+    } else
+#endif
+    {
+        result = __real_r_sch_prog_push(descriptor_raw);
+    }
     publish(0, callback, (uint32_t)result);
     return result;
 }
@@ -1085,9 +1117,10 @@ uintptr_t IRAM_ATTR __wrap_r_lld_rxdesc_check_hack(uintptr_t activity_raw)
 #if !C3_CIS_RE_LEAN_BUILD
     publish(1, (uint32_t)activity_raw, (uint32_t)result);
 #endif
-    if (result != 0 && activity_raw == 1 &&
+    if (result != 0 && activity_raw < (uintptr_t)CONFIG_BT_CTRL_BLE_MAX_ACT_EFF &&
+        ((volatile const uintptr_t *)lld_sync_env)[activity_raw] != 0u &&
         atomic_load_explicit(&sync_is_established, memory_order_acquire))
-        capture_periodic_descriptor();
+        capture_periodic_descriptor((unsigned)activity_raw);
     return result;
 }
 

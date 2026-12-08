@@ -124,6 +124,20 @@ vendor frames stay outside the repository. On uncertain retirement, native
 ownership remains retained; do not force a restart without analyzing the receipt.
 
 
+### V3 scheduler bench
+
+From this example directory, configure a fresh build with the pinned ESP-IDF environment active.
+
+```sh
+idf.py -B build-v3 -DSDKCONFIG="$PWD/build-v3/sdkconfig" \
+  -DIDF_TARGET=esp32c3 -DC3_BIS_PLAYER_SCHED_V3=ON build
+idf.py -B build-v3 -p PORT flash monitor
+```
+
+The preset selects bounded 20-second, two-BIS stereo playback. Start the compatible broadcast before boot. Stock discovery acquires BASE and BIGInfo, then V3 takes ownership after handoff. The player starts audio autonomously and advertises as `C3-CIS-baseline`. An LE central can connect during playback. Capture the serial output through the final stream and scheduler receipts. For a run with a central, keep it connected until player teardown and use `tools/check_controller_stream_capture.py CAPTURE`. For a run without a central, add `--standalone`. Both checks require decoded output, bounded concealment, PCM drain and lease release. The standalone check also requires the scheduler retirement receipt.
+
+For continuous lean V3 stereo playback without the 20-second bound, pass `-DC3_BIS_PLAYER_CONTINUOUS=ON` instead of `-DC3_BIS_PLAYER_SCHED_V3=ON` (scales PCM by -12 dB to match the player board's MAX98357A +12 dB gain strap).
+
 ### Optional player output-phase calibration
 
 `-DC3_SAMPLE_I2S_EXTRA_DELAY_US=5000` is a speaker-only+5ms trial adjustment.

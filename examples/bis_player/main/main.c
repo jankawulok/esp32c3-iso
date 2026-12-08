@@ -1191,6 +1191,11 @@ static void controller_source_task(void *arg)
 #else
     (void)pres_delay_us;
 #endif
+#if C3_SCHED_V3 && C3_CIS_RE_STANDALONE_STREAM
+    /* Configure the controller's advertising storage before publishing the BIS
+     * source. Publication releases the standalone worker to acquire its lease. */
+    if (sched_active && audio) start_advertising();
+#endif
     bool accepted=sched_active && audio && c3_acl_controller_rx_set_frame_bytes(frame_bytes) &&
         c3_acl_controller_rx_source_set(&info,&plan);
     if(!accepted) {
@@ -1198,7 +1203,26 @@ static void controller_source_task(void *arg)
         if(audio)c3_acl_controller_stream_finish(false);
 #endif
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
+#if C3_SCHED_V3
+        if (sched_active) {
+#if C3_CIS_RE_STANDALONE_STREAM
+            if (audio) {
+#if CONFIG_BT_NIMBLE_EXT_ADV
+                (void)ble_gap_ext_adv_stop(0);
+                (void)ble_gap_ext_adv_remove(0);
+#else
+                if (ble_gap_adv_active()) (void)ble_gap_adv_stop();
+#endif
+            }
+#endif
+            if (!mixed_sched_retire()) {
+                ESP_LOGE(TAG, "Unconfirmed scheduler retirement after source setup failure");
+                for (;;) vTaskSuspend(NULL);
+            }
+        }
+#else
         if(sched_active)(void)mixed_sched_retire();
+#endif
 #endif
         ESP_LOGE(TAG,"Controller BIS source failed have=%u cancel=%u reset=%u sched=%u accept=%u; no ACL/RX started",
             have,canceled,reset,sched_active,accepted);
@@ -1245,7 +1269,9 @@ static void controller_source_task(void *arg)
                  (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 #endif
+#if !(C3_SCHED_V3 && C3_CIS_RE_STANDALONE_STREAM)
         start_advertising();
+#endif
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
         bool clean=false;
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
@@ -1343,7 +1369,14 @@ static void controller_source_task(void *arg)
 #else
         if(ble_gap_adv_active())(void)ble_gap_adv_stop();
 #endif
+#if C3_SCHED_V3
+        if (!clean || !mixed_sched_retire()) {
+            ESP_LOGE(TAG, "Unconfirmed stream or scheduler retirement; ownership retained");
+            for (;;) vTaskSuspend(NULL);
+        }
+#else
         (void)mixed_sched_retire();
+#endif
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
         vTaskDelay(pdMS_TO_TICKS(100));
         esp_restart();

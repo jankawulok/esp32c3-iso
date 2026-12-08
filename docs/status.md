@@ -1,5 +1,9 @@
 # Status and remaining work
 
+## V3 scheduler and BIS player bench (2026-12-03)
+
+The opt-in flat V3 backend passed a bounded live two-BIS playback test with a Mac ACL connection on ESP32-C3 v0.4. The player received 1,924/1,927 good packets, rendered and drained 1,999 stereo frames, and confirmed receiver and scheduler retirement. Intermittent USB disappearance and device restarts occurred in earlier runs. Their cause remains open. Speaker-mode concurrent extended scanning also needs a fresh silicon test after the gap-shifting change. [Run conditions and results](validation.md#v3-flat-scheduler--bis-player-2026-12-03)
+
 ## Current Snapshot (2026-12-02)
 
 | Area | Current State | Open Gates |

@@ -49,7 +49,7 @@ int c3_bis_acquisition_start(c3_bis_acquisition_task_t *task,
         return BLE_HS_EOS;
     }
     if (task->scan_started) return 0;
-#if C3_CIS_RE_SCHED_ROUTE_HANDOFF
+#if C3_CIS_RE_SCHED_ROUTE_HANDOFF || C3_CIS_RE_RT_SCHED
     const struct ble_gap_ext_disc_params uncoded={.itvl=0x60,.window=0x20,.passive=1};
 #else
     const struct ble_gap_ext_disc_params uncoded={.itvl=0x20,.window=0x10,.passive=1};

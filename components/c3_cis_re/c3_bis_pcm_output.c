@@ -7,6 +7,7 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include <stdatomic.h>
+#include <string.h>
 #include <stdbool.h>
 #ifndef C3_CIS_RE_I2S_PRESENTATION_START
 #define C3_CIS_RE_I2S_PRESENTATION_START 0
@@ -167,8 +168,16 @@ static void candidate_completion(const c3_bis_i2s_completion_t *c,void *unused)
     }
 }
 #endif
+/* A lean player needs DMA observations only when feedback or tracing consumes them. */
+#if C3_CIS_RE_LEAN_BUILD && !C3_CIS_RE_I2S_AUTO_RATE && !C3_CIS_RE_I2S_WRITE_TRACE && !C3_CIS_RE_I2S_PRESENTATION_START
+#define OBSERVE_DMA 0
+#else
+#define OBSERVE_DMA 1
+#endif
+
 static void observe_drain(void)
 {
+    if (!OBSERVE_DMA) return;
 #if C3_CIS_RE_I2S_WRITE_TRACE
     sample_clock();
     atomic_store(&candidate_eofs,c3_bis_i2s_observer_drain());
@@ -251,7 +260,7 @@ static void IRAM_ATTR fraction_step_mode(bool check_rate_feedback)
         }
 #endif
     } else {
-        if(atomic_load(&drops) || atomic_load(&underruns) || atomic_load(&write_failures) || fractional.fault)return;
+        if(atomic_load(&write_failures) || fractional.fault)return;
     }
     uint32_t word=0;bool write=false;
     portENTER_CRITICAL(&fractional_mux);
@@ -580,8 +589,10 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
             .slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,I2S_SLOT_MODE_STEREO),
             .gpio_cfg={.mclk=I2S_GPIO_UNUSED,.bclk=2,.ws=1,.dout=3,.din=I2S_GPIO_UNUSED}};
         rc=i2s_channel_init_std_mode(output,&std);if(rc!=ESP_OK)return rc;
-        i2s_event_callbacks_t callbacks={.on_sent=sent};
-        rc=i2s_channel_register_event_callback(output,&callbacks,NULL);if(rc!=ESP_OK)return rc;
+        if (OBSERVE_DMA) {
+            i2s_event_callbacks_t callbacks={.on_sent=sent};
+            rc=i2s_channel_register_event_callback(output,&callbacks,NULL);if(rc!=ESP_OK)return rc;
+        }
         task=xTaskCreateStatic(writer,"bis_i2s",2048,NULL,6,stack,&tcb);
         if(!task)return ESP_ERR_NO_MEM;
     } else {
@@ -728,6 +739,16 @@ static bool push(const int16_t *pcm,size_t bytes,bool timed,uint16_t counter,
     pcm_tags[h%SLOTS]=tag;
     if(timed)atomic_fetch_add(&timed_frames,1);
     if(plc)atomic_fetch_add(&plc_frames,1);
+#if C3_CIS_RE_LEAN_BUILD
+    if (channels == 2u) {
+        memcpy(ring[h%SLOTS], pcm, bytes);
+    } else {
+        for (unsigned i=0; i<frames; ++i) {
+            ring[h%SLOTS][2*i] = pcm[i];
+            ring[h%SLOTS][2*i+1] = pcm[i];
+        }
+    }
+#else
     unsigned peaks[2]={0},clipped[2]={0},nonzero[2]={0};
     for(unsigned i=0;i<frames;i++) {
         /* Unity PCM scale; preserve L/R, mono duplicated. */
@@ -744,6 +765,7 @@ static bool push(const int16_t *pcm,size_t bytes,bool timed,uint16_t counter,
         if(peaks[c]>atomic_load(&pcm_peak_lr[c]))atomic_store(&pcm_peak_lr[c],peaks[c]);
         atomic_fetch_add(&pcm_clipped_lr[c],clipped[c]);atomic_fetch_add(&pcm_nonzero_lr[c],nonzero[c]);
     }
+#endif
     unsigned depth=h+1-t;
     atomic_fetch_add(&pushed,1);
     atomic_fetch_add(&depth_sum,depth);atomic_fetch_add(&depth_samples,1);
@@ -870,6 +892,9 @@ void c3_bis_pcm_output_check_health(void)
 #if C3_CIS_RE_I2S_AUTO_RATE
     unsigned rf=atomic_load(&rate_fault),rr=atomic_load(&rate_reason);
     int rerr=atomic_load(&rate_last_error);
+#elif C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+    unsigned rf=atomic_load(&stream_frac_fault),rr=0u;
+    int rerr=0;
 #else
     unsigned rf=0u,rr=0u;int rerr=0;
 #endif
@@ -907,3 +932,17 @@ bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm)
 #endif
 }
 #endif
+
+void c3_bis_pcm_output_get_health(uint32_t *out_underruns,uint32_t *out_drops,
+                                  int32_t *out_ppm,uint32_t *out_frac_writes)
+{
+    if(out_underruns)*out_underruns=(uint32_t)atomic_load(&underruns);
+    if(out_drops)*out_drops=(uint32_t)atomic_load(&drops);
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+    if(out_ppm)*out_ppm=(int32_t)atomic_load(&stream_frac_ppm);
+    if(out_frac_writes)*out_frac_writes=(uint32_t)atomic_load(&fractional_writes);
+#else
+    if(out_ppm)*out_ppm=0;
+    if(out_frac_writes)*out_frac_writes=0u;
+#endif
+}

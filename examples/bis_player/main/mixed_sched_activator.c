@@ -4,6 +4,9 @@
 
 #include "esp_attr.h"
 #include "esp_log.h"
+#if C3_SCHED_V3
+#include "esp_system.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "c3_acl_controller_rx.h"
@@ -43,11 +46,16 @@ bool mixed_sched_activate(void)
     const bool installed = c3_rt_sched_activate(mixed_rt_finish_begin, mixed_rt_finish_end);
     live_window_active = installed;
     const c3_rt_sched_t *st = c3_rt_sched_state();
+#if C3_SCHED_V3
+    ESP_LOGI(TAG, "V3 installed=%d active=%u reset_reason=%u", installed, st->active,
+             (unsigned)esp_reset_reason());
+#else
     ESP_LOGI(TAG,
              "activate engine=1 catalog=1 bundle=1 wired=1 prepared=1 installed=%d live_ok=%d "
              "table=%08lx->%08lx step=9/9 rt_sched=1",
              installed, (int)(installed && st->active),
              (unsigned long)st->stock_table, (unsigned long)st->table);
+#endif
     return installed;
 }
 

@@ -717,7 +717,7 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
         uint8_t before_outstanding = *(volatile uint8_t *)(sch_prog_env + 258u);
 #endif
 #if C3_CIS_RE_RT_SCHED
-        if (guarded) {
+        if (c3_rt_sched_state()->active) {
             if (!c3_rt_sched_prog_push((void *)descriptor)) {
                 c3_radio_callback_probe_commit(false, descriptor);
                 portEXIT_CRITICAL_SAFE(&s_job_publish_mux);
@@ -741,11 +741,7 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
         } else
 #endif
         {
-#if C3_CIS_RE_RT_SCHED
-            result = c3_rt_sched_prog_push((void *)descriptor) ? 0u : UINTPTR_MAX;
-#else
             result = __real_r_sch_prog_push(descriptor);
-#endif
         }
         uint8_t after = *(volatile uint8_t *)(sch_prog_env + 257u);
         s_last_job_published = after == ((before + 1u) & 15u);
@@ -773,7 +769,14 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
 #else
     (void)job_prepared;
 #endif
-        result = __real_r_sch_prog_push(descriptor);
+#if C3_SCHED_V3
+        if (c3_rt_sched_state()->active) {
+            result = c3_rt_sched_prog_push((void *)descriptor) ? 0u : UINTPTR_MAX;
+        } else
+#endif
+        {
+            result = __real_r_sch_prog_push(descriptor);
+        }
     if (capture) {
 #if !C3_CIS_RE_RX_JOB_CALLBACK
         for (unsigned i=0;i<16;i++)

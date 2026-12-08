@@ -164,7 +164,7 @@ void speaker_stream_pair_flush(speaker_stream_pair_t *w,
     if (!w || w->channels != 2u || !w->active || !deliver) {
         return;
     }
-    for (unsigned burst = 0u; burst < 4u && w->active; ++burst) {
+    for (unsigned burst = 0u; burst < (SPEAKER_PAIR_SLOTS + 1u) && w->active; ++burst) {
         if (can_deliver && !can_deliver()) {
             break;
         }
@@ -173,7 +173,18 @@ void speaker_stream_pair_flush(speaker_stream_pair_t *w,
         const bool both_ready = same_counter && (slot->mask == 3u);
         const bool timed_out = same_counter && (slot->mask != 0u) &&
             ((now_us - slot->first_seen_us) >= SPEAKER_PAIR_DEADLINE_US);
-        if (both_ready || timed_out) {
+        bool missing_skipped = false;
+        if (!same_counter || slot->mask == 0u) {
+            for (unsigned offset = 1u; offset < SPEAKER_PAIR_SLOTS; ++offset) {
+                const uint64_t newer_ctr = (w->next_counter + offset) & SPEAKER_PAIR_MASK;
+                const speaker_pair_slot_t *newer = &w->slots[newer_ctr % SPEAKER_PAIR_SLOTS];
+                if (newer->counter == newer_ctr && newer->mask != 0u) {
+                    missing_skipped = true;
+                    break;
+                }
+            }
+        }
+        if (both_ready || timed_out || missing_skipped) {
             deliver_slot_dual(w, deliver);
         } else {
             break;

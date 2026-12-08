@@ -397,29 +397,28 @@ bool c3_coex_backing_stage(uint16_t handle,bool restore)
     return valid;
 }
 #if C3_CIS_RE_STANDALONE_STREAM
+static const uint8_t standalone_backing_id = 8u;
 bool c3_coex_backing_stage_standalone(bool restore)
 {
     if(!c3_activity_guard_standalone_owned() || restore!=stage.held ||
        (restore && !stage.standalone))return false;
     c3_backing_observation_t init={0};
     static c3_rx_backing_source_t source;
-    static c3_rx_backing_request_t requests[7];
-    static c3_rx_backing_patch_t patches[7];
+    static c3_rx_backing_request_t requests[1];
+    static c3_rx_backing_patch_t patches[1];
     uint8_t states[20];uint32_t manager=0u;
     unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
     if(!restore) {
-        if(count<9u || count>10u)return false;
-        for(unsigned j=0u;j<7u;++j)if(states[acl_backing_ids[j]]!=0u)return false;
+        if(count<9u || count>10u || states[standalone_backing_id]!=0u)return false;
         uintptr_t mapper=r_plf_funcs_p[188u/4u];
         if(!mapper)return false;
-        uintptr_t src_addr=map_record(mapper,0x400u+(states[0]==0u?0u:90u*acl_backing_ids[0]));
+        uintptr_t src_addr=map_record(mapper,0x400u+(states[0]==0u?0u:90u*standalone_backing_id));
         if(!internal(src_addr,90u) || (src_addr&1u))return false;
         init.source=src_addr;init.before.count=(uint8_t)count;init.before.manager=manager;
-        for(unsigned j=0u;j<7u;++j) {
-            uintptr_t addr=map_record(mapper,0x400u+90u*acl_backing_ids[j]);
-            if(!internal(addr,90u) || (addr&1u))return false;
-            init.targets[j].activity=acl_backing_ids[j];init.targets[j].address=addr;
-        }
+        init.count=1u;
+        uintptr_t addr=map_record(mapper,0x400u+90u*standalone_backing_id);
+        if(!internal(addr,90u) || (addr&1u))return false;
+        init.targets[0].activity=standalone_backing_id;init.targets[0].address=addr;
         for(unsigned k=0u;k<45u;++k)stage.source[k]=((volatile const uint16_t *)src_addr)[k];
         static c3_start_values_t values;
         if(!c3_start_values_query(&values))return false;
@@ -435,65 +434,58 @@ bool c3_coex_backing_stage_standalone(bool restore)
 #if C3_CIS_RE_ACL_CONTROLLER_RX
         source.words[8]=(1000u+37u)/2u;
 #endif
-        for(unsigned j=0u;j<7u;++j)requests[j]=(c3_rx_backing_request_t){
-            .access_address=0x61f370e9u+j*0x10000u,.crc_init=0x9d2301u+j,.channel=(uint8_t)(j+1u)};
-        if(!c3_rx_backing_group_plan(&source,requests,7u,patches))return false;
+        requests[0]=(c3_rx_backing_request_t){
+            .access_address=0x61f370e9u,.crc_init=0x9d2301u,.channel=1u};
+        if(!c3_rx_backing_group_plan(&source,requests,1u,patches))return false;
     }
     bool valid=true;
     portENTER_CRITICAL(&s_snapshot_mux);
     uint8_t cur_states[20];uint32_t cur_manager=0u;
     unsigned cur_count=c3_sync_probe_manager_snapshot(cur_states,&cur_manager);
     if(!restore) {
-        valid=cur_count==count && cur_manager==manager;
-        for(unsigned j=0u;j<7u && valid;++j)if(cur_states[acl_backing_ids[j]]!=0u)valid=false;
-        for(unsigned j=0u;j<7u && valid;++j) {
-            volatile uint16_t *record=(volatile uint16_t *)init.targets[j].address;
-            init.targets[j].native_identity=record[1];
-            for(unsigned k=0u;k<45u;++k)stage.saved[j][k]=stage.expected[j][k]=record[k];
-        }
+        valid=cur_count==count && cur_manager==manager && cur_states[standalone_backing_id]==0u;
         if(valid) {
+            volatile uint16_t *record=(volatile uint16_t *)init.targets[0].address;
+            init.targets[0].native_identity=record[1];
+            for(unsigned k=0u;k<45u;++k)stage.saved[0][k]=stage.expected[0][k]=record[k];
             stage.binding=init;stage.held=true;stage.standalone=true;
             for(unsigned i=0u;i<3u;++i)stage.staged_rx_reset[i]=patches[0].words[11u+i];
-            for(unsigned j=0u;j<7u;++j) {
-                volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
-                for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
-                    unsigned index=c3_rx_backing_offsets[k]/2u;
-                    uint16_t value=patches[j].words[k];
-                    record[index]=value;stage.expected[j][index]=value;
-                }
+            for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
+                unsigned index=c3_rx_backing_offsets[k]/2u;
+                uint16_t value=patches[0].words[k];
+                record[index]=value;stage.expected[0][index]=value;
             }
-            for(unsigned j=0u;j<7u && valid;++j)
-                for(unsigned k=0u;k<45u && valid;++k)
-                    if(((volatile const uint16_t *)stage.binding.targets[j].address)[k]!=stage.expected[j][k])valid=false;
+            for(unsigned k=0u;k<45u && valid;++k)
+                if(((volatile const uint16_t *)stage.binding.targets[0].address)[k]!=stage.expected[0][k])valid=false;
         }
     } else {
         valid=cur_count==stage.binding.before.count && cur_manager==stage.binding.before.manager;
-        for(unsigned j=0u;j<7u && valid;++j) {
-            volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
-            if(cur_states[acl_backing_ids[j]]!=0u || record[1]!=stage.binding.targets[j].native_identity){valid=false;break;}
-            for(unsigned k=0u;k<45u && valid;++k) {
+        if(valid) {
+            volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+            if(cur_states[standalone_backing_id]!=0u || record[1]!=stage.binding.targets[0].native_identity) {
+                valid=false;
+            } else {
+                for(unsigned k=0u;k<45u && valid;++k) {
 #if C3_CIS_RE_ACL_CONTROLLER_RX
-                if(j==0u && (k==37u || k==38u || k==39u))continue;
-                if(j==0u && k==43u && (record[k]==0u || record[k]==0x0100u) &&
-                   (stage.saved[j][k]==0u || stage.saved[j][k]==0x0100u)) {
-                    stage.expected[j][k]=record[k];continue;
-                }
+                    if(k==37u || k==38u || k==39u)continue;
+                    if(k==43u && (record[k]==0u || record[k]==0x0100u) &&
+                       (stage.saved[0][k]==0u || stage.saved[0][k]==0x0100u)) {
+                        stage.expected[0][k]=record[k];continue;
+                    }
 #endif
-                valid=record[k]==stage.expected[j][k];
+                    valid=record[k]==stage.expected[0][k];
+                }
             }
         }
         if(valid) {
-            for(unsigned j=0u;j<7u;++j) {
-                volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[j].address;
-                for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
-                    unsigned index=c3_rx_backing_offsets[k]/2u;
-                    uint16_t value=stage.saved[j][index];
-                    record[index]=value;stage.expected[j][index]=value;
-                }
+            volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+            for(unsigned k=0u;k<C3_RX_BACKING_WORDS;++k) {
+                unsigned index=c3_rx_backing_offsets[k]/2u;
+                uint16_t value=stage.saved[0][index];
+                record[index]=value;stage.expected[0][index]=value;
             }
-            for(unsigned j=0u;j<7u && valid;++j)
-                for(unsigned k=0u;k<45u && valid;++k)
-                    if(((volatile const uint16_t *)stage.binding.targets[j].address)[k]!=stage.expected[j][k])valid=false;
+            for(unsigned k=0u;k<45u && valid;++k)
+                if(((volatile const uint16_t *)stage.binding.targets[0].address)[k]!=stage.expected[0][k])valid=false;
             if(valid){stage.held=false;stage.standalone=false;}
         }
     }
@@ -507,8 +499,8 @@ bool c3_coex_backing_rearm_standalone(void)
     portENTER_CRITICAL(&s_snapshot_mux);
     uint8_t states[20];uint32_t manager=0u;
     unsigned count=c3_sync_probe_manager_snapshot(states,&manager);
-    valid=count==stage.binding.before.count && manager==stage.binding.before.manager;
-    for(unsigned j=0u;j<7u && valid;++j)if(states[acl_backing_ids[j]]!=0u)valid=false;
+    valid=count==stage.binding.before.count && manager==stage.binding.before.manager &&
+        states[standalone_backing_id]==0u;
     volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
     if(valid)valid=record[1]==stage.binding.targets[0].native_identity;
     for(unsigned k=0u;k<45u && valid;++k) {

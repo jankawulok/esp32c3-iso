@@ -188,8 +188,8 @@ int c3_le_audio_peripheral_start_adv(void)
         .secondary_phy = BLE_HCI_LE_PHY_2M,
         .tx_power = 0,
         .sid = 1u,
-        .itvl_min = BLE_GAP_ADV_ITVL_MS(60),
-        .itvl_max = BLE_GAP_ADV_ITVL_MS(100),
+        .itvl_min = BLE_GAP_ADV_ITVL_MS(150),
+        .itvl_max = BLE_GAP_ADV_ITVL_MS(200),
     };
     int rc = ble_gap_ext_adv_configure(ADV_INSTANCE, &params, NULL, gap_event_cb, NULL);
     if (rc != 0) {

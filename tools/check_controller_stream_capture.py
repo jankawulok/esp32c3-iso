@@ -10,6 +10,7 @@ p.add_argument('--min-gatt-reads', type=int, default=1)
 p.add_argument('--min-events', type=int, default=3800)
 p.add_argument('--max-plc-fraction', type=float, default=.05)
 p.add_argument('--deferred', action='store_true', help='require exercised held-tail retirement accounting')
+p.add_argument('--standalone', action='store_true', help='verify a bounded player run without requiring an ACL central')
 p.add_argument('--pairs', action='store_true', help='require repeated prequeued-pair lifetime accounting')
 p.add_argument('--min-pair-recoveries', type=int, default=0)
 a = p.parse_args()
@@ -17,6 +18,9 @@ s = a.capture.read_text(errors='replace')
 def require(ok, reason):
     if not ok:
         raise SystemExit('FAIL: ' + reason)
+require('Device not configured' not in s and s.count('main_task: Calling app_main()') <= 1 and
+        len(re.findall(r'mixed_sched: (?:V3 installed=|activate engine=)', s)) <= 1,
+        'serial capture interrupted or contains multiple boots')
 require(a.min_events > 0 and 0 <= a.max_plc_fraction <= 1, 'invalid limits')
 require(not re.search(r'fault latched|fault slot=|ownership retained|Guru Meditation|assert failed|watchdog got triggered', s), 'fault or retained ownership')
 events = re.findall(r'c3_acl_ctrl_stream: events=(\d+) good=(\d+)/(\d+) missing=(\d+)/(\d+) stopped=(\d+)', s)
@@ -37,9 +41,18 @@ require(queue is not None and tuple(map(int, queue.groups())) == (frames, frames
 cleanup = re.search(r'c3_acl_ctrl_lease: (?:release=1 all_nodes_retired=1 restored=1|idle release=1 all_nodes_absent=1 restored=1)', s)
 connected = s.find('ACL connected;')
 disconnected = s.find('ACL disconnected;', connected + 1)
-require(cleanup is not None and 0 <= connected < cleanup.start() < end.start() < disconnected, 'ACL/retirement/output lifecycle not bracketed')
+require(cleanup is not None and cleanup.start() < end.start(), 'unconfirmed lease retirement before audio shutdown')
+if a.standalone:
+    require('standalone acquired' in s, 'standalone lease missing')
+    require(re.search(r'mixed replacement takeover pass=1 .*fault=0 retired=1', s[end.end():]),
+            'flat scheduler retirement missing')
+else:
+    require(0 <= connected < cleanup.start() < end.start() < disconnected, 'ACL lifecycle not bracketed')
+    if 'mixed_sched: V3 installed=' in s:
+        require(re.search(r'mixed replacement takeover pass=1 .*fault=0 retired=1', s[end.end():]),
+                'flat scheduler retirement missing')
 print(f'PASS: selected={n} received={left}/{right} output={frames} paired={paired} '
-      f'PLC={pl}/{pr} ({100 * max(pl, pr) / frames:.2f}%), clean ACL/RX/audio shutdown')
+      f'PLC={pl}/{pr} ({100 * max(pl, pr) / frames:.2f}%), clean RX/audio shutdown')
 print('PLC includes unscheduled opportunities and shutdown tail; not an RF packet-loss measurement.')
 if a.pairs:
     pair = re.findall(r'c3_acl_ctrl_stream: pairs=(\d+) singles=(\d+) skipped=(\d+) recovered=(\d+) failed=(\d+) lead_hus=(\d+)', s)

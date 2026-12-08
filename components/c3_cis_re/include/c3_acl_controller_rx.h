@@ -10,6 +10,9 @@ void c3_acl_controller_rx_end_after(unsigned ticket);
 bool c3_acl_controller_rx_cleanup(void);
 void c3_acl_controller_rx_drain(void);
 void c3_acl_controller_noop_rx_retired(uintptr_t node,bool clean);
+#if C3_SCHED_V3
+bool c3_acl_controller_rx_prepared_program(uintptr_t node, const void *descriptor);
+#endif
 bool c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token);
 
 #if C3_CIS_RE_ACL_CONTROLLER_BIS

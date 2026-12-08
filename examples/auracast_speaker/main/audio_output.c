@@ -65,6 +65,46 @@ void audio_output_get_stats(uint32_t *valid, uint32_t *plc, uint32_t *errors)
     }
 }
 
+void audio_output_check_health(void)
+{
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    if (s_i2s_open) {
+        c3_bis_pcm_output_check_health();
+    }
+#endif
+}
+
+void audio_output_set_rate_ppm(int32_t ppm)
+{
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY && C3_CIS_RE_I2S_STREAM_FRACTIONAL
+    if (s_i2s_open) {
+        (void)c3_bis_pcm_output_set_rate_ppm(ppm);
+    }
+#else
+    (void)ppm;
+#endif
+}
+
+void audio_output_get_i2s_health(uint32_t *underruns, uint32_t *drops, int32_t *ppm, uint32_t *frac_writes)
+{
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    c3_bis_pcm_output_get_health(underruns, drops, ppm, frac_writes);
+#else
+    if (underruns) {
+        *underruns = 0u;
+    }
+    if (drops) {
+        *drops = 0u;
+    }
+    if (ppm) {
+        *ppm = 0;
+    }
+    if (frac_writes) {
+        *frac_writes = 0u;
+    }
+#endif
+}
+
 esp_err_t audio_output_prepare(const c3_bis_profile_t *profile, uint8_t stream_channels)
 {
     __atomic_store_n(&s_valid_frames, 0u, __ATOMIC_RELAXED);

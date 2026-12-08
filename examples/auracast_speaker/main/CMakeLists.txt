@@ -7,7 +7,13 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     set(c3_app_codec esp_audio_codec)
 endif()
 
+set(speaker_ldfragments "")
+if(C3_AURACAST_SCHED_V3 AND NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+    set(speaker_ldfragments "lc3_hot.lf")
+endif()
+
 idf_component_register(
+    LDFRAGMENTS ${speaker_ldfragments}
     SRCS "main.c" "speaker_control.c" "audio_output.c" "speaker_sched.c" "speaker_stream_pair.c"
     INCLUDE_DIRS "."
     REQUIRES bt c3_cis_re ${c3_app_codec} nvs_flash
