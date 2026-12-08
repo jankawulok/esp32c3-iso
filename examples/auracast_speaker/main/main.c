@@ -490,7 +490,7 @@ static void control_task(void *context)
         int64_t now = esp_timer_get_time();
         if (atomic_exchange(&s_vol_dirty, false)) volume_due_us = now + 3000000;
         if (volume_due_us &&
-            (now >= volume_due_us || (uint16_t)atomic_load(&s_acl_conn_handle) == BLE_HS_CONN_HANDLE_NONE)) {
+            (now >= volume_due_us || !c3_le_audio_peripheral_is_connected())) {
             uint8_t v = 0u;
             bool m = false;
             c3_le_audio_gatt_get_volume(&v, &m);

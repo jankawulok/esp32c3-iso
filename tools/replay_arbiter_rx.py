@@ -98,8 +98,16 @@ def main():
             'mismatch+=c==3;incomplete+=c<2;}return mismatch?1:(incomplete?2:0);}\n')
         executable = Path(directory) / 'replay'
         subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                        '-I'+str(root/'include'), '-I'+str(root/'priv_include'), str(source), str(root/'c3_iso_arbiter_shadow.c'),
-                        str(root/'c3_iso_scheduler.c'), str(root/'c3_sched_bridge.c'), str(root/'c3_sched_native_event.c'), str(root/'c3_sched_events.c'), '-o', str(executable)], check=True)
+                        '-I'+str(root/'include'), '-I'+str(root/'priv_include'),
+                        '-I'+str(root/'schedulers/common/include'),
+                        '-I'+str(root/'schedulers/common/priv_include'),
+                        '-I'+str(root/'schedulers/global_mode_b/include'),
+                        '-I'+str(root/'schedulers/global_mode_b/priv_include'),
+                        str(source), str(root/'schedulers/global_mode_b/c3_iso_arbiter_shadow.c'),
+                        str(root/'schedulers/common/c3_iso_scheduler.c'),
+                        str(root/'schedulers/global_mode_b/c3_sched_bridge.c'),
+                        str(root/'schedulers/global_mode_b/c3_sched_native_event.c'),
+                        str(root/'schedulers/global_mode_b/c3_sched_events.c'), '-o', str(executable)], check=True)
         result = subprocess.run([str(executable)], text=True, capture_output=True, check=False)
     labels = ('INCOMPLETE', 'UNSUPPORTED', 'MATCH', 'MISMATCH')
     classifications = result.stdout.splitlines()

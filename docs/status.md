@@ -1,5 +1,14 @@
 # Status and remaining work
 
+## V3 flat scheduler & `auracast_speaker` live concurrency (2026-12-08)
+
+- **Scheduler organization (`components/c3_cis_re/schedulers/`)**: Split all scheduler backends into dedicated directories under [`components/c3_cis_re/schedulers/`](../components/c3_cis_re/schedulers/README.md):
+  - `rt_flat/` (`c3_rt_sched.c` + `include/c3_rt_sched.h`, `1,652` lines): active small hardware-leveraging flat V3 scheduler (`31` IRAM funcs / `7.3 KB`, `205.8 KB` total app DRAM, reusing `sch_arb_env`, 16-slot `sch_prog_env`, native HUS/HS timers, and RMT copy recovery).
+  - `stock_overlay/` (`c3_sched.c`): default Mode A ROM arbiter overlay (ACL-idle BIS).
+  - `common/` (`c3_iso_scheduler.c`, `c3_iso_sched_metrics.c`, `c3_iso_scheduler_probe.c`): shared slot/geometry helpers.
+  - `global_mode_b/` (`c3_sched_*.c`, `c3_iso_arbiter_shadow.c`): isolated legacy Mode B 38-route GPTimer replacement (`~12.8K` lines, `~302.8 KB` DRAM — unproven under live BIS audio).
+- **Live ESP32-C3 v0.4 + iPhone `nRF Connect` (`-DC3_AURACAST_SCHED_V3=ON`)**: Passing live 2-BIS stereo 48 kHz/10 ms playback alongside iPhone BLE ACL + SC encryption + Apple-compatible interval negotiation (`itvl=24 -> 228`, `lat=3`, `to=500`) using bounded 1-event ACL deferral, fractional I2S clock sync (`prebuffer_frames=4`, `i2s_u=0`), and GPIO4 `GAIN_SLOT` LOW (`+12 dB` MAX98357A output): `1` PLC / 5 s across both the 40-event connect/pairing burst (`20.8s -> 25.9s`, `con=4 -> 44`) and steady-state connected streaming (`con=44 -> 59`), `dec_err=0`, `fault=0`. [Validation details](validation.md#v3-flat-scheduler--auracast_speaker-2026-12-08)
+
 ## V3 scheduler and BIS player bench (2026-12-03)
 
 The opt-in flat V3 backend passed a bounded live two-BIS playback test with a Mac ACL connection on ESP32-C3 v0.4. The player received 1,924/1,927 good packets, rendered and drained 1,999 stereo frames, and confirmed receiver and scheduler retirement. Intermittent USB disappearance and device restarts occurred in earlier runs. Their cause remains open. Speaker-mode concurrent extended scanning also needs a fresh silicon test after the gap-shifting change. [Run conditions and results](validation.md#v3-flat-scheduler--bis-player-2026-12-03)

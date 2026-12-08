@@ -1,5 +1,16 @@
 # Packaging validation
 
+## V3 flat scheduler — `auracast_speaker` (2026-12-08)
+
+ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1101`, controller `[51d9dfd]`), nRF5340 open 2-BIS 48 kHz / 10 ms / 120-byte stereo source (`NSE=3`), MAX98357A I2S amp (`WS=1, BCLK=2, DATA=3, GAIN_SLOT=4 LOW +12 dB`), built with `-DC3_AURACAST_SCHED_V3=ON` (`auracast_speaker.bin` `0xb3cb0` B / `30%` free, DRAM `205,765 / 321,296` B = `64.04%`, ELF SHA-256 `a9bce3abdf4df6cefa56ca65a227600bc45e84cb589ac74c3d658c2c08f80dce`).
+
+- **RT IRAM closure (`check_scheduler_rt_closure.py`)**: 16 `rt_*` / `c3_rt_sched_*` roots PASS (`direct_code_placement_pass: true`, `31` ELF functions / `7,314` B, `failures: []`, ROM targets limited to `r_rwip_time_get`, `r_rwip_timer_hus_set`, `r_rwip_sw_int_req`). Also passes with `speaker_rt_begin` / `speaker_rt_end` included (`18` roots, `77` functions / `16,062` B, `failures: []`; `c3_acl_controller_rx_end_*` contains pre-existing ROM libc/64-bit modulo calls).
+- **Live 35 s hardware capture (`auracast_v3_acldefer_capture.log`)**:
+  - `acl=0` (`0..20.8 s`): `bis_state=2`, `frames_ok=2285`, `plc=3`, `dec_err=0`, `i2s_u=0 d=0`, `fault=0`.
+  - iPhone `nRF Connect` connect & SC encryption (`20.79 s`, `itvl=24 lat=0 to=72`, updating to `itvl=228 lat=3 to=500`, `con=4 -> 44`): `frames_ok=2285 -> 3298`, **`1` new PLC** (`plc=3 -> 4`), `i2s_u=0 d=0`, `dec_err=0`, `fault=0`.
+  - Steady connected (`25.9s -> 30.9s`, `con=44 -> 59`): `frames_ok=3298 -> 4299`, **`1` new PLC** (`plc=4 -> 5`), `i2s_u=0 d=0`, `dec_err=0`, `fault=0`, `ppm=27`.
+  - Bounded 1-event ACL deferral (`acl_skip_streak == 0` in `c3_rt_sched.c`, Apple interval `204..228` slots) reduces ACL blackout collisions; remaining rare single-frame PLCs (~1 / 5 s) occur when a forced consecutive ACL event, `ExtAdv` `AUX`/`4u` overlap, or RF CRC miss hits all copies of a BIS frame.
+
 ## V3 flat scheduler — BIS player (2026-12-03)
 
 ESP32-C3 rev v0.4, controller `51d9dfd`, two unencrypted BIS, 10 ms ISO interval, NSE 3, 120-byte frames at 48 kHz. The player discovered the transmitter using stock periodic sync, installed V3 after handoff, decoded stereo LC3 and drove I2S. The final firmware ELF SHA-256 was `899e1394229b1fa479624ab6a1fbafac8d6db6fde3e87ba458a5d55afee04500`.

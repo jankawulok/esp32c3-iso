@@ -12,20 +12,24 @@ option(C3_SAMPLE_SCHED_ACL_TABLE_COPY "Publish an identical route-table copy bri
 option(C3_SAMPLE_SCHED_ACL_INSERT_FORWARDER "Temporarily route live ACL inserts through a narrow replacement forwarder" OFF)
 set(scheduler "${CMAKE_CURRENT_LIST_DIR}/../../../components/c3_cis_re")
 if(C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT)
-    file(GLOB scheduler_sources CONFIGURE_DEPENDS "${scheduler}/c3_sched_*.c")
-    list(APPEND scheduler_sources "${scheduler}/c3_iso_scheduler.c"
-        "${scheduler}/c3_iso_arbiter_shadow.c" "${scheduler}/c3_acl_timing.c")
+    file(GLOB scheduler_sources CONFIGURE_DEPENDS "${scheduler}/schedulers/global_mode_b/c3_sched_*.c")
+    list(APPEND scheduler_sources "${scheduler}/schedulers/common/c3_iso_scheduler.c"
+        "${scheduler}/schedulers/global_mode_b/c3_iso_arbiter_shadow.c" "${scheduler}/c3_acl_timing.c")
 else()
-    set(scheduler_sources "${scheduler}/c3_sched_routes.c"
-        "${scheduler}/c3_sched_rt_clock.c"
-        "${scheduler}/c3_sched_alarm_native.c"
-        "${scheduler}/c3_sched_alarm_service.c"
-        "${scheduler}/c3_sched_timer_native.c"
-        "${scheduler}/c3_sched_timer_readback.c")
+    set(scheduler_sources "${scheduler}/schedulers/global_mode_b/c3_sched_routes.c"
+        "${scheduler}/schedulers/global_mode_b/c3_sched_rt_clock.c"
+        "${scheduler}/schedulers/global_mode_b/c3_sched_alarm_native.c"
+        "${scheduler}/schedulers/global_mode_b/c3_sched_alarm_service.c"
+        "${scheduler}/schedulers/global_mode_b/c3_sched_timer_native.c"
+        "${scheduler}/schedulers/global_mode_b/c3_sched_timer_readback.c")
 endif()
 idf_component_register(
     SRCS "main.c" ${scheduler_sources}
     PRIV_INCLUDE_DIRS "${scheduler}/include" "${scheduler}/priv_include"
+        "${scheduler}/schedulers/common/include"
+        "${scheduler}/schedulers/common/priv_include"
+        "${scheduler}/schedulers/global_mode_b/include"
+        "${scheduler}/schedulers/global_mode_b/priv_include"
     PRIV_REQUIRES bt freertos log nvs_flash esp_driver_gptimer
 )
 if(C3_SAMPLE_SCHED_LIVE_NO_RADIO AND NOT C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT)
@@ -92,11 +96,11 @@ if((C3_SAMPLE_SCHED_ACL_TABLE_COPY OR C3_SAMPLE_SCHED_ACL_INSERT_FORWARDER) AND
     message(FATAL_ERROR "ACL route publication probes require C3_SAMPLE_ACL_HOOK_TRACE")
 endif()
 if(NOT C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT AND (C3_SAMPLE_SCHED_ALARM_PROBE OR C3_SAMPLE_SCHED_HS_ROUTE))
-    target_sources(${COMPONENT_LIB} PRIVATE "${scheduler}/c3_sched_alarm.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "${scheduler}/schedulers/global_mode_b/c3_sched_alarm.c")
 endif()
 if(NOT C3_SAMPLE_SCHED_INSTALLER_PREFLIGHT AND (C3_SAMPLE_SCHED_HUS_ROUTE OR C3_SAMPLE_SCHED_ADV_ROUTE OR C3_SAMPLE_SCHED_ACL_INSERT_FORWARDER))
-    target_sources(${COMPONENT_LIB} PRIVATE "${scheduler}/c3_iso_arbiter_shadow.c"
-        "${scheduler}/c3_iso_scheduler.c" "${scheduler}/c3_sched_native_event.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "${scheduler}/schedulers/global_mode_b/c3_iso_arbiter_shadow.c"
+        "${scheduler}/schedulers/common/c3_iso_scheduler.c" "${scheduler}/schedulers/global_mode_b/c3_sched_native_event.c")
 endif()
 if(C3_SAMPLE_SCHED_HOOK_GUARD AND NOT (C3_SAMPLE_SCHED_HS_ROUTE AND C3_SAMPLE_SCHED_HUS_ROUTE))
     message(FATAL_ERROR "Hook guard requires both timer probes")

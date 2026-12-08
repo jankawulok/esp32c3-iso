@@ -110,9 +110,9 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll context observer" OFF)
 idf_component_register(
-    SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_sched.c" "c3_rt_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
-    INCLUDE_DIRS "include"
-    PRIV_INCLUDE_DIRS "priv_include"
+    SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "schedulers/stock_overlay/c3_sched.c" "schedulers/rt_flat/c3_rt_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
+    INCLUDE_DIRS "include" "schedulers/common/include" "schedulers/stock_overlay/include" "schedulers/rt_flat/include" "schedulers/global_mode_b/include"
+    PRIV_INCLUDE_DIRS "priv_include" "schedulers/common/priv_include" "schedulers/global_mode_b/priv_include"
     PRIV_REQUIRES bt spi_flash esp_hal_i2s esp_hal_rmt esp_hal_security esp_security hal esp_hw_support
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
 )
@@ -1009,9 +1009,9 @@ if(C3_CIS_RE_SPLIT_RESERVATION_PROBE)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation_probe.c")
 endif()
 target_sources(${COMPONENT_LIB} PRIVATE "c3_split_reservation.c")
-target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler.c")
+target_sources(${COMPONENT_LIB} PRIVATE "schedulers/common/c3_iso_scheduler.c")
 if(NOT C3_CIS_RE_LEAN_BUILD)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_arbiter_shadow.c" "c3_sched_events.c" "c3_sched_bridge.c" "c3_sched_programmer.c" "c3_sched_native_event.c" "c3_sched_timer_owner.c" "c3_sched_routes.c" "c3_sched_writeback.c" "c3_sched_timer_readback.c" "c3_sched_timer_service.c" "c3_sched_timer_native.c" "c3_sched_alarm.c" "c3_sched_plan.c" "c3_sched_slice.c" "c3_sched_slice_entry.c" "c3_sched_slice_service.c" "c3_sched_slice_entry_native.c" "c3_sched_route_image.c" "c3_sched_callback_native.c" "c3_sched_callback_owner.c" "c3_sched_acl_source.c" "c3_sched_acl_capture.c" "c3_sched_engine.c" "c3_sched_remove_service.c" "c3_sched_remove_native.c" "c3_sched_program_observe.c" "c3_sched_arb_native.c" "c3_sched_insert_service.c" "c3_sched_insert_native.c" "c3_sched_alarm_service.c" "c3_sched_alarm_native.c" "c3_sched_plan_native.c" "c3_sched_retry.c" "c3_sched_dispatch.c" "c3_sched_entry.c" "c3_sched_entry_delivery.c" "c3_sched_kick.c" "c3_sched_frame.c" "c3_sched_frame_native.c" "c3_sched_program_capture.c" "c3_sched_program_finish.c" "c3_sched_finish_native.c" "c3_sched_publication.c" "c3_sched_publication_native.c" "c3_sched_callback_irq.c" "c3_sched_engine_native.c" "c3_sched_runtime.c" "c3_sched_runtime_native.c" "c3_sched_program_guard.c" "c3_sched_aux_publication.c" "c3_sched_aux_native.c" "c3_sched_entry_native.c" "c3_sched_rt_clock.c" "c3_sched_rt_timers.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/global_mode_b/c3_iso_arbiter_shadow.c" "schedulers/global_mode_b/c3_sched_events.c" "schedulers/global_mode_b/c3_sched_bridge.c" "schedulers/global_mode_b/c3_sched_programmer.c" "schedulers/global_mode_b/c3_sched_native_event.c" "schedulers/global_mode_b/c3_sched_timer_owner.c" "schedulers/global_mode_b/c3_sched_routes.c" "schedulers/global_mode_b/c3_sched_writeback.c" "schedulers/global_mode_b/c3_sched_timer_readback.c" "schedulers/global_mode_b/c3_sched_timer_service.c" "schedulers/global_mode_b/c3_sched_timer_native.c" "schedulers/global_mode_b/c3_sched_alarm.c" "schedulers/global_mode_b/c3_sched_plan.c" "schedulers/global_mode_b/c3_sched_slice.c" "schedulers/global_mode_b/c3_sched_slice_entry.c" "schedulers/global_mode_b/c3_sched_slice_service.c" "schedulers/global_mode_b/c3_sched_slice_entry_native.c" "schedulers/global_mode_b/c3_sched_route_image.c" "schedulers/global_mode_b/c3_sched_callback_native.c" "schedulers/global_mode_b/c3_sched_callback_owner.c" "schedulers/global_mode_b/c3_sched_acl_source.c" "schedulers/global_mode_b/c3_sched_acl_capture.c" "schedulers/global_mode_b/c3_sched_engine.c" "schedulers/global_mode_b/c3_sched_remove_service.c" "schedulers/global_mode_b/c3_sched_remove_native.c" "schedulers/global_mode_b/c3_sched_program_observe.c" "schedulers/global_mode_b/c3_sched_arb_native.c" "schedulers/global_mode_b/c3_sched_insert_service.c" "schedulers/global_mode_b/c3_sched_insert_native.c" "schedulers/global_mode_b/c3_sched_alarm_service.c" "schedulers/global_mode_b/c3_sched_alarm_native.c" "schedulers/global_mode_b/c3_sched_plan_native.c" "schedulers/global_mode_b/c3_sched_retry.c" "schedulers/global_mode_b/c3_sched_dispatch.c" "schedulers/global_mode_b/c3_sched_entry.c" "schedulers/global_mode_b/c3_sched_entry_delivery.c" "schedulers/global_mode_b/c3_sched_kick.c" "schedulers/global_mode_b/c3_sched_frame.c" "schedulers/global_mode_b/c3_sched_frame_native.c" "schedulers/global_mode_b/c3_sched_program_capture.c" "schedulers/global_mode_b/c3_sched_program_finish.c" "schedulers/global_mode_b/c3_sched_finish_native.c" "schedulers/global_mode_b/c3_sched_publication.c" "schedulers/global_mode_b/c3_sched_publication_native.c" "schedulers/global_mode_b/c3_sched_callback_irq.c" "schedulers/global_mode_b/c3_sched_engine_native.c" "schedulers/global_mode_b/c3_sched_runtime.c" "schedulers/global_mode_b/c3_sched_runtime_native.c" "schedulers/global_mode_b/c3_sched_program_guard.c" "schedulers/global_mode_b/c3_sched_aux_publication.c" "schedulers/global_mode_b/c3_sched_aux_native.c" "schedulers/global_mode_b/c3_sched_entry_native.c" "schedulers/global_mode_b/c3_sched_rt_clock.c" "schedulers/global_mode_b/c3_sched_rt_timers.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SPLIT_RESERVATION_PROBE=$<BOOL:${C3_CIS_RE_SPLIT_RESERVATION_PROBE}>)
 
@@ -1030,7 +1030,7 @@ if(C3_CIS_RE_ISO_SCHED_PROBE)
     if(NOT C3_CIS_RE_SPLIT_RESERVATIONS)
         message(FATAL_ERROR "Scheduler live replay requires split reservations")
     endif()
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_scheduler_probe.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/common/c3_iso_scheduler_probe.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_ISO_SCHED_PROBE=$<BOOL:${C3_CIS_RE_ISO_SCHED_PROBE}>)
 option(C3_CIS_RE_SPLIT_INSERT_TRACE "Freeze first native split insertion refusal for task logging" OFF)
@@ -1118,7 +1118,7 @@ if(C3_CIS_RE_ISO_SCHED_METRICS)
     if(NOT C3_CIS_RE_ISO_SCHED_DISPATCH)
         message(FATAL_ERROR "Scheduler metrics require custom ISO dispatch")
     endif()
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_iso_sched_metrics.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/common/c3_iso_sched_metrics.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_ISO_SCHED_METRICS=$<BOOL:${C3_CIS_RE_ISO_SCHED_METRICS}>)
 option(C3_CIS_RE_ISO_SCHED_BLOCK_MIDDLE "Test-only protected middle copies of both BIS" OFF)
@@ -1688,7 +1688,7 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_INSERT_NATIVE=$<BOOL:${C3_CIS_RE_SCHED_INSERT_NATIVE}>)
 
 if(NOT C3_CIS_RE_LEAN_BUILD)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_alarm_entry.c" "c3_sched_alarm_entry_native.c" "c3_sched_plan_entry.c" "c3_sched_plan_entry_native.c" "c3_sched_init_entry.c" "c3_sched_init_entry_native.c" "c3_sched_entry_catalog.c" "c3_sched_route_bundle.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/global_mode_b/c3_sched_alarm_entry.c" "schedulers/global_mode_b/c3_sched_alarm_entry_native.c" "schedulers/global_mode_b/c3_sched_plan_entry.c" "schedulers/global_mode_b/c3_sched_plan_entry_native.c" "schedulers/global_mode_b/c3_sched_init_entry.c" "schedulers/global_mode_b/c3_sched_init_entry_native.c" "schedulers/global_mode_b/c3_sched_entry_catalog.c" "schedulers/global_mode_b/c3_sched_route_bundle.c")
 endif()
 option(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE "Unqualified alarm entry/publication/HS composition" OFF)
 if(C3_CIS_RE_SCHED_ALARM_ENTRY_NATIVE AND (NOT C3_CIS_RE_SCHED_REMOVE_NATIVE OR NOT C3_CIS_RE_SCHED_RT_TIMERS))
@@ -1712,7 +1712,7 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C3_CIS_RE_SCHED_ENTRY_CATALOG=$<BOOL:${C3_CIS_RE_SCHED_ENTRY_CATALOG}>)
 
 if(NOT C3_CIS_RE_LEAN_BUILD)
-    target_sources(${COMPONENT_LIB} PRIVATE "c3_sched_route_handoff.c" "c3_sched_route_handoff_native.c" "c3_sched_bootstrap_services.c" "c3_sched_owner.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/global_mode_b/c3_sched_route_handoff.c" "schedulers/global_mode_b/c3_sched_route_handoff_native.c" "schedulers/global_mode_b/c3_sched_bootstrap_services.c" "schedulers/global_mode_b/c3_sched_owner.c")
 endif()
 option(C3_CIS_RE_SCHED_ROUTE_HANDOFF "Unqualified explicit frozen-task IP table pointer publication; no player caller" OFF)
 if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CIS_RE_SCHED_ENTRY_CATALOG))
@@ -1720,45 +1720,45 @@ if(C3_CIS_RE_SCHED_ROUTE_HANDOFF AND (NOT CONFIG_IDF_TARGET_ESP32C3 OR NOT C3_CI
 endif()
 if(C3_CIS_RE_SCHED_ROUTE_HANDOFF)
     set_source_files_properties(
-        "c3_iso_scheduler.c"
-        "c3_iso_arbiter_shadow.c"
-        "c3_sched_bridge.c"
-        "c3_sched_engine.c"
-        "c3_sched_engine_native.c"
-        "c3_sched_events.c"
-        "c3_sched_programmer.c"
-        "c3_sched_publication.c"
-        "c3_sched_publication_native.c"
-        "c3_sched_aux_publication.c"
-        "c3_sched_aux_native.c"
-        "c3_sched_writeback.c"
-        "c3_sched_dispatch.c"
-        "c3_sched_entry.c"
-        "c3_sched_entry_delivery.c"
-        "c3_sched_callback_native.c"
-        "c3_sched_callback_owner.c"
-        "c3_sched_callback_irq.c"
-        "c3_sched_timer_service.c"
-        "c3_sched_timer_native.c"
-        "c3_sched_rt_timers.c"
-        "c3_sched_rt_clock.c"
-        "c3_sched_finish_native.c"
-        "c3_sched_frame.c"
-        "c3_sched_frame_native.c"
-        "c3_sched_insert_native.c"
-        "c3_sched_insert_service.c"
-        "c3_sched_arb_native.c"
-        "c3_sched_native_event.c"
-        "c3_sched_retry.c"
-        "c3_sched_remove_native.c"
-        "c3_sched_remove_service.c"
-        "c3_sched_kick.c"
-        "c3_sched_runtime.c"
-        "c3_sched_runtime_native.c"
-        "c3_sched_program_capture.c"
-        "c3_sched_program_guard.c"
-        "c3_sched_program_observe.c"
-        "c3_sched_program_finish.c"
+        "schedulers/common/c3_iso_scheduler.c"
+        "schedulers/global_mode_b/c3_iso_arbiter_shadow.c"
+        "schedulers/global_mode_b/c3_sched_bridge.c"
+        "schedulers/global_mode_b/c3_sched_engine.c"
+        "schedulers/global_mode_b/c3_sched_engine_native.c"
+        "schedulers/global_mode_b/c3_sched_events.c"
+        "schedulers/global_mode_b/c3_sched_programmer.c"
+        "schedulers/global_mode_b/c3_sched_publication.c"
+        "schedulers/global_mode_b/c3_sched_publication_native.c"
+        "schedulers/global_mode_b/c3_sched_aux_publication.c"
+        "schedulers/global_mode_b/c3_sched_aux_native.c"
+        "schedulers/global_mode_b/c3_sched_writeback.c"
+        "schedulers/global_mode_b/c3_sched_dispatch.c"
+        "schedulers/global_mode_b/c3_sched_entry.c"
+        "schedulers/global_mode_b/c3_sched_entry_delivery.c"
+        "schedulers/global_mode_b/c3_sched_callback_native.c"
+        "schedulers/global_mode_b/c3_sched_callback_owner.c"
+        "schedulers/global_mode_b/c3_sched_callback_irq.c"
+        "schedulers/global_mode_b/c3_sched_timer_service.c"
+        "schedulers/global_mode_b/c3_sched_timer_native.c"
+        "schedulers/global_mode_b/c3_sched_rt_timers.c"
+        "schedulers/global_mode_b/c3_sched_rt_clock.c"
+        "schedulers/global_mode_b/c3_sched_finish_native.c"
+        "schedulers/global_mode_b/c3_sched_frame.c"
+        "schedulers/global_mode_b/c3_sched_frame_native.c"
+        "schedulers/global_mode_b/c3_sched_insert_native.c"
+        "schedulers/global_mode_b/c3_sched_insert_service.c"
+        "schedulers/global_mode_b/c3_sched_arb_native.c"
+        "schedulers/global_mode_b/c3_sched_native_event.c"
+        "schedulers/global_mode_b/c3_sched_retry.c"
+        "schedulers/global_mode_b/c3_sched_remove_native.c"
+        "schedulers/global_mode_b/c3_sched_remove_service.c"
+        "schedulers/global_mode_b/c3_sched_kick.c"
+        "schedulers/global_mode_b/c3_sched_runtime.c"
+        "schedulers/global_mode_b/c3_sched_runtime_native.c"
+        "schedulers/global_mode_b/c3_sched_program_capture.c"
+        "schedulers/global_mode_b/c3_sched_program_guard.c"
+        "schedulers/global_mode_b/c3_sched_program_observe.c"
+        "schedulers/global_mode_b/c3_sched_program_finish.c"
         PROPERTIES COMPILE_OPTIONS "-O2"
     )
 endif()
