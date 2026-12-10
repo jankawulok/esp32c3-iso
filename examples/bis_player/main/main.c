@@ -653,17 +653,17 @@ request_acl_conn_update(uint16_t handle)
 #if C3_CIS_RE_STANDALONE_STREAM
     if (ble_gap_conn_find(handle, &desc) == 0 &&
         (desc.supervision_timeout < 400u || desc.conn_itvl < 160u ||
-         desc.conn_itvl > 260u || desc.conn_latency != 0u)) {
+         desc.conn_itvl > 260u || desc.conn_latency < 2u)) {
         struct ble_gap_upd_params params = {
             .itvl_min = 204u,
             .itvl_max = 228u,
-            .latency = 0u,
-            .supervision_timeout = desc.supervision_timeout < 600u ? 600u : desc.supervision_timeout,
+            .latency = 3u,
+            .supervision_timeout = desc.supervision_timeout < 500u ? 500u : desc.supervision_timeout,
             .min_ce_len = 0u,
             .max_ce_len = 0u,
         };
         int rc = ble_gap_update_params(handle, &params);
-        ESP_LOGI(TAG, "request ACL interval=204..228*1.25ms latency=0 timeout=%u*10ms; rc=%d",
+        ESP_LOGI(TAG, "request ACL interval=204..228*1.25ms latency=3 timeout=%u*10ms; rc=%d",
             params.supervision_timeout, rc);
         if (rc != 0) {
             ESP_LOGW(TAG, "request ACL update rc=%d", rc);
@@ -804,10 +804,12 @@ gap_event(struct ble_gap_event *event, void *arg)
         {
             struct ble_gap_conn_desc upd_desc;
             bool upd_found = ble_gap_conn_find(event->conn_update.conn_handle, &upd_desc) == 0;
-            ESP_LOGW(TAG, "ACL params updated handle=%u status=%d itvl=%u",
+            ESP_LOGW(TAG, "ACL params updated handle=%u status=%d itvl=%u lat=%u to=%u",
                      (unsigned)event->conn_update.conn_handle,
                      event->conn_update.status,
-                     upd_found ? (unsigned)upd_desc.conn_itvl : 0u);
+                     upd_found ? (unsigned)upd_desc.conn_itvl : 0u,
+                     upd_found ? (unsigned)upd_desc.conn_latency : 0u,
+                     upd_found ? (unsigned)upd_desc.supervision_timeout : 0u);
         }
 #endif
         if (event->conn_update.status == 0) {
@@ -1084,11 +1086,23 @@ static void console_status_cb(void)
             acl_itvl = desc.conn_itvl;
         }
     }
+    uint32_t i2s_u = 0u, i2s_fw = 0u, pdrop = 0u;
+    int32_t i2s_ppm = 0, ph_us = 0, ph_min = 0, ph_max = 0;
+#if C3_CIS_RE_I2S_PLAYBACK
+    c3_bis_pcm_output_get_health(&i2s_u, NULL, &i2s_ppm, &i2s_fw);
+    c3_bis_pcm_output_get_phase(&ph_us, &ph_min, &ph_max, &pdrop);
+#endif
     ble_console_printf(
         "[STAT] frames=%" PRIu32 " valid=%" PRIu32 "/%" PRIu32 " plc=%" PRIu32 "/%" PRIu32
-        " drop=%" PRIu32 " dec=%" PRIu32 "/%" PRIu32 "us ppm=%" PRId32 " ram=%u\n",
-        frames, valid[0], valid[1], plc[0], plc[1], dropped, avg_dec, max_dec, ppm,
+        " drop=%" PRIu32 " i2s_u=%" PRIu32 " dec=%" PRIu32 "/%" PRIu32 "us ppm=%" PRId32 " ram=%u\n",
+        frames, valid[0], valid[1], plc[0], plc[1], dropped, i2s_u, avg_dec, max_dec, ppm,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+#if C3_CIS_RE_I2S_PLAYBACK
+    ble_console_printf(
+        "[I2S] phase=%" PRId32 "us (%" PRId32 "..%" PRId32 ") u=%" PRIu32
+        " pdrop=%" PRIu32 " ppm=%" PRId32 " fw=%" PRIu32 "\n",
+        ph_us, ph_min, ph_max, i2s_u, pdrop, i2s_ppm, i2s_fw);
+#endif
     ble_console_printf(
         "[STAT] rx_ev=%" PRIu32 " good=%" PRIu32 "/%" PRIu32 " miss=%" PRIu32 "/%" PRIu32
         " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32 " rt_max=%" PRIu32
@@ -1282,22 +1296,28 @@ static void controller_source_task(void *arg)
         while (!c3_acl_controller_stream_done(&clean)) {
             uint16_t h = connection_handle;
             ble_console_poll(h);
+#if C3_SAMPLE_CONTROLLER_AUDIO
+            controller_stream_audio_poll_health();
+#endif
             if (h == BLE_HS_CONN_HANDLE_NONE) {
                 upd_wait = 0u;
                 upd_tries = 0u;
-            } else if (upd_tries < 5u) {
+            } else if (upd_tries < (C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u)) {
                 struct ble_gap_conn_desc desc;
                 bool itvl_ok = false;
                 if (ble_gap_conn_find(h, &desc) == 0) {
                     itvl_ok = C3_CIS_RE_STANDALONE_STREAM
-                        ? (desc.conn_itvl >= 160u && desc.conn_itvl <= 260u && desc.conn_latency == 0u && desc.supervision_timeout >= 400u)
+                        ? (desc.conn_itvl >= 160u && desc.conn_itvl <= 260u && desc.conn_latency >= 2u && desc.supervision_timeout >= 400u)
                         : (desc.conn_itvl >= 48u);
                 }
                 if (itvl_ok) {
-                    upd_tries = 5u;
+                    upd_tries = C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u;
                 } else {
                     ++upd_wait;
-                    if (upd_wait >= (upd_tries == 0u ? 6u : 12u)) {
+                    unsigned thresh = C3_CIS_RE_STANDALONE_STREAM
+                        ? (upd_tries == 0u ? 10u : 40u)
+                        : (upd_tries == 0u ? 6u : 12u);
+                    if (upd_wait >= thresh) {
                         upd_wait = 0u;
                         ++upd_tries;
                         request_acl_conn_update(h);

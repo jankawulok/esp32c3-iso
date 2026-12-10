@@ -29,7 +29,7 @@ static controller_pair_t pair;
 static c3_bis_timing_t stream_timing;
 static unsigned stream_frame_bytes;
 static bool used;
-static atomic_uint stat_frames,stat_valid[2],stat_plc[2],stat_dropped,stat_avg_dec,stat_max_dec;
+static atomic_uint stat_frames,stat_valid[2],stat_plc[2],stat_stale,stat_future,stat_dropped,stat_errors,stat_avg_dec,stat_max_dec;
 static bool compute_presentation_hus(uint64_t counter,uint64_t *out_anchor_hus,uint64_t *out_pres_hus)
 {
     uint64_t anchor_hus=0u,sync_hus=0u,pres_hus=0u;
@@ -75,10 +75,6 @@ static void drain_inputs(bool count_stale,unsigned *stale,unsigned *future,
 }
 static bool queue_pcm(bool timed, uint16_t counter, uint64_t presentation, bool plc)
 {
-#if C3_BIS_PLAYER_CONTINUOUS
-    /* Compensate for the +12 dB amplifier setting on the player board. */
-    for (unsigned i = 0; i < 2u * codec.samples_per_channel; ++i) codec.pcm[i] /= 4;
-#endif
     for (unsigned w = 0; w < 10 && !c3_bis_pcm_output_can_push(); ++w) vTaskDelay(1);
     if (!c3_bis_pcm_output_can_push()) return false;
     size_t bytes = 2u * codec.samples_per_channel * sizeof(codec.pcm[0]);
@@ -90,9 +86,6 @@ static void worker(void *arg)
     (void)arg;
     int64_t fallback_next=0,stop_at=0,first_rx_us=0;
     unsigned frames=0,both=0,valid[2]={0},plc[2]={0};
-#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-    unsigned last_plc[2]={0};
-#endif
     unsigned stale=0,future=0,dropped=0,errors=0,max_decode_us=0,decode_gt10ms=0;
     uint64_t decode_sum_us=0,last_offered=0,cached_counter=0,cached_anchor_hus=0,cached_pres_hus=0;
     bool have_offered=false,cached_valid=false,start_gate_open=false;
@@ -146,14 +139,14 @@ static void worker(void *arg)
                         age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+2000u) &&
                         age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
                     bool too_late_for_start=C3_SAMPLE_TIMED_START && both_ready &&
-                        (lead_hus<32000u || lead_hus>=C3_BIS_SDU_CLOCK_WRAP/2u);
+                        (lead_hus<20000u || lead_hus>=C3_BIS_SDU_CLOCK_WRAP/2u);
                     if(expired_incomplete || too_late_for_start) {
                         (void)controller_pair_take(&window,&pair);
                         cached_valid=false;
                         continue;
                     }
                 }
-                if(both_ready && (!C3_SAMPLE_TIMED_START || !have_timing || (lead_hus>=32000u && lead_hus<=70000u))) {
+                if(both_ready && (!C3_SAMPLE_TIMED_START || !have_timing || (lead_hus>=20000u && lead_hus<=70000u))) {
                     uint8_t mask=controller_pair_take(&window,&pair);
                     uint64_t pres_hus=cached_pres_hus;
                     cached_valid=false;
@@ -197,7 +190,7 @@ static void worker(void *arg)
                 break;
             }
             bool deadline_passed=have_timing &&
-                age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+4000u) &&
+                age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+2000u) &&
                 age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
             now=esp_timer_get_time();
             if(both_ready || deadline_passed || (!have_timing && now>=fallback_next)) {
@@ -223,7 +216,10 @@ static void worker(void *arg)
                 atomic_store_explicit(&stat_valid[1],valid[1],memory_order_relaxed);
                 atomic_store_explicit(&stat_plc[0],plc[0],memory_order_relaxed);
                 atomic_store_explicit(&stat_plc[1],plc[1],memory_order_relaxed);
+                atomic_store_explicit(&stat_stale,stale,memory_order_relaxed);
+                atomic_store_explicit(&stat_future,future,memory_order_relaxed);
                 atomic_store_explicit(&stat_dropped,dropped,memory_order_relaxed);
+                atomic_store_explicit(&stat_errors,errors,memory_order_relaxed);
                 atomic_store_explicit(&stat_avg_dec,(unsigned)(decode_sum_us/frames),memory_order_relaxed);
                 atomic_store_explicit(&stat_max_dec,max_decode_us,memory_order_relaxed);
                 fallback_next=esp_timer_get_time()+12000;
@@ -235,15 +231,6 @@ static void worker(void *arg)
 #endif
                     if(frames%500u==0u) {
                         unsigned avg_decode_us=(unsigned)(decode_sum_us/frames);
-                        c3_bis_pcm_output_check_health();
-#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-                        unsigned d0=plc[0]-last_plc[0],d1=plc[1]-last_plc[1];
-                        last_plc[0]=plc[0];last_plc[1]=plc[1];
-                        if(stale || future || dropped || errors || d0>50u || d1>50u || frames%3000u==0u) {
-                            ESP_LOGW("acl_stereo_audio","frames=%u PLC=%u/%u dPLC=%u/%u stale=%u future=%u drop=%u err=%u avg_dec=%u max_dec=%u",
-                                frames,plc[0],plc[1],d0,d1,stale,future,dropped,errors,avg_decode_us,max_decode_us);
-                        }
-#endif
                         ESP_LOGI("acl_stereo_audio","frames=%u paired=%u valid=%u/%u PLC=%u/%u stale=%u future=%u output_drop=%u errors=%u max_decode_us=%u avg_decode_us=%u gt10ms=%u",
                             frames,both,valid[0],valid[1],plc[0],plc[1],stale,future,dropped,errors,max_decode_us,avg_decode_us,decode_gt10ms);
                     }
@@ -295,10 +282,53 @@ void controller_stream_audio_get_stats(uint32_t *frames,uint32_t valid[2],
     if(avg_dec_us)*avg_dec_us=atomic_load_explicit(&stat_avg_dec,memory_order_relaxed);
     if(max_dec_us)*max_dec_us=atomic_load_explicit(&stat_max_dec,memory_order_relaxed);
 }
+void controller_stream_audio_poll_health(void)
+{
+    c3_bis_pcm_output_check_health();
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    static uint32_t last_checked_frames,last_warn_frames,last_plc[2];
+    uint32_t frames=atomic_load_explicit(&stat_frames,memory_order_relaxed);
+    if(frames<last_checked_frames+500u)return;
+    last_checked_frames=frames-(frames%500u);
+    uint32_t plc0=atomic_load_explicit(&stat_plc[0],memory_order_relaxed);
+    uint32_t plc1=atomic_load_explicit(&stat_plc[1],memory_order_relaxed);
+    uint32_t d0=plc0-last_plc[0],d1=plc1-last_plc[1];
+    last_plc[0]=plc0;last_plc[1]=plc1;
+    uint32_t stale=atomic_load_explicit(&stat_stale,memory_order_relaxed);
+    uint32_t future=atomic_load_explicit(&stat_future,memory_order_relaxed);
+    uint32_t dropped=atomic_load_explicit(&stat_dropped,memory_order_relaxed);
+    uint32_t errors=atomic_load_explicit(&stat_errors,memory_order_relaxed);
+    uint32_t avg_dec=atomic_load_explicit(&stat_avg_dec,memory_order_relaxed);
+    uint32_t max_dec=atomic_load_explicit(&stat_max_dec,memory_order_relaxed);
+    if(stale || future || dropped || errors || d0>50u || d1>50u || frames>=last_warn_frames+3000u) {
+        last_warn_frames=frames-(frames%3000u);
+        int32_t ph_us=0,ph_min=0,ph_max=0;
+        uint32_t fw=0u;
+        c3_bis_pcm_output_get_health(NULL,NULL,NULL,&fw);
+        c3_bis_pcm_output_get_phase(&ph_us,&ph_min,&ph_max,NULL);
+        ESP_LOGW("acl_stereo_audio",
+            "frames=%" PRIu32 " PLC=%" PRIu32 "/%" PRIu32 " dPLC=%" PRIu32 "/%" PRIu32
+            " stale=%" PRIu32 " future=%" PRIu32 " drop=%" PRIu32 " err=%" PRIu32
+            " avg_dec=%" PRIu32 " max_dec=%" PRIu32 " ph=%" PRId32 "(%" PRId32 "..%" PRId32 ") fw=%" PRIu32,
+            frames,plc0,plc1,d0,d1,stale,future,dropped,errors,avg_dec,max_dec,ph_us,ph_min,ph_max,fw);
+    }
+#endif
+}
 bool controller_stream_audio_begin(unsigned frame_bytes,const c3_bis_timing_t *timing)
 {
     if(used || !timing || frame_bytes<20u || frame_bytes>CONTROLLER_PAIR_MAX_BYTES)return false;
     used=true;
+    atomic_store_explicit(&stat_frames,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_valid[0],0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_valid[1],0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_plc[0],0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_plc[1],0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_stale,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_future,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_dropped,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_errors,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_avg_dec,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_max_dec,0u,memory_order_relaxed);
     atomic_store_explicit(&audio_stopped,false,memory_order_release);
     atomic_store_explicit(&start_allowed,false,memory_order_release);
     stream_frame_bytes=frame_bytes;

@@ -40,3 +40,5 @@ bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm);
 #endif
 void c3_bis_pcm_output_get_health(uint32_t *out_underruns,uint32_t *out_drops,
                                   int32_t *out_ppm,uint32_t *out_frac_writes);
+void c3_bis_pcm_output_get_phase(int32_t *out_last_us,int32_t *out_min_us,
+                                 int32_t *out_max_us,uint32_t *out_phase_drops);

@@ -4,9 +4,10 @@
 #include "../c3_bis_pcm_output.c"
 static uint64_t now_us;
 static jmp_buf writer_exit;
-static bool writer_test,allow_silence,injected;
+static bool writer_test,allow_silence,injected,recover_phase_test;
 static unsigned writer_notifications,writer_calls,delay_calls;
 static uint64_t inject_time,next_target;
+static const int16_t *last_written_pcm;
 static void queue_one(uint16_t,uint64_t);
 static unsigned enables,disables,preloads;
 static bool short_load,cancel_wait,untimed,fail_enable,right_only,fail_tune;
@@ -25,7 +26,8 @@ void c3_bt_probe_time_read(uint32_t *c,uint32_t *f)
 {uint64_t h=(2u*now_us)% (625ULL<<28);*c=(uint32_t)(h/625);*f=(uint32_t)(h%625);}
 void esp_rom_delay_us(uint32_t n){now_us+=n;}
 void vTaskDelay(unsigned n){now_us+=1000u*n;if(cancel_wait)atomic_store(&active,false);
- if(writer_test){++delay_calls;if(inject_time && now_us>=inject_time){inject_time=0;injected=true;queue_one(2,next_target);}}}
+ if(writer_test){++delay_calls;if(inject_time && now_us>=inject_time){inject_time=0;injected=true;
+  if(recover_phase_test){queue_one(2,next_target);queue_one(3,next_target+20000u);}else queue_one(2,next_target);}}}
 void xTaskNotifyGive(void *t){(void)t;}
 unsigned ulTaskNotifyTake(int c,unsigned n){(void)c;(void)n;
  if(writer_test && writer_notifications++)longjmp(writer_exit,1);return 1;}
@@ -40,9 +42,14 @@ int i2s_channel_preload_data(void *o,const void *p,size_t n,size_t *loaded)
 }
 int i2s_channel_write(void *o,const void *p,size_t n,size_t *w,unsigned t)
 {(void)o;(void)t;*w=n;
- if(writer_test){assert(allow_silence || p!=silence);++writer_calls;now_us+=10000;
-  if(writer_calls==1)inject_time=now_us+(allow_silence?10000u:6000u);
-  if(writer_calls==2)atomic_store(&active,false);}
+ if(writer_test){assert(allow_silence || p!=silence);last_written_pcm=(const int16_t *)p;++writer_calls;now_us+=10000;
+  if(recover_phase_test){
+   if(writer_calls==2)inject_time=now_us+2000u;
+   if(writer_calls==3)atomic_store(&active,false);
+  } else {
+   if(writer_calls==1)inject_time=now_us+(allow_silence?10000u:6000u);
+   if(writer_calls==2)atomic_store(&active,false);
+  }}
  return ESP_OK;}
 static void reset(void)
 {
@@ -50,7 +57,7 @@ static void reset(void)
  reanchor_pending=reanchor_failed=false;start_preloaded=false;
  atomic_store(&active,false);atomic_store(&parked,true);
  atomic_store(&output_started,false);
- writer_test=allow_silence=injected=false;writer_notifications=writer_calls=delay_calls=0;inject_time=0;
+ writer_test=allow_silence=injected=recover_phase_test=false;writer_notifications=writer_calls=delay_calls=0;inject_time=0;last_written_pcm=NULL;
  enables=disables=preloads=0;short_load=cancel_wait=untimed=fail_enable=right_only=fail_tune=false;
 }
 static void queue_one(uint16_t counter,uint64_t target)
@@ -131,6 +138,15 @@ int main(void)
  next_target=2u*(now_us+10000u);inject_time=now_us+6000u;writer_test=true;
  if(!setjmp(writer_exit))writer(NULL);
  assert(writer_calls==2 && injected && atomic_load(&underruns)==0);
+ writer_test=false;
+ reset();assert(c3_bis_pcm_output_begin(48000,1)==ESP_OK);
+ next_target=2u*(now_us+20000u);queue_one(1,next_target-20000u);
+ atomic_store(&output_started,true);refill_wait_until=0;
+ writer_test=true;allow_silence=true;recover_phase_test=true;
+ if(!setjmp(writer_exit))writer(NULL);
+ assert(writer_calls==3 && atomic_load(&parked));
+ assert(atomic_load(&underruns)==1 && atomic_load(&phase_drops)==1 && atomic_load(&consumed)==3);
+ assert(last_written_pcm!=silence);
  writer_test=false;
  reset();assert(c3_bis_pcm_output_begin(24000,1)==ESP_ERR_INVALID_STATE);
  return 0;

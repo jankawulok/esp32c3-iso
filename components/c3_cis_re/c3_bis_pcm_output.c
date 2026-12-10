@@ -51,6 +51,14 @@ static atomic_uint start_skipped,start_untimed;
 /* Passive startup epoch: modulo32 microseconds, published before TX enable.
  * First descriptor EOF should be one5ms block after this target. */
 static atomic_uint start_target_us32,start_counter;
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+static atomic_bool start_log_pending;
+static uint64_t start_log_target,start_log_before,start_log_after;
+static unsigned start_log_skip;
+#endif
+static unsigned silence_debt;
+static atomic_uint phase_drops;
+static atomic_int phase_last_us,phase_min_us,phase_max_us;
 #endif
 #if C3_CIS_RE_I2S_WRITE_TRACE
 #include "c3_bis_i2s_observer.h"
@@ -442,6 +450,7 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
         reanchor_failed=true;atomic_fetch_add(&errors,1);return false;
     }
     start_preloaded=true;
+    silence_debt=0u;
     atomic_store(&start_target_us32,(uint32_t)target);
     atomic_store(&start_counter,pcm_tags[t%SLOTS].counter);
 #if C3_CIS_RE_I2S_AUTO_RATE
@@ -453,7 +462,7 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
     while(atomic_load_explicit(&active,memory_order_acquire) &&
           (before=(uint64_t)esp_timer_get_time())<target) {
         uint64_t remain=target-before;
-        if(remain>2000u)vTaskDelay(pdMS_TO_TICKS(1));
+        if(remain>2500u)vTaskDelay(pdMS_TO_TICKS(1));
         else esp_rom_delay_us((uint32_t)(remain>100u?100u:remain));
     }
     if(!atomic_load(&active)) { reanchor_failed=true;return false; }
@@ -467,9 +476,11 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
      * still leaving2ms before this ring's first descriptor is needed again. */
     refill_wait_until=after+REFILL_GRACE_US;
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-    ESP_LOGW("bis_i2s","presentation_start target=%llu before=%llu after=%llu skip=%u",
-        (unsigned long long)target,(unsigned long long)before,(unsigned long long)after,
-        atomic_load(&start_skipped));
+    start_log_target=target;
+    start_log_before=before;
+    start_log_after=after;
+    start_log_skip=atomic_load(&start_skipped);
+    atomic_store_explicit(&start_log_pending,true,memory_order_release);
 #else
     ESP_LOGI("bis_i2s","presentation_start target_us=%llu enable_before_us=%llu enable_after_us=%llu skipped=%u untimed=%u (not DAC phase)",
         (unsigned long long)target,(unsigned long long)before,(unsigned long long)after,
@@ -518,6 +529,16 @@ static void writer(void *unused)
                 }
                 continue;
             }
+            if(running && silence_debt>0u && t!=h) {
+                while(silence_debt>0u && t!=h) {
+                    atomic_fetch_add(&consumed,1);
+                    atomic_store_explicit(&tail,++t,memory_order_release);
+                    atomic_fetch_add(&phase_drops,1);
+                    --silence_debt;
+                }
+                if(t==h)continue;
+                pcm=ring[t%SLOTS];
+            }
             /* A full10ms frame is already in DMA after each successful write.
              * Yield up to8ms, retaining2ms before the next ring reuse. A4ms
              * cutoff inserted silence while DMA still held6ms of real audio. */
@@ -531,6 +552,9 @@ static void writer(void *unused)
                 atomic_store(&first_silence_blocks,atomic_load(&dma_blocks));
                 atomic_store(&first_silence_consumed,atomic_load(&consumed));
             }
+#if C3_CIS_RE_I2S_PRESENTATION_START
+            if(t==h)++silence_debt;
+#endif
             if(t!=h) {
 #if C3_CIS_RE_I2S_AUTO_RATE
                 rate_reference=pcm_tags[t%SLOTS];
@@ -549,7 +573,26 @@ static void writer(void *unused)
 #endif
             if (rc!=ESP_OK || written!=bytes) { atomic_fetch_add(&errors,1);atomic_fetch_add(&write_failures,1); }
 #if C3_CIS_RE_I2S_PRESENTATION_START
-            else refill_wait_until=(uint64_t)esp_timer_get_time()+REFILL_GRACE_US;
+            else {
+                refill_wait_until=(uint64_t)esp_timer_get_time()+REFILL_GRACE_US;
+                if(t!=h && pcm_tags[t%SLOTS].timed) {
+                    uint32_t pc=0u,pf=0u;c3_bt_probe_time_read(&pc,&pf);
+                    if(pc<0x10000000u && pf<625u) {
+                        uint64_t now_hus=(uint64_t)pc*625u+pf;
+                        uint64_t wrap=625ULL<<28;
+                        uint64_t target_hus=pcm_tags[t%SLOTS].presentation_hus;
+                        uint64_t diff_hus=(now_hus+wrap-target_hus)%wrap;
+                        int32_t err_us=(diff_hus<wrap/2u)
+                            ?(int32_t)(diff_hus/2u)
+                            :-(int32_t)((wrap-diff_hus)/2u);
+                        atomic_store_explicit(&phase_last_us,err_us,memory_order_relaxed);
+                        int prev_min=atomic_load_explicit(&phase_min_us,memory_order_relaxed);
+                        if(err_us<prev_min)atomic_store_explicit(&phase_min_us,err_us,memory_order_relaxed);
+                        int prev_max=atomic_load_explicit(&phase_max_us,memory_order_relaxed);
+                        if(err_us>prev_max)atomic_store_explicit(&phase_max_us,err_us,memory_order_relaxed);
+                    }
+                }
+            }
 #endif
 #if C3_CIS_RE_I2S_AUTO_RATE && C3_CIS_RE_I2S_FRACTIONAL && defined(ESP_PLATFORM)
             if(rc==ESP_OK && written==bytes)fraction_step_mode(true);
@@ -593,7 +636,7 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
             i2s_event_callbacks_t callbacks={.on_sent=sent};
             rc=i2s_channel_register_event_callback(output,&callbacks,NULL);if(rc!=ESP_OK)return rc;
         }
-        task=xTaskCreateStatic(writer,"bis_i2s",2048,NULL,6,stack,&tcb);
+        task=xTaskCreateStatic(writer,"bis_i2s",2048,NULL,7,stack,&tcb);
         if(!task)return ESP_ERR_NO_MEM;
     } else {
         i2s_std_clk_config_t clock=I2S_STD_CLK_DEFAULT_CONFIG(rate);
@@ -710,6 +753,11 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
     atomic_store(&output_started,false);start_preloaded=false;refill_wait_until=0;
     atomic_store(&start_skipped,0);atomic_store(&start_untimed,0);
     atomic_store(&start_target_us32,0);atomic_store(&start_counter,0);
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    atomic_store(&start_log_pending,false);start_log_target=0;start_log_before=0;start_log_after=0;start_log_skip=0;
+#endif
+    silence_debt=0u;atomic_store(&phase_drops,0);
+    atomic_store(&phase_last_us,0);atomic_store(&phase_min_us,INT32_MAX);atomic_store(&phase_max_us,INT32_MIN);
 #else
     rc=i2s_channel_enable(output);
     if(rc!=ESP_OK) { if(reanchor_pending)reanchor_failed=true;return rc; }
@@ -887,6 +935,13 @@ void c3_bis_pcm_output_log_summary(void)
 void c3_bis_pcm_output_check_health(void)
 {
     if(xPortInIsrContext() || !xTaskGetCurrentTaskHandle() || !output) return;
+#if C3_CIS_RE_I2S_PRESENTATION_START && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    if(atomic_exchange_explicit(&start_log_pending,false,memory_order_acq_rel)) {
+        ESP_LOGW("bis_i2s","presentation_start target=%llu before=%llu after=%llu skip=%u",
+            (unsigned long long)start_log_target,(unsigned long long)start_log_before,
+            (unsigned long long)start_log_after,start_log_skip);
+    }
+#endif
     unsigned u=atomic_load(&underruns),d=atomic_load(&drops),e=atomic_load(&errors);
     unsigned obs=atomic_load(&observer_fault);
 #if C3_CIS_RE_I2S_AUTO_RATE
@@ -902,8 +957,13 @@ void c3_bis_pcm_output_check_health(void)
        obs!=health_obs_fault || rf!=health_rate_fault) {
         health_underruns=u;health_drops=d;health_errors=e;
         health_obs_fault=obs;health_rate_fault=rf;
+#if C3_CIS_RE_I2S_PRESENTATION_START
+        ESP_LOGW("bis_i2s","HEALTH underruns=%u drops=%u pdrop=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
+            u,d,atomic_load(&phase_drops),e,obs,rf,rr,rerr);
+#else
         ESP_LOGW("bis_i2s","HEALTH underruns=%u drops=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
             u,d,e,obs,rf,rr,rerr);
+#endif
     }
 }
 
@@ -944,5 +1004,23 @@ void c3_bis_pcm_output_get_health(uint32_t *out_underruns,uint32_t *out_drops,
 #else
     if(out_ppm)*out_ppm=0;
     if(out_frac_writes)*out_frac_writes=0u;
+#endif
+}
+
+void c3_bis_pcm_output_get_phase(int32_t *out_last_us,int32_t *out_min_us,
+                                 int32_t *out_max_us,uint32_t *out_phase_drops)
+{
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    int32_t mn=(int32_t)atomic_load_explicit(&phase_min_us,memory_order_relaxed);
+    int32_t mx=(int32_t)atomic_load_explicit(&phase_max_us,memory_order_relaxed);
+    if(out_last_us)*out_last_us=(int32_t)atomic_load_explicit(&phase_last_us,memory_order_relaxed);
+    if(out_min_us)*out_min_us=(mn==INT32_MAX)?0:mn;
+    if(out_max_us)*out_max_us=(mx==INT32_MIN)?0:mx;
+    if(out_phase_drops)*out_phase_drops=(uint32_t)atomic_load_explicit(&phase_drops,memory_order_relaxed);
+#else
+    if(out_last_us)*out_last_us=0;
+    if(out_min_us)*out_min_us=0;
+    if(out_max_us)*out_max_us=0;
+    if(out_phase_drops)*out_phase_drops=0u;
 #endif
 }

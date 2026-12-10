@@ -583,7 +583,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     bool picked=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_RT_SCHED && !C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
     if(cand_count==2u && c3_bis_plan_select_receive(&source_info,candidates,2u,now,
-           3750u,have_previous,previous_payload,&owner_plan,&copy) &&
+           3900u,have_previous,previous_payload,&owner_plan,&copy) &&
        (owner_plan.bis_index==2u || copy>0u)) {
         picked=true;
     }
@@ -1290,7 +1290,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     return true;
 }
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY || C3_CIS_RE_STANDALONE_STREAM
-bool c3_acl_controller_rx_unpublished(void)
+bool IRAM_ATTR c3_acl_controller_rx_unpublished(void)
 {
     if(!timer || RX_CURRENT.object || atomic_load(&RX_CURRENT.published) || atomic_load(&fault) ||
        Q8(258) || Q8(256)!=Q8(257))return false;

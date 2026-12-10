@@ -297,9 +297,11 @@ static void prepare_node(unsigned slot,uint64_t target,uint32_t duration_hus,uin
     node[6]=(uint32_t)(uintptr_t)started;node[8]=(uint32_t)(uintptr_t)canceled;
     insertion_rc[slot]=UINT32_MAX;
 }
-static bool submit_node(unsigned slot,uint64_t target)
+static bool IRAM_ATTR submit_node(unsigned slot,uint64_t target)
 {
+    (void)target;
     uint32_t *node=nodes[slot];unsigned expected;
+    const uint32_t exp_c=node[1],exp_f=node[2];
     atomic_fetch_or_explicit(&called_mask,1u<<slot,memory_order_relaxed);
     c3_acl_epoch_transition_begin();
 #if C3_CIS_RE_RT_SCHED
@@ -314,7 +316,7 @@ static bool submit_node(unsigned slot,uint64_t target)
 #endif
     c3_acl_epoch_transition_end();
     expected=1u;
-    if(insertion_rc[slot] || node[1]!=target/625u || node[2]!=target%625u ||
+    if(insertion_rc[slot] || node[1]!=exp_c || node[2]!=exp_f ||
        !atomic_compare_exchange_strong_explicit(&states[slot],&expected,2u,
         memory_order_release,memory_order_relaxed)) {
         atomic_store_explicit(&states[slot],5u,memory_order_release);
@@ -336,9 +338,153 @@ bool c3_acl_controller_noop_lease_ready(void)
     return atomic_load_explicit(&lease_state,memory_order_acquire)==1u &&
         !atomic_load_explicit(&fault,memory_order_acquire);
 }
+static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,unsigned planned,
+    bool allow_acl_defer,final_admission_t *trace)
+{
+    uint32_t c=0u,f=0u;
+#if defined(ESP_PLATFORM)
+    unsigned mie_saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+    bool live_ok=!*(volatile uint8_t *)(sch_prog_env+258u) &&
+        *(volatile uint8_t *)(sch_prog_env+256u)==*(volatile uint8_t *)(sch_prog_env+257u) &&
+        *(volatile uintptr_t *)(sch_arb_env+8u)==0u &&
+        *(volatile uintptr_t *)(sch_arb_env+12u)==0u &&
+        c3_activity_guard_standalone_slots_free();
+    c3_bt_probe_time_read(&c,&f);
+    if(c>0x0fffffffu || f>=625u)live_ok=false;
+    uint64_t now_live=(uint64_t)c*625u+f;
+    uintptr_t live_wait=*(volatile uintptr_t *)(sch_arb_env+0u);
+    bool has_cutoff=false;uint64_t cutoff=0u,guarded_hus=0u;
+    bool acl_deferred_one=false;
+    bool defer_ok=allow_acl_defer
+#if C3_CIS_RE_RT_SCHED
+        && c3_rt_sched_acl_defer_allowed()
+#endif
+        ;
+    unsigned hop=0u;
+    while(live_ok && live_wait!=0u && hop<8u) {
+        ++hop;
+        if(live_wait<0x3fc80000u || live_wait>0x3fce0000u-36u || (live_wait&3u)) {
+            live_ok=false;
+            break;
+        }
+        uint32_t wc=*(volatile uint32_t *)(live_wait+4u);
+        uint32_t wf=*(volatile uint32_t *)(live_wait+8u);
+        if(wc>0x0fffffffu || wf>=625u) {
+            live_ok=false;
+            break;
+        }
+        uint64_t wait_start=(uint64_t)wc*625u+wf;
+        uint64_t wlead=wait_start>=now_live?wait_start-now_live:C3_ISO_SCHED_WRAP-(now_live-wait_start);
+        uint8_t wmode=(uint8_t)(*(volatile uint16_t *)(live_wait+20u)>>14);
+        uint8_t wprio=*(volatile uint8_t *)(live_wait+22u);
+        if(wmode!=0u && wprio<250u && wlead>=2600u && wlead<C3_ISO_SCHED_WRAP/2u) {
+            live_wait=*(volatile uintptr_t *)live_wait;
+            continue;
+        }
+        if(defer_ok && !acl_deferred_one && wmode==0u && wprio<250u &&
+           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u
+#if C3_CIS_RE_RT_SCHED
+           && c3_rt_sched_node_is_deferrable_acl(live_wait)
+#endif
+           ) {
+            acl_deferred_one=true;
+            live_wait=*(volatile uintptr_t *)live_wait;
+            continue;
+        }
+        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
+        guarded_hus=wait_start>=wait_guard
+            ?wait_start-wait_guard
+            :C3_ISO_SCHED_WRAP-(wait_guard-wait_start);
+        cutoff=guarded_hus>=now_live?guarded_hus-now_live:C3_ISO_SCHED_WRAP-(now_live-guarded_hus);
+        if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        else has_cutoff=true;
+        break;
+    }
+    if(hop==8u && live_wait!=0u)live_ok=false;
+    if(live_ok && hop>0u) {
+        c3_bt_probe_time_read(&c,&f);
+        if(c>0x0fffffffu || f>=625u) {
+            live_ok=false;
+        } else {
+            now_live=(uint64_t)c*625u+f;
+            if(has_cutoff) {
+                cutoff=guarded_hus>=now_live?guarded_hus-now_live:C3_ISO_SCHED_WRAP-(now_live-guarded_hus);
+                if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+            }
+        }
+    }
+    const uint32_t entry_lead=3250u+80u*(model->count>0u?(model->count-1u):0u);
+    for(unsigned i=0u;i<model->count && live_ok;++i) {
+        uint64_t st=model->entries[i].request.start_hus;
+        uint64_t lead=st>=now_live?st-now_live:C3_ISO_SCHED_WRAP-(now_live-st);
+        if(lead<entry_lead || lead>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        if(has_cutoff && (lead>cutoff || model->entries[i].request.duration_hus>cutoff-lead))live_ok=false;
+    }
+    if(!live_ok) {
+        for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+        atomic_store(&planned_mask,0u);
+        atomic_store_explicit(&batch_claimed,false,memory_order_release);
+        goto standalone_restore_mie;
+    }
+    /* Reverse order so flexible ADV nodes shift past all BIS slots in one pass. */
+    for(int idx=6;idx>=0;--idx)if(planned&(1u<<(unsigned)idx)) {
+        unsigned i=(unsigned)idx;
+        c3_bt_probe_time_read(&c,&f);
+        uint64_t now=(uint64_t)c*625u+f,target=model->entries[i].request.start_hus;
+        uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
+        publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
+        const bool any_committed=
+            atomic_load_explicit(&called_mask,memory_order_relaxed)!=0u ||
+            atomic_load_explicit(&accepted_mask,memory_order_relaxed)!=0u;
+        const uint32_t min_lead=any_committed?2900u:3075u;
+        if(lead<min_lead || lead>=C3_ISO_SCHED_WRAP/2u) {
+            bool unpublished=!any_committed && c3_acl_controller_rx_unpublished();
+            for(unsigned j=0;j<NOOP_SLOTS && unpublished;++j) {
+                uintptr_t own=(uintptr_t)nodes[j];unsigned st=atomic_load(&states[j]);
+                if((st!=0u && st!=1u) || *(volatile uintptr_t *)(sch_arb_env+0u)==own ||
+                   *(volatile uintptr_t *)(sch_arb_env+8u)==own ||
+                   *(volatile uintptr_t *)(sch_arb_env+12u)==own)unpublished=false;
+            }
+            if(unpublished) {
+                for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
+                atomic_store(&planned_mask,0u);
+#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
+                atomic_fetch_add(&pair_expired,1u);
+#endif
+                atomic_store_explicit(&batch_claimed,false,memory_order_release);
+                goto standalone_restore_mie;
+            }
+            atomic_store_explicit(&states[i],5u,memory_order_release);
+            atomic_store_explicit(&fault,true,memory_order_release);
+            goto standalone_restore_mie;
+        }
+#if defined(ESP_PLATFORM)
+        uint32_t t0=esp_cpu_get_cycle_count();
+#endif
+        bool submitted=submit_node(i,target);
+#if defined(ESP_PLATFORM)
+        uint32_t dt=(esp_cpu_get_cycle_count()-t0)/160u;
+        submit_us[i]=dt;
+        if(dt>submit_us_max)submit_us_max=dt;
+#endif
+        if(!submitted) {
+            if(trace)atomic_fetch_add(&trace->insert_refused,1u);
+            goto standalone_restore_mie;
+        }
+    }
+    if(trace)atomic_fetch_add(&trace->inserted,1u);
+standalone_restore_mie:
+#if defined(ESP_PLATFORM)
+    __asm__ volatile("":::"memory");
+    RV_SET_CSR(mstatus,mie_saved&MSTATUS_MIE);
+    __asm__ volatile("":::"memory");
+#endif
+}
 void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool allow_acl_defer)
 {
-    uint8_t first=0u,omitted=0u;uint32_t c=0u,f=0u;
+    uint8_t first=0u,omitted=0u;
     final_admission_t *trace=final_admission_for(model);
     if(trace)atomic_fetch_add(&trace->entered,1u);
     if(atomic_load_explicit(&lease_state,memory_order_acquire)!=1u ||
@@ -384,130 +530,7 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
         atomic_store_explicit(&states[i],1u,memory_order_relaxed);
         prepare_node(i,model->entries[i].request.start_hus,model->entries[i].request.duration_hus,flags);
     }
-#if defined(ESP_PLATFORM)
-    unsigned mie_saved=RV_CLEAR_CSR(mstatus,MSTATUS_MIE);
-    __asm__ volatile("":::"memory");
-#endif
-    bool live_ok=!*(volatile uint8_t *)(sch_prog_env+258u) &&
-        *(volatile uint8_t *)(sch_prog_env+256u)==*(volatile uint8_t *)(sch_prog_env+257u) &&
-        *(volatile uintptr_t *)(sch_arb_env+8u)==0u &&
-        *(volatile uintptr_t *)(sch_arb_env+12u)==0u &&
-        c3_activity_guard_standalone_slots_free();
-    c3_bt_probe_time_read(&c,&f);
-    if(c>0x0fffffffu || f>=625u)live_ok=false;
-    uint64_t now_live=(uint64_t)c*625u+f;
-    uintptr_t live_wait=*(volatile uintptr_t *)(sch_arb_env+0u);
-    bool has_cutoff=false;uint64_t cutoff=0u;
-    bool acl_deferred_one=false;
-    bool defer_ok=allow_acl_defer
-#if C3_CIS_RE_RT_SCHED
-        && c3_rt_sched_acl_defer_allowed()
-#endif
-        ;
-    unsigned hop=0u;
-    while(live_ok && live_wait!=0u && hop<8u) {
-        ++hop;
-        if(live_wait<0x3fc80000u || live_wait>0x3fce0000u-36u || (live_wait&3u)) {
-            live_ok=false;
-            break;
-        }
-        uint32_t wc=*(volatile uint32_t *)(live_wait+4u);
-        uint32_t wf=*(volatile uint32_t *)(live_wait+8u);
-        if(wc>0x0fffffffu || wf>=625u) {
-            live_ok=false;
-            break;
-        }
-        uint64_t wait_start=(uint64_t)wc*625u+wf;
-        uint64_t wlead=wait_start>=now_live?wait_start-now_live:C3_ISO_SCHED_WRAP-(now_live-wait_start);
-        uint8_t wmode=(uint8_t)(*(volatile uint16_t *)(live_wait+20u)>>14);
-        uint8_t wprio=*(volatile uint8_t *)(live_wait+22u);
-        if(wmode!=0u && wprio<250u && wlead>=2600u && wlead<C3_ISO_SCHED_WRAP/2u) {
-            live_wait=*(volatile uintptr_t *)live_wait;
-            continue;
-        }
-        if(defer_ok && !acl_deferred_one && wmode==0u && wprio<250u &&
-           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u
-#if C3_CIS_RE_RT_SCHED
-           && c3_rt_sched_node_is_deferrable_acl(live_wait)
-#endif
-           ) {
-            acl_deferred_one=true;
-            live_wait=*(volatile uintptr_t *)live_wait;
-            continue;
-        }
-        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
-        uint64_t guarded=wait_start>=wait_guard
-            ?wait_start-wait_guard
-            :C3_ISO_SCHED_WRAP-(wait_guard-wait_start);
-        cutoff=guarded>=now_live?guarded-now_live:C3_ISO_SCHED_WRAP-(now_live-guarded);
-        if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
-        else has_cutoff=true;
-        break;
-    }
-    if(hop==8u && live_wait!=0u)live_ok=false;
-    const uint32_t entry_lead=(model->count>1u)?(3075u+60u*model->count):3200u;
-    for(unsigned i=0u;i<model->count && live_ok;++i) {
-        uint64_t st=model->entries[i].request.start_hus;
-        uint64_t lead=st>=now_live?st-now_live:C3_ISO_SCHED_WRAP-(now_live-st);
-        if(lead<entry_lead || lead>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
-        if(has_cutoff && (lead>cutoff || model->entries[i].request.duration_hus>cutoff-lead))live_ok=false;
-    }
-    if(!live_ok) {
-        for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
-        atomic_store(&planned_mask,0u);
-        atomic_store_explicit(&batch_claimed,false,memory_order_release);
-        goto standalone_restore_mie;
-    }
-    for(int idx=6;idx>=0;--idx)if(planned&(1u<<(unsigned)idx)) {
-        unsigned i=(unsigned)idx;
-        c3_bt_probe_time_read(&c,&f);
-        uint64_t now=(uint64_t)c*625u+f,target=model->entries[i].request.start_hus;
-        uint64_t lead=target>=now?target-now:C3_ISO_SCHED_WRAP-(now-target);
-        publication_lead[i]=lead>UINT32_MAX?UINT32_MAX:(uint32_t)lead;
-        uint32_t min_lead=3075u;
-        if(lead<min_lead || lead>=C3_ISO_SCHED_WRAP/2u) {
-            bool unpublished=!atomic_load(&called_mask) && !atomic_load(&accepted_mask) &&
-                c3_acl_controller_rx_unpublished();
-            for(unsigned j=0;j<NOOP_SLOTS && unpublished;++j) {
-                uintptr_t own=(uintptr_t)nodes[j];unsigned st=atomic_load(&states[j]);
-                if((st!=0u && st!=1u) || *(volatile uintptr_t *)(sch_arb_env+0u)==own ||
-                   *(volatile uintptr_t *)(sch_arb_env+8u)==own ||
-                   *(volatile uintptr_t *)(sch_arb_env+12u)==own)unpublished=false;
-            }
-            if(unpublished) {
-                for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
-                atomic_store(&planned_mask,0u);
-#if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
-                atomic_fetch_add(&pair_expired,1u);
-#endif
-                atomic_store_explicit(&batch_claimed,false,memory_order_release);
-                goto standalone_restore_mie;
-            }
-            atomic_store_explicit(&states[i],5u,memory_order_release);
-            atomic_store_explicit(&fault,true,memory_order_release);
-            goto standalone_restore_mie;
-        }
-#if defined(ESP_PLATFORM)
-        uint32_t t0=esp_cpu_get_cycle_count();
-#endif
-        bool submitted=submit_node(i,target);
-#if defined(ESP_PLATFORM)
-        uint32_t dt=(esp_cpu_get_cycle_count()-t0)/160u;
-        submit_us[i]=dt;
-        if(dt>submit_us_max)submit_us_max=dt;
-#endif
-        if(!submitted) {
-            if(trace)atomic_fetch_add(&trace->insert_refused,1u);
-            goto standalone_restore_mie;
-        }
-    }
-    if(trace)atomic_fetch_add(&trace->inserted,1u);
-standalone_restore_mie:
-#if defined(ESP_PLATFORM)
-    __asm__ volatile("":::"memory");
-    RV_SET_CSR(mstatus,mie_saved&MSTATUS_MIE);
-    __asm__ volatile("":::"memory");
-#endif
+    standalone_commit_locked(model,planned,allow_acl_defer,trace);
     return;
 }
 #endif
