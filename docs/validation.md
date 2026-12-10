@@ -1,5 +1,23 @@
 # Packaging validation
 
+## BIS player — BLE connect & hardware I2S/GDMA dropout bench (2026-12-10)
+
+- **Bench & target**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1101`, BT MAC `3c:84:27:af:3d:e8`), `examples/bis_player` built with `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON` (`c3_bis_player.bin` `0x96ca0` B; artifacts outside Git), nRF52840 2-BIS 48 kHz / 10 ms / 120-byte stereo source (`BIG_sync=7038us`, `pres=30000us`), macOS CoreBluetooth `bleak` central (4 repeated connect/subscribe/log-stress/disconnect cycles).
+- **Host gate**: `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py` -> **`Receiver host gate: PASS`** (radio not tested; includes `test_rt_sched_v3` `acl_defer_max` `1..8` bounds tests).
+- **Before / after live 4-connect comparison** (logs/captures excluded from Git):
+
+| Metric | Even ACL `itvl=226, lat=0`, `acl_defer_max=4` | Odd ACL `itvl=115, lat=0`, staged `acl_defer_max=4->7` |
+| --- | --- | --- |
+| BLE connects / disconnects | `4/4` (`MTU=256`, `reason=531`, 0 `BleakError`) | `4/4` (`MTU=256`, `reason=531`, 0 `BleakError`) |
+| `hw_u` / `sw_u` / `eof_late` | `0 / 0 / 0` (`eof=3992..6010(0)`) | `0 / 0 / 0` (`eof=3926..6080(0)`) |
+| `fault` / `restarts` / `drop` | `0/0 / 0 / 0` | `0/0 / 0 / 0` |
+| `[I2S]` phase range | `52..2192 us` | `45..2017 us` |
+| Total PLCs at ~`60.7 s` (`3` connects) | `PLC=24/17` (`frames=6003`, `dPLC=2/0`) | `PLC=15/12` (`frames=6001`, `dPLC=2/0`) |
+| `[STAT]` near `~66–68 s` | `valid=6544/6550 plc=27/21` (`frames=6571`) | `valid=6778/6782 plc=21/17` (`frames=6799`) |
+| Connected `astreak` / `fail` delta per connect | `+14..+66` / `+5..+17` (periodic `1130/1412.5 ms` misses on missed phases) | `+8..+28` / `+4..+9` (`2–4` single-channel `len=1` PLCs per `11.5–16.1 s` connect) |
+
+- **Outcome**: Hardware DMA/I²S starvation (`hw_u=0`, `sw_u=0`, `eof_late=0`, `drop=0`) is ruled out across all connects, and BLE-connect / BLE-console `PLC_BURST` rate was cut roughly by ~40% (`PLC=24/17 -> 15/12`). However, **audible dropouts during BLE connect and BLE log bursts are NOT completely eliminated yet**: initial `acl_defer_max=4` connect-window misses and rare single-frame RF/arbiter collisions during connected logging still trigger faintly audible `PLC_BURST`s on the speaker.
+
 ## V3 flat scheduler — `auracast_speaker` (2026-12-08)
 
 ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1101`, controller `[51d9dfd]`), nRF5340 open 2-BIS 48 kHz / 10 ms / 120-byte stereo source (`NSE=3`), MAX98357A I2S amp (`WS=1, BCLK=2, DATA=3, GAIN_SLOT=4 LOW +12 dB`), built with `-DC3_AURACAST_SCHED_V3=ON` (`auracast_speaker.bin` `0xb3cb0` B / `30%` free, DRAM `205,765 / 321,296` B = `64.04%`, ELF SHA-256 `a9bce3abdf4df6cefa56ca65a227600bc45e84cb589ac74c3d658c2c08f80dce`).

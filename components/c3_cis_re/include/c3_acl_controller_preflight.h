@@ -6,6 +6,7 @@ bool c3_acl_controller_preflight_offer(uint16_t handle,
     const c3_acl_timing_snapshot_t *,const c3_iso_scheduler_t *);
 void c3_acl_controller_preflight_poll(void);
 void c3_acl_controller_preflight_drain(void);
+void c3_acl_controller_preflight_get_standalone_diag(uint32_t out[9]);
 
 #if C3_CIS_RE_ACL_CONTROLLER_BUFFERED
 /* Single sampler producer: archive DONE in fixed storage before reoffering.

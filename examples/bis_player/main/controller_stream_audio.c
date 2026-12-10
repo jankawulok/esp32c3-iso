@@ -30,6 +30,32 @@ static c3_bis_timing_t stream_timing;
 static unsigned stream_frame_bytes;
 static bool used;
 static atomic_uint stat_frames,stat_valid[2],stat_plc[2],stat_stale,stat_future,stat_dropped,stat_errors,stat_avg_dec,stat_max_dec;
+#define PLC_BURST_SLOTS 16u
+typedef struct {
+    uint32_t start_ms,end_ms,start_frame;
+    uint16_t len,ch0,ch1,both_lost,max_dec_us;
+    uint32_t hw_u,sw_u;
+} plc_burst_t;
+static plc_burst_t plc_bursts[PLC_BURST_SLOTS];
+static atomic_uint plc_burst_head,plc_burst_tail,stat_plc_streak_max;
+static void push_plc_burst(uint32_t start_ms,uint32_t end_ms,uint32_t start_frame,
+                           uint16_t len,uint16_t ch0,uint16_t ch1,uint16_t both_lost,
+                           uint16_t max_dec_us)
+{
+    unsigned prev_max=atomic_load_explicit(&stat_plc_streak_max,memory_order_relaxed);
+    if(len>prev_max)atomic_store_explicit(&stat_plc_streak_max,len,memory_order_relaxed);
+    unsigned h=atomic_load_explicit(&plc_burst_head,memory_order_relaxed);
+    unsigned t=atomic_load_explicit(&plc_burst_tail,memory_order_acquire);
+    if(h-t>=PLC_BURST_SLOTS)return;
+    uint32_t sw_u=0u;
+    c3_bis_pcm_output_get_health(&sw_u,NULL,NULL,NULL);
+    plc_bursts[h%PLC_BURST_SLOTS]=(plc_burst_t){
+        .start_ms=start_ms,.end_ms=end_ms,.start_frame=start_frame,
+        .len=len,.ch0=ch0,.ch1=ch1,.both_lost=both_lost,.max_dec_us=max_dec_us,
+        .hw_u=c3_bis_pcm_output_get_hw_underruns(),.sw_u=sw_u,
+    };
+    atomic_store_explicit(&plc_burst_head,h+1u,memory_order_release);
+}
 static bool compute_presentation_hus(uint64_t counter,uint64_t *out_anchor_hus,uint64_t *out_pres_hus)
 {
     uint64_t anchor_hus=0u,sync_hus=0u,pres_hus=0u;
@@ -89,6 +115,8 @@ static void worker(void *arg)
     unsigned stale=0,future=0,dropped=0,errors=0,max_decode_us=0,decode_gt10ms=0;
     uint64_t decode_sum_us=0,last_offered=0,cached_counter=0,cached_anchor_hus=0,cached_pres_hus=0;
     bool have_offered=false,cached_valid=false,start_gate_open=false;
+    uint32_t streak_start_ms=0,streak_end_ms=0,streak_start_frame=0;
+    uint16_t streak_len=0,streak_ch0=0,streak_ch1=0,streak_both=0,streak_max_dec=0;
     for(;;) {
         int64_t now=esp_timer_get_time();
         bool clean=false;
@@ -209,7 +237,31 @@ static void worker(void *arg)
                 bool pushed=queue_pcm(have_timing,(uint16_t)pair.counter,pres_hus,mask!=3u);
                 if(!pushed)++dropped;
                 for(unsigned ch=0u;ch<2u;++ch)if(mask&(1u<<ch))++valid[ch];else ++plc[ch];
-                if(mask==3u)++both;
+                if(mask==3u) {
+                    ++both;
+                    if(streak_len>0u) {
+                        push_plc_burst(streak_start_ms,streak_end_ms,streak_start_frame,
+                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec);
+                        streak_len=streak_ch0=streak_ch1=streak_both=streak_max_dec=0u;
+                    }
+                } else {
+                    uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000);
+                    if(streak_len==0u) {
+                        streak_start_ms=now_ms;
+                        streak_start_frame=frames;
+                    }
+                    streak_end_ms=now_ms;
+                    ++streak_len;
+                    if(!(mask&1u))++streak_ch0;
+                    if(!(mask&2u))++streak_ch1;
+                    if(mask==0u)++streak_both;
+                    if(us>streak_max_dec)streak_max_dec=(uint16_t)(us>65535u?65535u:us);
+                    if(streak_len>=100u) {
+                        push_plc_burst(streak_start_ms,streak_end_ms,streak_start_frame,
+                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec);
+                        streak_len=streak_ch0=streak_ch1=streak_both=streak_max_dec=0u;
+                    }
+                }
                 ++frames;
                 atomic_store_explicit(&stat_frames,frames,memory_order_relaxed);
                 atomic_store_explicit(&stat_valid[0],valid[0],memory_order_relaxed);
@@ -286,6 +338,16 @@ void controller_stream_audio_poll_health(void)
 {
     c3_bis_pcm_output_check_health();
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+    unsigned bt=atomic_load_explicit(&plc_burst_tail,memory_order_relaxed);
+    unsigned bh=atomic_load_explicit(&plc_burst_head,memory_order_acquire);
+    while(bt!=bh) {
+        const plc_burst_t *b=&plc_bursts[bt%PLC_BURST_SLOTS];
+        ESP_LOGW("acl_stereo_audio",
+            "PLC_BURST t=%" PRIu32 "..%" PRIu32 "ms f=%" PRIu32 " len=%u ch=%u/%u both=%u dec=%uus hw_u=%" PRIu32 " sw_u=%" PRIu32,
+            b->start_ms,b->end_ms,b->start_frame,(unsigned)b->len,(unsigned)b->ch0,
+            (unsigned)b->ch1,(unsigned)b->both_lost,(unsigned)b->max_dec_us,b->hw_u,b->sw_u);
+        atomic_store_explicit(&plc_burst_tail,++bt,memory_order_release);
+    }
     static uint32_t last_checked_frames,last_warn_frames,last_plc[2];
     uint32_t frames=atomic_load_explicit(&stat_frames,memory_order_relaxed);
     if(frames<last_checked_frames+500u)return;
@@ -329,6 +391,9 @@ bool controller_stream_audio_begin(unsigned frame_bytes,const c3_bis_timing_t *t
     atomic_store_explicit(&stat_errors,0u,memory_order_relaxed);
     atomic_store_explicit(&stat_avg_dec,0u,memory_order_relaxed);
     atomic_store_explicit(&stat_max_dec,0u,memory_order_relaxed);
+    atomic_store_explicit(&plc_burst_head,0u,memory_order_relaxed);
+    atomic_store_explicit(&plc_burst_tail,0u,memory_order_relaxed);
+    atomic_store_explicit(&stat_plc_streak_max,0u,memory_order_relaxed);
     atomic_store_explicit(&audio_stopped,false,memory_order_release);
     atomic_store_explicit(&start_allowed,false,memory_order_release);
     stream_frame_bytes=frame_bytes;
@@ -336,7 +401,7 @@ bool controller_stream_audio_begin(unsigned frame_bytes,const c3_bis_timing_t *t
     if(c3_bis_pcm_output_begin(48000u,2u)!=ESP_OK)return false;
     if(c3_lc3_stereo_open(&codec,48000u,stream_frame_bytes)!=ESP_AUDIO_ERR_OK){(void)c3_bis_pcm_output_end();return false;}
     bool bound=c3_acl_controller_stream_bind(receive,NULL);
-    if(bound && xTaskCreateStatic(worker,"acl_stereo",sizeof(stack),NULL,6,stack,&tcb))return true;
+    if(bound && xTaskCreateStatic(worker,"acl_stereo",sizeof(stack),NULL,configMAX_PRIORITIES-4,stack,&tcb))return true;
     atomic_store(&fault,true);
     (void)c3_bis_pcm_output_end();(void)c3_lc3_stereo_close(&codec);return false;
 }

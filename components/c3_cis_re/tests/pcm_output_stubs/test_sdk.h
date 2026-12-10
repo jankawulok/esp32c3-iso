@@ -33,7 +33,10 @@ static inline int gpio_set_level(int a,int b) {(void)a;(void)b;return 0;}
 static inline int gpio_config(const gpio_config_t *a) {(void)a;return 0;}
 typedef void *i2s_chan_handle_t;
 typedef struct {void *dma_buf;size_t size;} i2s_event_data_t;
-typedef struct {bool (*on_sent)(i2s_chan_handle_t,i2s_event_data_t *,void *);} i2s_event_callbacks_t;
+typedef struct {
+    bool (*on_sent)(i2s_chan_handle_t,i2s_event_data_t *,void *);
+    bool (*on_send_q_ovf)(i2s_chan_handle_t,i2s_event_data_t *,void *);
+} i2s_event_callbacks_t;
 typedef struct {unsigned dma_desc_num,dma_frame_num;bool auto_clear;} i2s_chan_config_t;
 typedef struct {unsigned rate;} i2s_std_clk_config_t;
 typedef struct {i2s_std_clk_config_t clk_cfg;int slot_cfg;struct {int mclk,bclk,ws,dout,din;} gpio_cfg;} i2s_std_config_t;

@@ -174,6 +174,7 @@ static RT_DRAM uint32_t retained[16][6];
 static RT_DRAM uint16_t retained_mask;
 static RT_DRAM uint16_t finishing_mask;
 static RT_DRAM uint16_t bis_programs;
+static RT_DRAM uint32_t bis_prog_node;
 #endif
 
 static inline __attribute__((always_inline)) bool rt_is_bis_node(uintptr_t elt)
@@ -383,6 +384,11 @@ static inline __attribute__((always_inline)) uint32_t rt_pair_action(
     return ACT_REFUSE;
 }
 
+static inline __attribute__((always_inline)) uint8_t rt_acl_defer_limit(void)
+{
+    return g_rt_sched.acl_defer_max ? g_rt_sched.acl_defer_max : 1u;
+}
+
 #if C3_SCHED_V3
 static bool RT_IRAM rt_opportunistic(c3_rt_family_t f)
 {
@@ -398,7 +404,7 @@ static uint32_t RT_IRAM rt_tier_action(uint32_t rel, c3_rt_family_t family, uint
     /* Mode B scanning may shift around any owner, including advertising. */
     if (family == C3_RT_SCAN) return mode ? ACT_SHIFT : ACT_REFUSE;
     if (family == C3_RT_BIS && other == C3_RT_ACL) {
-        if (!active && g_rt_sched.acl_skip_streak == 0u &&
+        if (!active && g_rt_sched.acl_skip_streak < rt_acl_defer_limit() &&
             NODE_PRIO(existing) < RT_BIS_NATIVE_PRIO) {
             return rt_pair_action(rel, 1, 0, false, mode);
         }
@@ -615,7 +621,9 @@ static void RT_IRAM rt_arb_init(uint32_t reset)
     retained_mask = 0u;
     finishing_mask = 0u;
     bis_programs = 0u;
+    bis_prog_node = 0u;
     g_rt_sched.acl_skip_streak = 0u;
+    g_rt_sched.acl_defer_max = 1u;
 #endif
     rt_unlock(saved);
 }
@@ -861,6 +869,9 @@ static uint32_t RT_IRAM rt_arb_remove(uint32_t elt_raw, uint32_t not_waiting)
     ++g_rt_sched.removes;
     if (rt_ptr(ARB_CURR) == elt) {
         ARB_CURR = 0u;
+#if C3_SCHED_V3
+        if (ARB_WAIT_FIRST && !bis_programs) rt_prog_timer();
+#endif
         rt_unlock(saved);
         return 0u;
     }
@@ -934,8 +945,10 @@ static void RT_IRAM rt_arb_event_start_isr(void)
          * ISR-chain node to enter started() and defer cleanly against our own
          * active BIS program rather than timing out into PREP_LATE cancel. */
         const bool head_is_bis = (rt_family(head) == C3_RT_BIS);
+        const bool bis_slot_held = (bis_programs && ARB_CURR && ARB_CURR != bis_prog_node);
         if (kind != PREP_LATE &&
-            ((bis_programs && !head_is_bis) || (!bis_programs && PROG_COUNT && head_is_bis))) break;
+            ((bis_programs && (!head_is_bis || bis_slot_held)) ||
+             (!bis_programs && PROG_COUNT && head_is_bis))) break;
 #endif
 
         ARB_WAIT_FIRST = NODE_NEXT(head);
@@ -1103,7 +1116,10 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
     NODE_DUR(saved) = desc[3] > NODE_DUR(node) ? desc[3] : NODE_DUR(node);
     NODE_PRIO(saved) = NODE_PRIO(node);
     retained_mask |= 1u << prod;
-    if (is_bis) bis_programs |= 1u << prod;
+    if (is_bis) {
+        bis_programs |= 1u << prod;
+        bis_prog_node = rt_u32(node);
+    }
 #endif
     ++g_rt_sched.pushes;
     return true;
@@ -1171,6 +1187,7 @@ static void RT_IRAM rt_prog_end_isr(void)
         return;
     }
     bis_programs &= ~bit;
+    if (!bis_programs) bis_prog_node = 0u;
     retained_mask &= ~bit;
     finishing_mask &= ~bit;
 #endif
@@ -1246,6 +1263,7 @@ static void RT_IRAM rt_prog_skip_isr(void)
                     return;
                 }
                 bis_programs &= ~bit;
+                if (!bis_programs) bis_prog_node = 0u;
                 retained_mask &= ~bit;
                 finishing_mask &= ~bit;
 #endif
@@ -1277,20 +1295,27 @@ const c3_rt_sched_t *RT_IRAM c3_rt_sched_state(void)
 
 bool RT_IRAM c3_rt_sched_acl_defer_allowed(void)
 {
-    return g_rt_sched.acl_skip_streak == 0u;
+    return g_rt_sched.acl_skip_streak < rt_acl_defer_limit();
+}
+
+void RT_IRAM c3_rt_sched_set_acl_defer_max(uint8_t max_skips)
+{
+    if (max_skips < 1u) max_skips = 1u;
+    if (max_skips > 8u) max_skips = 8u;
+    g_rt_sched.acl_defer_max = max_skips;
 }
 
 bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)
 {
 #if C3_SCHED_V3
     return rt_family(elt) == C3_RT_ACL &&
-        g_rt_sched.acl_skip_streak == 0u &&
+        g_rt_sched.acl_skip_streak < rt_acl_defer_limit() &&
         NODE_PRIO(elt) < RT_BIS_NATIVE_PRIO;
 #else
     return elt != 0u && !rt_is_bis_node(elt) &&
         (NODE_OPT(elt) >> 14) == 0u &&
         NODE_PRIO(elt) < RT_BIS_NATIVE_PRIO &&
-        g_rt_sched.acl_skip_streak == 0u;
+        g_rt_sched.acl_skip_streak < rt_acl_defer_limit();
 #endif
 }
 
@@ -1422,6 +1447,7 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
         retained_mask = 0u;
         finishing_mask = 0u;
         bis_programs = 0u;
+        bis_prog_node = 0u;
 #endif
         memcpy(g_rt_sched.table, (const void *)stock, sizeof g_rt_sched.table);
         g_rt_sched.stock_table = stock;

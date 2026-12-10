@@ -1,5 +1,20 @@
 # Status and remaining work
 
+## BIS player BLE-connect & BLE-console dropout investigation (2026-12-10)
+
+- **Status: improved, NOT fixed yet** — audible short audio dropouts during BLE connect and BLE UART console log transmission are reduced compared to baseline, but **dropouts are not completely eliminated yet**.
+- **Implemented fixes & on-chip hardware diagnostics**:
+  - **On-chip I²S / GDMA hardware sniffer** ([`c3_bis_pcm_output.h`](../components/c3_cis_re/include/c3_bis_pcm_output.h), [`c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c), [`test_sdk.h`](../components/c3_cis_re/tests/pcm_output_stubs/test_sdk.h)): added `on_send_q_ovf` -> `hw_u` hardware DMA queue overflow counter, unconditional IRAM `on_sent` -> `hw_sniff_eof()` EOF period min/max tracker (`eof_late` outside `3..7 ms`) and `zd` zero-block transition counters, and raised `bis_i2s` task priority to `configMAX_PRIORITIES - 3` (`22`).
+  - **Audio/wake priority inversion fix & `PLC_BURST` trace** ([`c3_bt_probe.c`](../components/c3_cis_re/c3_bt_probe.c), [`controller_stream_audio.c`](../examples/bis_player/main/controller_stream_audio.c)): raised `c3_probe_sample` (`22`) and `acl_stereo` (`21`) above/matching `nimble_host` (`21`), cutting `[I2S]` phase max from `~4.05 ms` to `<= 2.02 ms`, and added a fixed 16-entry `PLC_BURST` ring drained in `controller_stream_audio_poll_health()`.
+  - **Scheduler refusal telemetry & dynamic ACL defer bound** ([`c3_acl_controller_preflight.h`](../components/c3_cis_re/include/c3_acl_controller_preflight.h), [`c3_acl_controller_preflight.c`](../components/c3_cis_re/c3_acl_controller_preflight.c), [`c3_rt_sched.h`](../components/c3_cis_re/schedulers/rt_flat/include/c3_rt_sched.h), [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c), [`test_rt_sched_v3.c`](../components/c3_cis_re/tests/test_rt_sched_v3.c)): added atomic `[POLL]` refusal counters (`diag_prog_busy..diag_acl_prio_max`) and `c3_rt_sched_set_acl_defer_max()` (`1..8`).
+  - **Staged ACL deferral, odd steady-state ACL interval & BLE log pacing** ([`main.c`](../examples/bis_player/main/main.c), [`ble_console.c`](../examples/bis_player/main/ble_console.c)): kept `acl_defer_max=4` during initial `conn_itvl <= 16` connect handshake before promoting to `7` at `conn_ticks == 2` (~`100 ms`), moved steady-state standalone ACL requests to odd `itvl_min=99..itvl_max=115`, `latency=0`, `timeout>=500` (macOS chose `115` = `143.75 ms`, stepping `+3.75 ms mod 10 ms`) with `acl_defer_max=7`, and capped BLE console chunks to `40` bytes / `300 ms` notify cooldown (`500 ms` after subscribe).
+- **What is proven vs what remains open (dropouts NOT fixed yet)**:
+  - **Proven**: Across `4/4` BLE connects (`MTU=256`, `reason=531`, zero `BleakError`), on-chip hardware/software counters stayed clean (`hw_u=0`, `sw_u=0`, `eof_late=0`, `drop=0`, `fault=0/0`, `restarts=0`). Dropouts are RF/radio-arbiter BIS misses (`PLC_BURST`), not I²S DMA underruns or LC3 CPU starvation.
+  - **Open (not fixed yet)**:
+    1. During the initial `~200–350 ms` connect window (`itvl=9` before `conn_ticks == 2` promotion from `acl_defer_max=4` to `7`), `3–6` `PLC_BURST`s (including occasional `len=2` / `both=1` events) still occur.
+    2. During steady-state connected streaming with BLE console logging at `itvl=115, lat=0, acl_defer_max=7`, `2–4` single-channel `len=1` `PLC_BURST`s per `11.5–16.1 s` session (`astreak`/`fail` growing `+8..+28` / `+4..+9` per connect) still remain and are faintly audible on the speaker.
+  - [Validation details](validation.md#bis-player--ble-connect--hardware-i2sgdma-dropout-bench-2026-12-10)
+
 ## V3 flat scheduler & `auracast_speaker` live concurrency (2026-12-08)
 
 - **Scheduler organization (`components/c3_cis_re/schedulers/`)**: Split all scheduler backends into dedicated directories under [`components/c3_cis_re/schedulers/`](../components/c3_cis_re/schedulers/README.md):

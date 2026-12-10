@@ -221,8 +221,11 @@ static void observe_drain(void)
 }
 static int16_t ring[SLOTS][FRAMES*2];
 static const int16_t silence[FRAMES*2];
-static atomic_uint head,tail,drops,underruns,errors;
-static unsigned health_underruns,health_drops,health_errors,health_obs_fault,health_rate_fault;
+static atomic_uint head,tail,drops,underruns,dma_ovf,errors;
+static atomic_uint hw_eof_min_us,hw_eof_max_us,hw_eof_late,hw_zero_drop[2];
+static uint32_t hw_eof_prev_us;
+static uint8_t hw_prev_nonzero[2];
+static unsigned health_underruns,health_dma_ovf,health_eof_late,health_zero_drop[2],health_drops,health_errors,health_obs_fault,health_rate_fault;
 static atomic_uint pushed,consumed,depth_sum,depth_samples,depth_max;
 static atomic_uint dma_blocks,dma_bytes,dma_first_us,dma_last_us;
 static atomic_uint first_silence_us,first_silence_blocks,first_silence_consumed;
@@ -382,10 +385,42 @@ static void rate_observe(const dma_observation_t *r)
 #endif
 /* Driver TX-complete observation only: no logging/allocation/clock changes.
  * 32-bit microseconds wrap; not a calibrated DAC presentation timestamp. */
+static void IRAM_ATTR hw_sniff_eof(const i2s_event_data_t *event,uint32_t now)
+{
+    uint32_t prev=hw_eof_prev_us;
+    hw_eof_prev_us=now?now:1u;
+    if(prev) {
+        uint32_t dt=now-prev;
+        unsigned mn=atomic_load_explicit(&hw_eof_min_us,memory_order_relaxed);
+        if(dt<mn)atomic_store_explicit(&hw_eof_min_us,dt,memory_order_relaxed);
+        unsigned mx=atomic_load_explicit(&hw_eof_max_us,memory_order_relaxed);
+        if(dt>mx)atomic_store_explicit(&hw_eof_max_us,dt,memory_order_relaxed);
+        if(dt<3000u || dt>7000u)
+            atomic_fetch_add_explicit(&hw_eof_late,1u,memory_order_relaxed);
+    }
+    if(event && event->dma_buf && event->size>=4u) {
+        const int16_t *s=(const int16_t *)event->dma_buf;
+        unsigned n=(unsigned)(event->size/4u);
+        uint32_t nz0=0u,nz1=0u;
+        for(unsigned i=0u;i<n;++i) {
+            nz0|=(uint16_t)s[2u*i];
+            nz1|=(uint16_t)s[2u*i+1u];
+        }
+        uint32_t nz[2]={nz0,nz1};
+        for(unsigned ch=0u;ch<2u;++ch) {
+            uint8_t cur=(nz[ch]!=0u)?1u:0u;
+            if(hw_prev_nonzero[ch] && !cur)
+                atomic_fetch_add_explicit(&hw_zero_drop[ch],1u,memory_order_relaxed);
+            hw_prev_nonzero[ch]=cur;
+        }
+    }
+}
 static bool IRAM_ATTR sent(i2s_chan_handle_t channel,i2s_event_data_t *event,void *context)
 {
     (void)channel;(void)context;
     uint32_t now=(uint32_t)esp_timer_get_time();
+    hw_sniff_eof(event,now);
+    if(!OBSERVE_DMA)return false;
     unsigned ordinal=atomic_fetch_add_explicit(&dma_blocks,1,memory_order_relaxed)+1u;
     if(ordinal==1u)
         atomic_store_explicit(&dma_first_us,now,memory_order_relaxed);
@@ -406,6 +441,12 @@ static bool IRAM_ATTR sent(i2s_chan_handle_t channel,i2s_event_data_t *event,voi
         };
         atomic_store_explicit(&trace_head,h+1,memory_order_release);
     } else atomic_fetch_add_explicit(&trace_drops,1,memory_order_relaxed);
+    return false;
+}
+static bool IRAM_ATTR send_q_ovf(i2s_chan_handle_t channel,i2s_event_data_t *event,void *context)
+{
+    (void)channel;(void)event;(void)context;
+    atomic_fetch_add_explicit(&dma_ovf,1u,memory_order_relaxed);
     return false;
 }
 #if C3_CIS_RE_I2S_PRESENTATION_START
@@ -632,11 +673,14 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
             .slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,I2S_SLOT_MODE_STEREO),
             .gpio_cfg={.mclk=I2S_GPIO_UNUSED,.bclk=2,.ws=1,.dout=3,.din=I2S_GPIO_UNUSED}};
         rc=i2s_channel_init_std_mode(output,&std);if(rc!=ESP_OK)return rc;
-        if (OBSERVE_DMA) {
-            i2s_event_callbacks_t callbacks={.on_sent=sent};
-            rc=i2s_channel_register_event_callback(output,&callbacks,NULL);if(rc!=ESP_OK)return rc;
-        }
-        task=xTaskCreateStatic(writer,"bis_i2s",2048,NULL,7,stack,&tcb);
+        i2s_event_callbacks_t callbacks={.on_sent=sent,.on_send_q_ovf=send_q_ovf};
+        rc=i2s_channel_register_event_callback(output,&callbacks,NULL);if(rc!=ESP_OK)return rc;
+#ifdef ESP_PLATFORM
+#define C3_BIS_I2S_TASK_PRIO (configMAX_PRIORITIES - 3)
+#else
+#define C3_BIS_I2S_TASK_PRIO 7
+#endif
+        task=xTaskCreateStatic(writer,"bis_i2s",2048,NULL,C3_BIS_I2S_TASK_PRIO,stack,&tcb);
         if(!task)return ESP_ERR_NO_MEM;
     } else {
         i2s_std_clk_config_t clock=I2S_STD_CLK_DEFAULT_CONFIG(rate);
@@ -732,8 +776,11 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
     }
 #endif
     atomic_store(&head,0);atomic_store(&tail,0);
-    atomic_store(&drops,0);atomic_store(&errors,0);atomic_store(&underruns,0);
-    health_underruns=health_drops=health_errors=health_obs_fault=health_rate_fault=0;
+    atomic_store(&drops,0);atomic_store(&errors,0);atomic_store(&underruns,0);atomic_store(&dma_ovf,0);
+    atomic_store(&hw_eof_min_us,UINT32_MAX);atomic_store(&hw_eof_max_us,0);atomic_store(&hw_eof_late,0);
+    atomic_store(&hw_zero_drop[0],0);atomic_store(&hw_zero_drop[1],0);
+    hw_eof_prev_us=0;hw_prev_nonzero[0]=hw_prev_nonzero[1]=0;
+    health_underruns=health_dma_ovf=health_eof_late=health_zero_drop[0]=health_zero_drop[1]=health_drops=health_errors=health_obs_fault=health_rate_fault=0;
     atomic_store(&pushed,0);atomic_store(&consumed,0);
     atomic_store(&depth_sum,0);atomic_store(&depth_samples,0);atomic_store(&depth_max,0);
     atomic_store(&dma_blocks,0);atomic_store(&dma_bytes,0);
@@ -942,7 +989,8 @@ void c3_bis_pcm_output_check_health(void)
             (unsigned long long)start_log_after,start_log_skip);
     }
 #endif
-    unsigned u=atomic_load(&underruns),d=atomic_load(&drops),e=atomic_load(&errors);
+    unsigned u=atomic_load(&underruns),hu=atomic_load(&dma_ovf),d=atomic_load(&drops),e=atomic_load(&errors);
+    unsigned el=atomic_load(&hw_eof_late),zd0=atomic_load(&hw_zero_drop[0]),zd1=atomic_load(&hw_zero_drop[1]);
     unsigned obs=atomic_load(&observer_fault);
 #if C3_CIS_RE_I2S_AUTO_RATE
     unsigned rf=atomic_load(&rate_fault),rr=atomic_load(&rate_reason);
@@ -953,16 +1001,20 @@ void c3_bis_pcm_output_check_health(void)
 #else
     unsigned rf=0u,rr=0u;int rerr=0;
 #endif
-    if(u!=health_underruns || d!=health_drops || e!=health_errors ||
-       obs!=health_obs_fault || rf!=health_rate_fault) {
-        health_underruns=u;health_drops=d;health_errors=e;
+    if(u!=health_underruns || hu!=health_dma_ovf || el!=health_eof_late ||
+       d!=health_drops ||
+       e!=health_errors || obs!=health_obs_fault || rf!=health_rate_fault) {
+        health_underruns=u;health_dma_ovf=hu;health_eof_late=el;
+        health_zero_drop[0]=zd0;health_zero_drop[1]=zd1;
+        health_drops=d;health_errors=e;
         health_obs_fault=obs;health_rate_fault=rf;
+        unsigned now_ms=(unsigned)(esp_timer_get_time()/1000);
 #if C3_CIS_RE_I2S_PRESENTATION_START
-        ESP_LOGW("bis_i2s","HEALTH underruns=%u drops=%u pdrop=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
-            u,d,atomic_load(&phase_drops),e,obs,rf,rr,rerr);
+        ESP_LOGW("bis_i2s","HEALTH t=%ums underruns=%u hw_u=%u eof_late=%u zdrop=%u/%u drops=%u pdrop=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
+            now_ms,u,hu,el,zd0,zd1,d,atomic_load(&phase_drops),e,obs,rf,rr,rerr);
 #else
-        ESP_LOGW("bis_i2s","HEALTH underruns=%u drops=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
-            u,d,e,obs,rf,rr,rerr);
+        ESP_LOGW("bis_i2s","HEALTH t=%ums underruns=%u hw_u=%u eof_late=%u zdrop=%u/%u drops=%u errors=%u obs_fault=%u rate_fault=%u reason=%u last_err_us=%d",
+            now_ms,u,hu,el,zd0,zd1,d,e,obs,rf,rr,rerr);
 #endif
     }
 }
@@ -1023,4 +1075,22 @@ void c3_bis_pcm_output_get_phase(int32_t *out_last_us,int32_t *out_min_us,
     if(out_max_us)*out_max_us=0;
     if(out_phase_drops)*out_phase_drops=0u;
 #endif
+}
+
+uint32_t c3_bis_pcm_output_get_hw_underruns(void)
+{
+    return (uint32_t)atomic_load_explicit(&dma_ovf,memory_order_relaxed);
+}
+
+void c3_bis_pcm_output_get_hw_diag(uint32_t *out_eof_min_us,uint32_t *out_eof_max_us,
+                                   uint32_t *out_eof_late,uint32_t out_zero_drop[2])
+{
+    uint32_t mn=(uint32_t)atomic_load_explicit(&hw_eof_min_us,memory_order_relaxed);
+    if(out_eof_min_us)*out_eof_min_us=(mn==UINT32_MAX)?0u:mn;
+    if(out_eof_max_us)*out_eof_max_us=(uint32_t)atomic_load_explicit(&hw_eof_max_us,memory_order_relaxed);
+    if(out_eof_late)*out_eof_late=(uint32_t)atomic_load_explicit(&hw_eof_late,memory_order_relaxed);
+    if(out_zero_drop) {
+        out_zero_drop[0]=(uint32_t)atomic_load_explicit(&hw_zero_drop[0],memory_order_relaxed);
+        out_zero_drop[1]=(uint32_t)atomic_load_explicit(&hw_zero_drop[1],memory_order_relaxed);
+    }
 }

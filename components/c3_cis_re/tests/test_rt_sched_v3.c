@@ -4,12 +4,12 @@
 #include <string.h>
 
 /* Native prefix fields used by the flat arbiter, with naturally aligned storage. */
-static uint32_t acl[9], bis[9], bis2[9], scan[9], adv[9], aux[9], sync_elt[9], unknown[9];
+static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], sync_elt[9], unknown[9];
 static uint32_t arb[5], prog[65], em[64];
 static uint8_t *const queue = (uint8_t *)prog;
 static c3_rt_family_t family(uintptr_t node)
 {
-    if (node == (uintptr_t)bis || node == (uintptr_t)bis2) return C3_RT_BIS;
+    if (node == (uintptr_t)bis || node == (uintptr_t)bis2 || node == (uintptr_t)bis3) return C3_RT_BIS;
     if (node == (uintptr_t)acl) return C3_RT_ACL;
     if (node == (uintptr_t)scan) return C3_RT_SCAN;
     if (node == (uintptr_t)adv) return C3_RT_ADV;
@@ -44,6 +44,7 @@ static void reset_hw(c3_rt_sched_test_io_t *io)
     memset(acl, 0, sizeof acl);
     memset(bis, 0, sizeof bis);
     memset(bis2, 0, sizeof bis2);
+    memset(bis3, 0, sizeof bis3);
     memset(scan, 0, sizeof scan);
     memset(adv, 0, sizeof adv);
     memset(aux, 0, sizeof aux);
@@ -384,6 +385,39 @@ int main(void)
     c3_rt_sched_test_prog_end_isr();
     assert(!c3_rt_sched_state()->fault);
 
+    /* 3-copy BIS overrun: do not overwrite a held deferred BIS node in ARB_CURR. */
+    reset_hw(&io);
+    bis[1] = 110u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis);
+    assert(c3_rt_sched_prog_push(d_bis));
+    bis2[1] = 114u;
+    bis2[4] = 625u;
+    bis2[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis2) == 0u);
+    bis3[1] = 118u;
+    bis3[4] = 625u;
+    bis3[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis3) == 0u);
+    io.now_coarse = 112u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(bis2) &&
+           arb[0] == c3_rt_sched_test_track(bis3) &&
+           !arb[3] && !c3_rt_sched_state()->fault);
+    io.now_coarse = 116u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(bis2) &&
+           arb[0] == c3_rt_sched_test_track(bis3) &&
+           !arb[3] && !c3_rt_sched_state()->fault);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(c3_rt_sched_remove((uintptr_t)bis2, 1u) == 0u);
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(bis3) && !arb[0] &&
+           !c3_rt_sched_state()->fault);
+    assert(c3_rt_sched_remove((uintptr_t)bis3, 1u) == 0u);
+
     reset_hw(&io);
     acl[1] = 110u;
     acl[4] = 625u;
@@ -404,6 +438,50 @@ int main(void)
     c3_rt_sched_test_prog_end_isr();
     c3_rt_sched_test_arb_start_isr();
     assert(arb[2] == c3_rt_sched_test_track(bis) && !arb[0] && !c3_rt_sched_state()->fault);
+
+    /* Dynamic ACL defer cap (interval-aware clamp and bounded consecutive skips). */
+    reset_hw(&io);
+    c3_rt_sched_set_acl_defer_max(0u);
+    assert(c3_rt_sched_state()->acl_defer_max == 1u);
+    c3_rt_sched_set_acl_defer_max(20u);
+    assert(c3_rt_sched_state()->acl_defer_max == 8u);
+    c3_rt_sched_set_acl_defer_max(3u);
+    assert(c3_rt_sched_state()->acl_defer_max == 3u);
+
+    for (unsigned s = 1u; s <= 3u; ++s) {
+        acl[1] = 110u + 10u * s;
+        acl[4] = 625u;
+        acl[5] = 245u << 16;
+        assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+        bis[1] = 110u + 10u * s;
+        bis[4] = 625u;
+        bis[5] = 250u << 16;
+        assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+        assert(c3_rt_sched_state()->acl_skip_streak == s);
+        c3_rt_sched_test_arb_sw_isr();
+        assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+    }
+    assert(!c3_rt_sched_acl_defer_allowed());
+    acl[1] = 150u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    bis[1] = 150u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 1u);
+    assert(!c3_rt_sched_node_is_deferrable_acl((uintptr_t)acl));
+
+    io.now_coarse = 148u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(acl));
+    assert(c3_rt_sched_state()->acl_skip_streak == 0u && c3_rt_sched_acl_defer_allowed());
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+
+    acl[5] = 250u << 16;
+    assert(!c3_rt_sched_node_is_deferrable_acl((uintptr_t)acl));
+    c3_rt_sched_set_acl_defer_max(1u);
+    assert(c3_rt_sched_state()->acl_defer_max == 1u);
 
     c3_rt_sched_test_arb_init(0u);
     assert(!arb[0] && !arb[2] && !arb[3] && !c3_rt_sched_state()->fault);

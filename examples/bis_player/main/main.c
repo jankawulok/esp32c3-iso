@@ -642,6 +642,110 @@ static atomic_uint single_acl_handle=BLE_HS_CONN_HANDLE_NONE;
 #endif
 static uint8_t acl_conn_upd_retries;
 
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+static void
+update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
+{
+    if (conn_itvl == 0u) {
+        c3_rt_sched_set_acl_defer_max(4u);
+    } else if (conn_itvl <= 16u) {
+        c3_rt_sched_set_acl_defer_max(4u);
+    } else if (conn_itvl <= 48u) {
+        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 7u : 4u);
+    } else {
+        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 7u : 4u);
+    }
+}
+#endif
+
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+static atomic_bool s_acl_upd_subscribed;
+#endif
+
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+enum { GAP_LOG_SLOTS = 8u };
+typedef struct {
+    uint8_t kind;
+    uint16_t handle;
+    int16_t status;
+    uint16_t itvl;
+    uint16_t lat;
+    uint16_t to;
+} gap_log_entry_t;
+static gap_log_entry_t s_gap_logs[GAP_LOG_SLOTS];
+static atomic_uint s_gap_log_head, s_gap_log_tail;
+
+static void
+push_gap_log(uint8_t kind, uint16_t handle, int16_t status,
+             uint16_t itvl, uint16_t lat, uint16_t to)
+{
+    unsigned h = atomic_load_explicit(&s_gap_log_head, memory_order_relaxed);
+    unsigned t = atomic_load_explicit(&s_gap_log_tail, memory_order_acquire);
+    if ((unsigned)(h - t) >= GAP_LOG_SLOTS) {
+        return;
+    }
+    s_gap_logs[h % GAP_LOG_SLOTS] = (gap_log_entry_t){
+        .kind = kind,
+        .handle = handle,
+        .status = status,
+        .itvl = itvl,
+        .lat = lat,
+        .to = to,
+    };
+    atomic_store_explicit(&s_gap_log_head, h + 1u, memory_order_release);
+}
+
+static void
+drain_gap_logs(void)
+{
+    unsigned t = atomic_load_explicit(&s_gap_log_tail, memory_order_relaxed);
+    unsigned h = atomic_load_explicit(&s_gap_log_head, memory_order_acquire);
+    while (t != h) {
+        const gap_log_entry_t *e = &s_gap_logs[t % GAP_LOG_SLOTS];
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        uint32_t sw_u = 0u, hw_u = 0u, eof_late = 0u, zdrop[2] = {0};
+#if C3_CIS_RE_I2S_PLAYBACK
+        c3_bis_pcm_output_get_health(&sw_u, NULL, NULL, NULL);
+        hw_u = c3_bis_pcm_output_get_hw_underruns();
+        c3_bis_pcm_output_get_hw_diag(NULL, NULL, &eof_late, zdrop);
+#endif
+        uint32_t pdiag[9] = {0};
+        c3_acl_controller_preflight_get_standalone_diag(pdiag);
+        if (e->kind == 1u) {
+            ESP_LOGW(TAG, "ACL connected t=%" PRIu32 "ms handle=%u itvl=%u hw_u=%" PRIu32
+                     " sw_u=%" PRIu32 " eof_late=%" PRIu32 " zd=%" PRIu32 "/%" PRIu32
+                     " poll=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+                     "(max=%" PRIu32 ")/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+                     now_ms, (unsigned)e->handle, (unsigned)e->itvl, hw_u, sw_u,
+                     eof_late, zdrop[0], zdrop[1],
+                     pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
+                     pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
+        } else if (e->kind == 2u) {
+            ESP_LOGW(TAG, "ACL params updated t=%" PRIu32 "ms handle=%u status=%d itvl=%u lat=%u to=%u"
+                     " hw_u=%" PRIu32 " sw_u=%" PRIu32 " eof_late=%" PRIu32 " zd=%" PRIu32 "/%" PRIu32
+                     " poll=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+                     "(max=%" PRIu32 ")/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+                     now_ms, (unsigned)e->handle, (int)e->status, (unsigned)e->itvl,
+                     (unsigned)e->lat, (unsigned)e->to, hw_u, sw_u,
+                     eof_late, zdrop[0], zdrop[1],
+                     pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
+                     pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
+        } else if (e->kind == 3u) {
+            ESP_LOGW(TAG, "ACL disconnected t=%" PRIu32 "ms handle=%u reason=%u"
+                     " hw_u=%" PRIu32 " sw_u=%" PRIu32 " eof_late=%" PRIu32 " zd=%" PRIu32 "/%" PRIu32
+                     " poll=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+                     "(max=%" PRIu32 ")/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+                     now_ms, (unsigned)e->handle, (unsigned)(uint16_t)e->status, hw_u, sw_u,
+                     eof_late, zdrop[0], zdrop[1],
+                     pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
+                     pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
+        }
+        ++t;
+        atomic_store_explicit(&s_gap_log_tail, t, memory_order_release);
+    }
+}
+#endif
+
 static void
 request_acl_conn_update(uint16_t handle)
 {
@@ -652,18 +756,18 @@ request_acl_conn_update(uint16_t handle)
     struct ble_gap_conn_desc desc;
 #if C3_CIS_RE_STANDALONE_STREAM
     if (ble_gap_conn_find(handle, &desc) == 0 &&
-        (desc.supervision_timeout < 400u || desc.conn_itvl < 160u ||
-         desc.conn_itvl > 260u || desc.conn_latency < 2u)) {
+        (desc.supervision_timeout < 400u || desc.conn_itvl < 80u ||
+         desc.conn_itvl > 160u || desc.conn_latency != 0u)) {
         struct ble_gap_upd_params params = {
-            .itvl_min = 204u,
-            .itvl_max = 228u,
-            .latency = 3u,
+            .itvl_min = 99u,
+            .itvl_max = 115u,
+            .latency = 0u,
             .supervision_timeout = desc.supervision_timeout < 500u ? 500u : desc.supervision_timeout,
             .min_ce_len = 0u,
             .max_ce_len = 0u,
         };
         int rc = ble_gap_update_params(handle, &params);
-        ESP_LOGI(TAG, "request ACL interval=204..228*1.25ms latency=3 timeout=%u*10ms; rc=%d",
+        ESP_LOGI(TAG, "request ACL interval=99..115*1.25ms latency=0 timeout=%u*10ms; rc=%d",
             params.supervision_timeout, rc);
         if (rc != 0) {
             ESP_LOGW(TAG, "request ACL update rc=%d", rc);
@@ -704,19 +808,28 @@ gap_event(struct ble_gap_event *event, void *arg)
         if (event->connect.status == 0) {
             connection_handle = event->connect.conn_handle;
             acl_conn_upd_retries = 0u;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            atomic_store_explicit(&s_acl_upd_subscribed, false, memory_order_release);
+#endif
             ble_console_on_connect(connection_handle);
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
             atomic_store(&single_acl_handle,connection_handle);
 #endif
-#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0 || (C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM)
             {
                 struct ble_gap_conn_desc init_desc = {0};
                 if (ble_gap_conn_find(connection_handle, &init_desc) != 0) {
                     init_desc.conn_itvl = 0u;
                 }
-                ESP_LOGW(TAG, "ACL connected handle=%u itvl=%u",
-                         (unsigned)connection_handle, (unsigned)init_desc.conn_itvl);
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+                update_rt_acl_defer_for_interval(init_desc.conn_itvl ? init_desc.conn_itvl : 12u,
+                                                 init_desc.supervision_timeout);
+#endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+                push_gap_log(1u, connection_handle, 0, init_desc.conn_itvl, 0u, 0u);
+#endif
             }
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
             log_connection_parameters(connection_handle, "ACL parameters", true);
 #if (CONFIG_C3_CIS_RE_PERIODIC_SYNC_ACL_COEX_TEST || C3_CIS_RE_ACL_IDENTITY_PROBE) && CONFIG_BT_NIMBLE_EXT_ADV
             /* Advertising has completed as a consequence of this connection.
@@ -725,7 +838,9 @@ gap_event(struct ble_gap_event *event, void *arg)
 #endif
             c3_bt_probe_link_up(connection_handle);
             c3_sched_test_link_up();
-#else
+#endif
+#endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS != 0
             c3_bt_probe_link_up(connection_handle);
             c3_sched_test_link_up();
             ESP_LOGI(TAG, "ACL connected; public HCI handle=%u",
@@ -760,13 +875,18 @@ gap_event(struct ble_gap_event *event, void *arg)
         c3_bt_probe_link_down();
         c3_sched_test_link_down();
         ble_console_on_disconnect();
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        atomic_store_explicit(&s_acl_upd_subscribed, false, memory_order_release);
+#endif
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+        update_rt_acl_defer_for_interval(0u, 0u);
+#endif
         ESP_LOGI(TAG, "ACL disconnected; handle=%u reason=%u",
                  (unsigned)event->disconnect.conn.conn_handle,
                  (unsigned)event->disconnect.reason);
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-        ESP_LOGW(TAG, "ACL disconnected handle=%u reason=%u",
-                 (unsigned)event->disconnect.conn.conn_handle,
-                 (unsigned)event->disconnect.reason);
+        push_gap_log(3u, event->disconnect.conn.conn_handle,
+                     (int16_t)event->disconnect.reason, 0u, 0u, 0u);
 #endif
         connection_handle = BLE_HS_CONN_HANDLE_NONE;
         acl_conn_upd_retries = 0u;
@@ -800,16 +920,22 @@ gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "connection parameters updated; handle=%u status=%d",
                  (unsigned)event->conn_update.conn_handle,
                  event->conn_update.status);
-#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0 || (C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM)
         {
             struct ble_gap_conn_desc upd_desc;
             bool upd_found = ble_gap_conn_find(event->conn_update.conn_handle, &upd_desc) == 0;
-            ESP_LOGW(TAG, "ACL params updated handle=%u status=%d itvl=%u lat=%u to=%u",
-                     (unsigned)event->conn_update.conn_handle,
-                     event->conn_update.status,
-                     upd_found ? (unsigned)upd_desc.conn_itvl : 0u,
-                     upd_found ? (unsigned)upd_desc.conn_latency : 0u,
-                     upd_found ? (unsigned)upd_desc.supervision_timeout : 0u);
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+            if (upd_found) {
+                update_rt_acl_defer_for_interval(upd_desc.conn_itvl, upd_desc.supervision_timeout);
+            }
+#endif
+#if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+            push_gap_log(2u, event->conn_update.conn_handle,
+                         (int16_t)event->conn_update.status,
+                         upd_found ? upd_desc.conn_itvl : 0u,
+                         upd_found ? upd_desc.conn_latency : 0u,
+                         upd_found ? upd_desc.supervision_timeout : 0u);
+#endif
         }
 #endif
         if (event->conn_update.status == 0) {
@@ -875,6 +1001,11 @@ gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_SUBSCRIBE:
         ble_console_on_subscribe(event->subscribe.attr_handle,
                                  event->subscribe.cur_notify != 0);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        if (event->subscribe.cur_notify != 0) {
+            atomic_store_explicit(&s_acl_upd_subscribed, true, memory_order_release);
+        }
+#endif
         return 0;
 
     case BLE_GAP_EVENT_MTU:
@@ -1086,11 +1217,14 @@ static void console_status_cb(void)
             acl_itvl = desc.conn_itvl;
         }
     }
-    uint32_t i2s_u = 0u, i2s_fw = 0u, pdrop = 0u;
-    int32_t i2s_ppm = 0, ph_us = 0, ph_min = 0, ph_max = 0;
+    uint32_t i2s_u = 0u, i2s_hw_u = 0u;
+    uint32_t eof_min = 0u, eof_max = 0u, eof_late = 0u, zdrop[2] = {0};
+    int32_t ph_us = 0, ph_min = 0, ph_max = 0;
 #if C3_CIS_RE_I2S_PLAYBACK
-    c3_bis_pcm_output_get_health(&i2s_u, NULL, &i2s_ppm, &i2s_fw);
-    c3_bis_pcm_output_get_phase(&ph_us, &ph_min, &ph_max, &pdrop);
+    c3_bis_pcm_output_get_health(&i2s_u, NULL, NULL, NULL);
+    i2s_hw_u = c3_bis_pcm_output_get_hw_underruns();
+    c3_bis_pcm_output_get_hw_diag(&eof_min, &eof_max, &eof_late, zdrop);
+    c3_bis_pcm_output_get_phase(&ph_us, &ph_min, &ph_max, NULL);
 #endif
     ble_console_printf(
         "[STAT] frames=%" PRIu32 " valid=%" PRIu32 "/%" PRIu32 " plc=%" PRIu32 "/%" PRIu32
@@ -1099,10 +1233,17 @@ static void console_status_cb(void)
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 #if C3_CIS_RE_I2S_PLAYBACK
     ble_console_printf(
-        "[I2S] phase=%" PRId32 "us (%" PRId32 "..%" PRId32 ") u=%" PRIu32
-        " pdrop=%" PRIu32 " ppm=%" PRId32 " fw=%" PRIu32 "\n",
-        ph_us, ph_min, ph_max, i2s_u, pdrop, i2s_ppm, i2s_fw);
+        "[I2S] phase=%" PRId32 "us (%" PRId32 "..%" PRId32 ") sw_u=%" PRIu32 " hw_u=%" PRIu32
+        " eof=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ") zd=%" PRIu32 "/%" PRIu32 "\n",
+        ph_us, ph_min, ph_max, i2s_u, i2s_hw_u, eof_min, eof_max, eof_late, zdrop[0], zdrop[1]);
 #endif
+    uint32_t pdiag[9] = {0};
+    c3_acl_controller_preflight_get_standalone_diag(pdiag);
+    ble_console_printf(
+        "[POLL] prog=%" PRIu32 " arb=%" PRIu32 " wclose=%" PRIu32 " aprio=%" PRIu32 "(max=%" PRIu32 ")"
+        " aclose=%" PRIu32 " anondef=%" PRIu32 " astreak=%" PRIu32 " fail=%" PRIu32 "\n",
+        pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
+        pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
     ble_console_printf(
         "[STAT] rx_ev=%" PRIu32 " good=%" PRIu32 "/%" PRIu32 " miss=%" PRIu32 "/%" PRIu32
         " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32 " rt_max=%" PRIu32
@@ -1181,6 +1322,11 @@ static void controller_source_task(void *arg)
     bool sched_active=reset;
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
     sched_active=reset && mixed_sched_activate();
+#endif
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+    if (sched_active) {
+        update_rt_acl_defer_for_interval(0u, 0u);
+    }
 #endif
     unsigned frame_bytes=atomic_load_explicit(&observed_base_frame_bytes,memory_order_acquire);
     uint32_t pres_delay_us=atomic_load_explicit(&observed_base_presentation_delay_us,memory_order_acquire);
@@ -1289,12 +1435,13 @@ static void controller_source_task(void *arg)
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
         bool clean=false;
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-        unsigned upd_wait = 0u, upd_tries = 0u;
+        unsigned upd_wait = 0u, upd_tries = 0u, conn_ticks = 0u;
 #if C3_CIS_RE_LEAN_BUILD
         unsigned drain_wait = 0u;
 #endif
         while (!c3_acl_controller_stream_done(&clean)) {
             uint16_t h = connection_handle;
+            drain_gap_logs();
             ble_console_poll(h);
 #if C3_SAMPLE_CONTROLLER_AUDIO
             controller_stream_audio_poll_health();
@@ -1302,27 +1449,50 @@ static void controller_source_task(void *arg)
             if (h == BLE_HS_CONN_HANDLE_NONE) {
                 upd_wait = 0u;
                 upd_tries = 0u;
-            } else if (upd_tries < (C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u)) {
-                struct ble_gap_conn_desc desc;
-                bool itvl_ok = false;
-                if (ble_gap_conn_find(h, &desc) == 0) {
-                    itvl_ok = C3_CIS_RE_STANDALONE_STREAM
-                        ? (desc.conn_itvl >= 160u && desc.conn_itvl <= 260u && desc.conn_latency >= 2u && desc.supervision_timeout >= 400u)
-                        : (desc.conn_itvl >= 48u);
+                conn_ticks = 0u;
+            } else {
+                if (conn_ticks < 100u) {
+                    ++conn_ticks;
                 }
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
+                if (conn_ticks == 2u) {
+                    struct ble_gap_conn_desc est_desc;
+                    if (ble_gap_conn_find(h, &est_desc) == 0 && est_desc.conn_itvl <= 16u) {
+                        c3_rt_sched_set_acl_defer_max(7u);
+                    }
+                }
+#endif
+                if (upd_tries < (C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u)) {
+                    struct ble_gap_conn_desc desc;
+                    bool itvl_ok = false;
+                    if (ble_gap_conn_find(h, &desc) == 0) {
+                        itvl_ok = C3_CIS_RE_STANDALONE_STREAM
+                            ? (desc.conn_itvl >= 80u && desc.conn_itvl <= 160u && desc.conn_latency == 0u && desc.supervision_timeout >= 400u)
+                            : (desc.conn_itvl >= 48u);
+                    }
                 if (itvl_ok) {
                     upd_tries = C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u;
                 } else {
+#if C3_CIS_RE_STANDALONE_STREAM
+                    bool trig = (upd_tries == 0u &&
+                        atomic_exchange_explicit(&s_acl_upd_subscribed, false, memory_order_acq_rel));
+                    unsigned thresh = (upd_tries == 0u ? 30u : 40u);
+                    if (trig || ++upd_wait >= thresh) {
+                        upd_wait = 0u;
+                        ++upd_tries;
+                        request_acl_conn_update(h);
+                    }
+#else
                     ++upd_wait;
-                    unsigned thresh = C3_CIS_RE_STANDALONE_STREAM
-                        ? (upd_tries == 0u ? 10u : 40u)
-                        : (upd_tries == 0u ? 6u : 12u);
+                    unsigned thresh = (upd_tries == 0u ? 6u : 12u);
                     if (upd_wait >= thresh) {
                         upd_wait = 0u;
                         ++upd_tries;
                         request_acl_conn_update(h);
                     }
+#endif
                 }
+            }
             }
 #if C3_CIS_RE_LEAN_BUILD
             if (++drain_wait >= 20u) {
@@ -1356,6 +1526,7 @@ static void controller_source_task(void *arg)
         }
         ESP_LOGW(TAG, "BIS stream ended clean=%u (frames=%" PRIu32 " rx_ev=%" PRIu32 "); restarting to re-acquire",
                  (unsigned)clean, end_frames, end_ev);
+        drain_gap_logs();
         for (unsigned fp = 0u; fp < 4u; ++fp) {
             ble_console_poll(connection_handle);
             vTaskDelay(pdMS_TO_TICKS(50));

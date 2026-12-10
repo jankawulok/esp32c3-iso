@@ -813,7 +813,7 @@ c3_bt_probe_start(void)
 #endif
     s_sample_task = xTaskCreateStatic(sample_task, "c3_probe_sample",
                                       sizeof(s_sample_task_stack), NULL,
-                                      C3_CIS_RE_ACL_CONTROLLER_STREAM?8u:PROBE_TASK_PRIORITY, s_sample_task_stack,
+                                      C3_CIS_RE_ACL_CONTROLLER_STREAM?(configMAX_PRIORITIES - 3u):PROBE_TASK_PRIORITY, s_sample_task_stack,
                                       &s_sample_task_tcb);
 #if C3_CIS_RE_LEAN_BUILD
     if (s_sample_task == NULL) {

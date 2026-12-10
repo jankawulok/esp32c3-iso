@@ -225,6 +225,7 @@ void ble_console_on_subscribe(uint16_t attr_handle, bool cur_notify)
         s_tx_seq = (s_write_seq > 384u)
             ? (s_write_seq - 384u) : 0u;
         portEXIT_CRITICAL(&s_ring_mux);
+        s_tx_cooldown = 10u;
         atomic_store_explicit(&s_welcome_pending, true, memory_order_release);
     } else if (!cur_notify) {
         s_watch = false;
@@ -296,7 +297,8 @@ void ble_console_poll(uint16_t conn_handle)
         return;
     }
 
-    uint8_t tx_buf[80];
+#define BLE_CONSOLE_MAX_CHUNK 40u
+    static uint8_t tx_buf[BLE_CONSOLE_MAX_CHUNK];
     unsigned mtu = atomic_load_explicit(&s_mtu, memory_order_relaxed);
     size_t max_chunk = (mtu > 3u) ? (size_t)(mtu - 3u) : 20u;
     if (max_chunk > sizeof(tx_buf)) {

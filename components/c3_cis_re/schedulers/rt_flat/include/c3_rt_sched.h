@@ -29,6 +29,7 @@ typedef struct {
     uint32_t skips;
     uint32_t insert_cycles_max;
     uint8_t acl_skip_streak;
+    uint8_t acl_defer_max;
     c3_rt_finish_begin_fn_t finish_begin;
     c3_rt_finish_end_fn_t finish_end;
 } c3_rt_sched_t;
@@ -57,6 +58,7 @@ bool c3_rt_sched_prog_end(void);
 bool c3_rt_sched_prog_skip(void);
 bool c3_rt_sched_reconcile(void);
 bool c3_rt_sched_acl_defer_allowed(void);
+void c3_rt_sched_set_acl_defer_max(uint8_t max_skips);
 bool c3_rt_sched_node_is_deferrable_acl(uintptr_t elt);
 
 #if !defined(ESP_PLATFORM)

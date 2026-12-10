@@ -140,6 +140,8 @@ void c3_acl_controller_stream_wake(void)
     if(rc)atomic_fetch_add(&stream_wake_errors,1u);
 }
 #if C3_CIS_RE_STANDALONE_STREAM
+static atomic_uint diag_prog_busy,diag_arb_busy,diag_wait_close,diag_acl_prio;
+static atomic_uint diag_acl_close,diag_acl_nondef,diag_acl_streak,diag_fit_fail,diag_acl_prio_max;
 static uint64_t standalone_elapsed(uint64_t after,uint64_t before)
 {
     return after>=before?after-before:C3_ISO_SCHED_WRAP-(before-after);
@@ -191,15 +193,27 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
             w=*(volatile uintptr_t *)w;
             continue;
         }
-        if(allow_acl_defer && !acl_deferred_one && mode==0u && prio<250u &&
-           lead>=3500u && lead<C3_ISO_SCHED_WRAP/2u
+        if(allow_acl_defer && !acl_deferred_one && mode==0u) {
+            uint32_t prev=atomic_load_explicit(&diag_acl_prio_max,memory_order_relaxed);
+            if(prio>prev)atomic_store_explicit(&diag_acl_prio_max,prio,memory_order_relaxed);
+            if(prio>=250u) {
+                atomic_fetch_add_explicit(&diag_acl_prio,1u,memory_order_relaxed);
+            } else if(lead<3500u || lead>=C3_ISO_SCHED_WRAP/2u) {
+                atomic_fetch_add_explicit(&diag_acl_close,1u,memory_order_relaxed);
+            } else {
 #if C3_CIS_RE_RT_SCHED
-           && c3_rt_sched_node_is_deferrable_acl(w)
+                if(c3_rt_sched_node_is_deferrable_acl(w)) {
+                    acl_deferred_one=true;
+                    w=*(volatile uintptr_t *)w;
+                    continue;
+                }
+                atomic_fetch_add_explicit(&diag_acl_nondef,1u,memory_order_relaxed);
+#else
+                acl_deferred_one=true;
+                w=*(volatile uintptr_t *)w;
+                continue;
 #endif
-           ) {
-            acl_deferred_one=true;
-            w=*(volatile uintptr_t *)w;
-            continue;
+            }
         }
         const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
         uint64_t guarded=wait_start>=wait_guard
@@ -229,7 +243,11 @@ static bool standalone_try_defer_fit(uint64_t now,bool has_cutoff,const c3_iso_s
     bool *defer_has_cutoff,uint64_t *defer_cutoff,bool *used_acl_defer)
 {
 #if C3_CIS_RE_RT_SCHED
-    if(!has_cutoff || !c3_rt_sched_acl_defer_allowed())return false;
+    if(!has_cutoff)return false;
+    if(!c3_rt_sched_acl_defer_allowed()) {
+        atomic_fetch_add_explicit(&diag_acl_streak,1u,memory_order_relaxed);
+        return false;
+    }
     if(!*defer_cached) {
         *defer_cached=true;
         *defer_valid=standalone_find_cutoff(now,true,defer_has_cutoff,defer_cutoff,NULL);
@@ -251,10 +269,13 @@ static void stream_poll(void)
     if(!c3_acl_controller_noop_ready(&handle))return;
     (void)handle;
     portENTER_CRITICAL(&mux);
-    bool ok=!*(volatile uint8_t *)(sch_prog_env+258u) &&
-        *(volatile uint8_t *)(sch_prog_env+256u)==*(volatile uint8_t *)(sch_prog_env+257u) &&
-        *(volatile uintptr_t *)(sch_arb_env+8u)==0u &&
-        *(volatile uintptr_t *)(sch_arb_env+12u)==0u &&
+    bool prog_busy=*(volatile uint8_t *)(sch_prog_env+258u)!=0u ||
+        *(volatile uint8_t *)(sch_prog_env+256u)!=*(volatile uint8_t *)(sch_prog_env+257u);
+    bool arb_busy=*(volatile uintptr_t *)(sch_arb_env+8u)!=0u ||
+        *(volatile uintptr_t *)(sch_arb_env+12u)!=0u;
+    if(prog_busy)atomic_fetch_add_explicit(&diag_prog_busy,1u,memory_order_relaxed);
+    else if(arb_busy)atomic_fetch_add_explicit(&diag_arb_busy,1u,memory_order_relaxed);
+    bool ok=!prog_busy && !arb_busy &&
         c3_activity_guard_standalone_slots_free();
     uint32_t c=0u,f=0u;
     c3_bt_probe_time_read(&c,&f);
@@ -265,7 +286,10 @@ static void stream_poll(void)
     bool used_acl_defer=false;
     bool defer_cached=false,defer_valid=false,defer_has_cutoff=false;
     uint64_t defer_cutoff=0u;
-    if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap))ok=false;
+    if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap)) {
+        atomic_fetch_add_explicit(&diag_wait_close,1u,memory_order_relaxed);
+        ok=false;
+    }
     if(ok)atomic_fetch_add(&stream_stage[0],1u);
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
     if(ok)atomic_fetch_add(&stream_stage[1],1u);
@@ -354,6 +378,7 @@ static void stream_poll(void)
         ok=admit;
         if(ok)atomic_fetch_add(&stream_stage[2],1u);
         if(!ok) {
+            atomic_fetch_add_explicit(&diag_fit_fail,1u,memory_order_relaxed);
             stream_second=(c3_acl_timing_snapshot_t){0};
             stream_refusal(now);
         }
@@ -636,5 +661,23 @@ void c3_acl_controller_preflight_drain(void)
     if(atomic_load_explicit(&state,memory_order_acquire)!=4u)return;
     log_result(&result);
     atomic_store_explicit(&state,0u,memory_order_release);
+#endif
+}
+
+void c3_acl_controller_preflight_get_standalone_diag(uint32_t out[9])
+{
+    if(!out)return;
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM && C3_CIS_RE_STANDALONE_STREAM
+    out[0]=atomic_load_explicit(&diag_prog_busy,memory_order_relaxed);
+    out[1]=atomic_load_explicit(&diag_arb_busy,memory_order_relaxed);
+    out[2]=atomic_load_explicit(&diag_wait_close,memory_order_relaxed);
+    out[3]=atomic_load_explicit(&diag_acl_prio,memory_order_relaxed);
+    out[4]=atomic_load_explicit(&diag_acl_close,memory_order_relaxed);
+    out[5]=atomic_load_explicit(&diag_acl_nondef,memory_order_relaxed);
+    out[6]=atomic_load_explicit(&diag_acl_streak,memory_order_relaxed);
+    out[7]=atomic_load_explicit(&diag_fit_fail,memory_order_relaxed);
+    out[8]=atomic_load_explicit(&diag_acl_prio_max,memory_order_relaxed);
+#else
+    for(unsigned i=0u;i<9u;++i)out[i]=0u;
 #endif
 }
