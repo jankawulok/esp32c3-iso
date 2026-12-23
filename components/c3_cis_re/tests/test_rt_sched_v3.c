@@ -35,6 +35,22 @@ static bool publish(void *raw)
 static unsigned s_cancel_count;
 static uintptr_t s_cancel_order[4];
 static bool s_reenter_done;
+static bool s_reinsert_on_prog;
+static uint32_t s_reinsert_rc;
+static unsigned s_reinsert_calls;
+
+static void on_prog_reinsert_acl(uintptr_t cbk, uint32_t coarse, uint32_t token, uint32_t status)
+{
+    (void)cbk;
+    (void)coarse;
+    (void)token;
+    (void)status;
+    ++s_reinsert_calls;
+    if (s_reinsert_on_prog) {
+        s_reinsert_on_prog = false;
+        s_reinsert_rc = c3_rt_sched_insert((uintptr_t)acl);
+    }
+}
 
 static void reset_hw(c3_rt_sched_test_io_t *io)
 {
@@ -52,6 +68,12 @@ static void reset_hw(c3_rt_sched_test_io_t *io)
     io->now_coarse = 100u;
     io->now_fine = 0u;
     io->on_cb_cancel = NULL;
+    io->on_prog_cbk = NULL;
+    io->timer_coarse = 0u;
+    io->timer_fine = 0u;
+    s_reinsert_on_prog = false;
+    s_reinsert_rc = 99u;
+    s_reinsert_calls = 0u;
     c3_rt_sched_test_bind(io, NULL, NULL);
 }
 
@@ -510,5 +532,169 @@ int main(void)
 
     c3_rt_sched_test_arb_init(0u);
     assert(!arb[0] && !arb[2] && !arb[3] && !c3_rt_sched_state()->fault);
+
+    /* Handoff 1 test 1: wait-list ordering with active curr (must not goto splice). */
+    reset_hw(&io);
+    sync_elt[1] = 130u;
+    sync_elt[4] = 625u;
+    sync_elt[5] = 240u << 16;
+    arb[2] = c3_rt_sched_test_track(sync_elt);
+    bis[1] = 110u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    bis2[1] = 115u;
+    bis2[4] = 625u;
+    bis2[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    assert(c3_rt_sched_insert((uintptr_t)bis2) == 0u);
+    assert(arb[0] == c3_rt_sched_test_track(bis));
+    assert(bis[0] == c3_rt_sched_test_track(bis2));
+    assert(bis2[0] == 0u);
+    bis3[1] = 112u;
+    bis3[4] = 2500u;
+    bis3[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis3) == 1u);
+    assert(arb[0] == c3_rt_sched_test_track(bis));
+    assert(bis[0] == c3_rt_sched_test_track(bis2));
+    assert(!c3_rt_sched_state()->fault);
+
+    /* Handoff 1 test 2: re-insertion inside rt_prog_end_isr & rt_prog_skip_isr
+     * callback ignores the finishing slot (finishing_mask excluded from blocker). */
+    reset_hw(&io);
+    io.on_prog_cbk = on_prog_reinsert_acl;
+    bis[1] = 110u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis);
+    uint32_t d_fin[8] = {0x1234u, 110u, 0u, 625u, 21u};
+    assert(c3_rt_sched_prog_push(d_fin));
+    assert(c3_rt_sched_remove((uintptr_t)bis, 1u) == 0u);
+    acl[1] = 110u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    s_reinsert_on_prog = true;
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(s_reinsert_calls == 1u && s_reinsert_rc == 0u);
+    assert(c3_rt_sched_state()->acl_skip_streak == 0u);
+    assert(arb[0] == c3_rt_sched_test_track(acl) && !c3_rt_sched_state()->fault);
+
+    reset_hw(&io);
+    io.on_prog_cbk = on_prog_reinsert_acl;
+    bis[1] = 110u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis);
+    assert(c3_rt_sched_prog_push(d_fin));
+    assert(c3_rt_sched_remove((uintptr_t)bis, 1u) == 0u);
+    acl[1] = 110u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    s_reinsert_on_prog = true;
+    em[0] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(s_reinsert_calls == 1u && s_reinsert_rc == 0u);
+    assert(c3_rt_sched_state()->acl_skip_streak == 0u);
+    assert(arb[0] == c3_rt_sched_test_track(acl) && !c3_rt_sched_state()->fault);
+
+    /* Handoff 1 test 3: barrier release immediately dispatches held head without
+     * waiting for a 200 us fallback timer, and held timer targets PREP_LATE. */
+    reset_hw(&io);
+    bis[1] = 110u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis);
+    assert(c3_rt_sched_prog_push(d_bis));
+    assert(c3_rt_sched_remove((uintptr_t)bis, 1u) == 0u);
+    adv[1] = 116u;
+    adv[4] = 625u;
+    adv[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)adv) == 0u);
+    io.now_coarse = 114u;
+    io.now_fine = 0u;
+    c3_rt_sched_test_arb_start_isr();
+    /* Held by bis_programs: timer armed at PREP_LATE (116 - 2 + 1 = 115), not 114,400. */
+    assert(arb[0] == c3_rt_sched_test_track(adv) && !arb[2]);
+    assert(io.timer_coarse == 115u && io.timer_fine == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(arb[2] == c3_rt_sched_test_track(adv) && !arb[0] && !c3_rt_sched_state()->fault);
+
+    reset_hw(&io);
+    acl[1] = 110u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    bis[1] = 116u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    io.now_coarse = 114u;
+    io.now_fine = 0u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[0] == c3_rt_sched_test_track(bis) && !arb[2]);
+    assert(io.timer_coarse == 115u && io.timer_fine == 0u);
+    em[0] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(arb[2] == c3_rt_sched_test_track(bis) && !arb[0] && !c3_rt_sched_state()->fault);
+
+    /* Handoff 1 test 4: ACL hardware skip increments acl_skip_streak and blocks
+     * subsequent BIS deferral when acl_defer_max is reached. */
+    reset_hw(&io);
+    c3_rt_sched_set_acl_defer_max(1u);
+    acl[1] = 110u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    io.now_coarse = 108u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(acl) && c3_rt_sched_state()->acl_skip_streak == 0u);
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(c3_rt_sched_state()->acl_skip_streak == 1u);
+    assert(!c3_rt_sched_acl_defer_allowed());
+    acl[1] = 120u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    bis[1] = 120u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 1u);
+    assert(!c3_rt_sched_state()->fault);
+
+    /* Handoff 1 test 5: reject invalid NODE_FINE >= 625 and isolate bis_prog_node
+     * across consecutive c3_rt_sched_test_bind() calls. */
+    reset_hw(&io);
+    bis[1] = 110u;
+    bis[2] = 625u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 1u && !c3_rt_sched_state()->fault);
+    bis[2] = 0u;
+    arb[2] = c3_rt_sched_test_track(bis);
+    assert(c3_rt_sched_prog_push(d_bis));
+    /* Reset without ending BIS program; stale bis_prog_node must not leak. */
+    reset_hw(&io);
+    bis2[1] = 110u;
+    bis2[4] = 625u;
+    bis2[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis2);
+    assert(c3_rt_sched_prog_push(d_bis));
+    assert(c3_rt_sched_remove((uintptr_t)bis2, 1u) == 0u);
+    arb[2] = c3_rt_sched_test_track(bis); /* Old node address must NOT match bis_prog_node. */
+    bis3[1] = 114u;
+    bis3[4] = 625u;
+    bis3[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis3) == 0u);
+    io.now_coarse = 112u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[0] == c3_rt_sched_test_track(bis3) && arb[2] == c3_rt_sched_test_track(bis));
+    assert(!c3_rt_sched_state()->fault);
+
     puts("rt_sched_v3: PASS");
 }

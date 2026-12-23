@@ -16,6 +16,7 @@ typedef struct {
 #endif
     uint32_t table[633];
     uintptr_t stock_table;
+    uintptr_t stock_prog_push;
     uintptr_t em_base;
     uint8_t prog_delay;
     volatile uint8_t active;
@@ -28,6 +29,8 @@ typedef struct {
     uint32_t ends;
     uint32_t skips;
     uint32_t insert_cycles_max;
+    uint32_t start_cycles_max;
+    uint32_t end_cycles_max;
     uint8_t acl_skip_streak;
     uint8_t acl_defer_max;
     c3_rt_finish_begin_fn_t finish_begin;
@@ -43,6 +46,8 @@ typedef struct {
     uint32_t ends;
     uint32_t skips;
     uint32_t insert_us_max;
+    uint32_t start_us_max;
+    uint32_t end_us_max;
     uint8_t fault;
 } c3_rt_sched_stats_t;
 
