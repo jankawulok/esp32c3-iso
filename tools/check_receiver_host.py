@@ -47,7 +47,6 @@ flags += ["-I" + str(root / "components/bt/common/tinycrypt/include"),
           "-I" + str(component / "priv_include"),
           "-I" + str(component / "schedulers/common/include"),
           "-I" + str(component / "schedulers/common/priv_include"),
-          "-I" + str(component / "schedulers/stock_overlay/include"),
           "-I" + str(component / "schedulers/rt_flat/include"),
           "-I" + str(component / "schedulers/global_mode_b/include"),
           "-I" + str(component / "schedulers/global_mode_b/priv_include"),
@@ -123,8 +122,7 @@ cases = {
     "rmt_watchdog": ["tests/test_rmt_watchdog.c", "c3_rmt_watchdog.c", "c3_rmt_core.c"],
     "cis_acl_cs": ["tests/test_cis_acl_cs.c", "c3_cis_acl_cs.c", "c3_bis_channel.c"],
     "rmt_copy_recovery": ["tests/test_rmt_copy_recovery.c", "c3_rmt_copy_recovery.c", "c3_rmt_sequencer.c", "c3_rmt_core.c", "c3_bis_isr_rearm.c", "c3_bis_plan.c", "c3_biginfo.c", "c3_bis_channel.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c", "schedulers/common/c3_iso_scheduler.c"],
-    "rt_sched_v3": ["tests/test_rt_sched_v3.c", "schedulers/rt_flat/c3_rt_sched.c"],
-    "rt_sched": ["tests/test_rt_sched.c", "schedulers/rt_flat/c3_rt_sched.c", "schedulers/common/c3_iso_scheduler.c"],
+    "rt_sched_v3": ["tests/test_rt_sched_v3.c", "schedulers/rt_flat/c3_rt_sched.c", "schedulers/common/c3_iso_scheduler.c"],
     "biginfo_acad": ["tests/test_biginfo_acad.c", "c3_biginfo.c", "c3_per_adv_biginfo.c"],
     "bis_tx_driver": ["tests/test_bis_tx_driver.c", "c3_bis_tx_driver.c", "c3_biginfo.c", "c3_bis_channel.c",
         "c3_native_iso_broadcaster.c", "c3_native_iso_cig.c", "c3_native_iso_cis.c",
@@ -264,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         if name in ("auracast_speaker_control", "auracast_speaker_mode_b"):
             extra += ["-I" + str(component.parents[1] / "examples/auracast_speaker/main")]
         if name == "rt_sched_v3":
-            extra += ["-DC3_SCHED_V3=1", "-DC3_SCHED_AUDIT=1"]
+            extra += ["-DC3_SCHED_AUDIT=1"]
         if name == "auracast_speaker_mode_b":
             extra += ["-DC3_BIS_CRYPTO_SW_AES=1"]
         use_native = name in ("native_owner", "native_stream", "native_relay",

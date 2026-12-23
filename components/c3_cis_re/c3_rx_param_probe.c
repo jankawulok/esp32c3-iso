@@ -769,7 +769,7 @@ __wrap_r_sch_prog_push(uintptr_t descriptor)
 #else
     (void)job_prepared;
 #endif
-#if C3_SCHED_V3
+#if C3_CIS_RE_RT_SCHED
         if (c3_rt_sched_state()->active) {
             result = c3_rt_sched_prog_push((void *)descriptor) ? 0u : UINTPTR_MAX;
         } else

@@ -110,8 +110,8 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 option(C3_CIS_RE_CONTROLLER_POLL_PROBE "Read-only eight-sample controller poll context observer" OFF)
 idf_component_register(
-    SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "schedulers/stock_overlay/c3_sched.c" "schedulers/rt_flat/c3_rt_sched.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
-    INCLUDE_DIRS "include" "schedulers/common/include" "schedulers/stock_overlay/include" "schedulers/rt_flat/include" "schedulers/global_mode_b/include"
+    SRCS "c3_sync_probe.c" "c3_bt_probe.c" "c3_acl_trace.c" "c3_cis.c" "c3_cis_llcp.c" "c3_cis_isoal_rx.c" "c3_cis_pdu.c" "c3_cis_rx.c" "c3_llcp_hook.c" "c3_kernel_dispatch_probe.c" "c3_task_handoff.c"
+    INCLUDE_DIRS "include" "schedulers/common/include" "schedulers/rt_flat/include" "schedulers/global_mode_b/include"
     PRIV_INCLUDE_DIRS "priv_include" "schedulers/common/priv_include" "schedulers/global_mode_b/priv_include"
     PRIV_REQUIRES bt spi_flash esp_hal_i2s esp_hal_rmt esp_hal_security esp_security hal esp_hw_support
     REQUIRES ${c3_codec_dependencies} esp_timer esp_driver_gptimer esp_driver_i2s esp_driver_gpio freertos log
@@ -1765,12 +1765,11 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_SCHED_ROUTE_HANDOFF=$<BOOL:${C3_CIS_RE_SCHED_ROUTE_HANDOFF}>)
 
 
-option(C3_CIS_RE_SCHED_V3 "Mode B flat scheduler with deadline reservations" OFF)
 option(C3_SCHED_AUDIT "Check the flat scheduler wait-list before insertion" OFF)
-target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_SCHED_V3=$<BOOL:${C3_CIS_RE_SCHED_V3}> C3_SCHED_AUDIT=$<BOOL:${C3_SCHED_AUDIT}>)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_SCHED_AUDIT=$<BOOL:${C3_SCHED_AUDIT}>)
 option(C3_CIS_RE_RT_SCHED "Flat zero-allocation hard-realtime BLE arbiter/programmer replacement" OFF)
-if(C3_CIS_RE_SCHED_V3 AND NOT C3_CIS_RE_RT_SCHED)
-    message(FATAL_ERROR "C3_CIS_RE_SCHED_V3 requires C3_CIS_RE_RT_SCHED")
+if(C3_CIS_RE_RT_SCHED)
+    target_sources(${COMPONENT_LIB} PRIVATE "schedulers/rt_flat/c3_rt_sched.c")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC C3_CIS_RE_RT_SCHED=$<BOOL:${C3_CIS_RE_RT_SCHED}>)
 

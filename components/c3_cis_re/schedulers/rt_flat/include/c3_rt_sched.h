@@ -18,9 +18,7 @@ typedef struct {
 } c3_rt_bis_tx_hooks_t;
 
 typedef struct {
-#if C3_SCHED_V3
     volatile uint32_t accepted[C3_RT_FAMILY_COUNT];
-#endif
     uint32_t table[633];
     uintptr_t stock_table;
     uintptr_t stock_prog_push;

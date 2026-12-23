@@ -124,19 +124,19 @@ vendor frames stay outside the repository. On uncertain retirement, native
 ownership remains retained; do not force a restart without analyzing the receipt.
 
 
-### V3 scheduler bench
+### Flat RT scheduler bench (default)
 
 From this example directory, configure a fresh build with the pinned ESP-IDF environment active.
 
 ```sh
-idf.py -B build-v3 -DSDKCONFIG="$PWD/build-v3/sdkconfig" \
-  -DIDF_TARGET=esp32c3 -DC3_BIS_PLAYER_SCHED_V3=ON build
-idf.py -B build-v3 -p PORT flash monitor
+idf.py -B build-rt -DSDKCONFIG="$PWD/build-rt/sdkconfig" \
+  -DIDF_TARGET=esp32c3 build
+idf.py -B build-rt -p PORT flash monitor
 ```
 
-The preset selects bounded 20-second, two-BIS stereo playback. Start the compatible broadcast before boot. Stock discovery acquires BASE and BIGInfo, then V3 takes ownership after handoff. The player starts audio autonomously and advertises as `C3-CIS-baseline`. An LE central can connect during playback. Capture the serial output through the final stream and scheduler receipts. For a run with a central, keep it connected until player teardown and use `tools/check_controller_stream_capture.py CAPTURE`. For a run without a central, add `--standalone`. Both checks require decoded output, bounded concealment, PCM drain and lease release. The standalone check also requires the scheduler retirement receipt.
+The default build selects bounded 20-second, two-BIS stereo playback with the flat RT scheduler (`c3_rt_sched`). Start the compatible broadcast before boot. Stock discovery acquires BASE and BIGInfo, then `c3_rt_sched` takes ownership after handoff. The player starts audio autonomously and advertises as `C3-CIS-baseline`. An LE central can connect during playback. Capture the serial output through the final stream and scheduler receipts. For a run with a central, keep it connected until player teardown and use `tools/check_controller_stream_capture.py CAPTURE`. For a run without a central, add `--standalone`. Both checks require decoded output, bounded concealment, PCM drain and lease release. The standalone check also requires the scheduler retirement receipt.
 
-For continuous lean V3 stereo playback without the 20-second bound, pass `-DC3_BIS_PLAYER_CONTINUOUS=ON` instead of `-DC3_BIS_PLAYER_SCHED_V3=ON` (unity full-scale PCM, timed `presentation_start` aligned to BASE Presentation Delay, fractional I2S clock sync, and 3-copy RMT recovery).
+For continuous lean flat-RT stereo playback without the 20-second bound, pass `-DC3_BIS_PLAYER_CONTINUOUS=ON` (unity full-scale PCM, timed `presentation_start` aligned to BASE Presentation Delay, fractional I2S clock sync, and 3-copy RMT recovery).
 
 ### Optional player output-phase calibration
 

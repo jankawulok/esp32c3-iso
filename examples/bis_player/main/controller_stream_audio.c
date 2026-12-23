@@ -85,10 +85,8 @@ static void capture_diag_snap(plc_diag_snap_t *s)
     const c3_rt_sched_t *rt=c3_rt_sched_state();
     s->skips=rt->skips;
     s->cancels=rt->cancels;
-#if C3_SCHED_V3
     s->acl_acc=rt->accepted[C3_RT_ACL];
     s->adv_acc=rt->accepted[C3_RT_ADV];
-#endif
     c3_rt_sched_air_diag_t ad;
     c3_rt_sched_get_air_diag(&ad,false);
     s->acl_ends=ad.acl_ends;

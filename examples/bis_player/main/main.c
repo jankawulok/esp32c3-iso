@@ -93,7 +93,6 @@ static c3_native_discovery_t receiver_discovery;
 #if C3_CIS_RE_I2S_PLAYBACK
 #include "c3_bis_pcm_output.h"
 #endif
-#include "c3_sched.h"
 #if !C3_CIS_RE_LEAN_BUILD
 #include "c3_dtm_probe.h"
 #if C3_CIS_RE_RX_STATIC_OWNER
@@ -855,12 +854,10 @@ gap_event(struct ble_gap_event *event, void *arg)
             (void)ble_gap_ext_adv_remove(0);
 #endif
             c3_bt_probe_link_up(connection_handle);
-            c3_sched_test_link_up();
 #endif
 #endif
 #if C3_CIS_RE_ACL_STREAM_SECONDS != 0
             c3_bt_probe_link_up(connection_handle);
-            c3_sched_test_link_up();
             ESP_LOGI(TAG, "ACL connected; public HCI handle=%u",
                      (unsigned)connection_handle);
             ESP_LOGI(TAG, "GATT test service ready; read value handle=%u",
@@ -891,7 +888,6 @@ gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         c3_llcp_link_policy_publish(BLE_HS_CONN_HANDLE_NONE, 0u, false, true);
         c3_bt_probe_link_down();
-        c3_sched_test_link_down();
         ble_console_on_disconnect();
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
         atomic_store_explicit(&s_acl_upd_subscribed, false, memory_order_release);
@@ -1385,7 +1381,7 @@ static void controller_source_task(void *arg)
 #else
     (void)pres_delay_us;
 #endif
-#if C3_SCHED_V3 && C3_CIS_RE_STANDALONE_STREAM
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
     /* Configure the controller's advertising storage before publishing the BIS
      * source. Publication releases the standalone worker to acquire its lease. */
     if (sched_active && audio) start_advertising();
@@ -1397,7 +1393,7 @@ static void controller_source_task(void *arg)
         if(audio)c3_acl_controller_stream_finish(false);
 #endif
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
-#if C3_SCHED_V3
+#if C3_CIS_RE_RT_SCHED
         if (sched_active) {
 #if C3_CIS_RE_STANDALONE_STREAM
             if (audio) {
@@ -1463,7 +1459,7 @@ static void controller_source_task(void *arg)
                  (unsigned)C3_SAMPLE_I2S_EXTRA_DELAY_US,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 #endif
-#if !(C3_SCHED_V3 && C3_CIS_RE_STANDALONE_STREAM)
+#if !(C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM)
         start_advertising();
 #endif
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
@@ -1582,7 +1578,7 @@ static void controller_source_task(void *arg)
 #else
         if(ble_gap_adv_active())(void)ble_gap_adv_stop();
 #endif
-#if C3_SCHED_V3
+#if C3_CIS_RE_RT_SCHED
         if (!clean || !mixed_sched_retire()) {
             ESP_LOGE(TAG, "Unconfirmed stream or scheduler retirement; ownership retained");
             for (;;) vTaskSuspend(NULL);
@@ -4152,7 +4148,6 @@ app_main(void)
     ESP_ERROR_CHECK(ble_gatts_add_svcs(ble_console_gatt_svcs));
 #endif
     c3_bt_probe_start();
-    c3_sched_test_start();
 #if CONFIG_C3_CIS_RE_ACL_TRACE
     c3_acl_trace_task_start();
 #endif

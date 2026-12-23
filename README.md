@@ -28,13 +28,12 @@ This repository bridges that gap in [`components/c3_cis_re`](components/c3_cis_r
 
 Rather than rewriting the entire Bluetooth controller or RF calibration stack, `c3_cis_re` separates clean host/API contracts from two controller-extension modes:
 
-1. **Qualified BIS Overlay (default in [`auracast_speaker`](examples/auracast_speaker/README.md), [`iso_receiver`](examples/iso_receiver/README.md), and [`bis_player`](examples/bis_player/README.md))**:
-   - Retains the stock RW-BLE arbiter and reconstructs RX descriptor/activity reservation for 1 or 2 BIS channels on 2M PHY (10 ms interval, `BN=1`, `PTO=0`, `NSE=IRC=3`).
-   - Verified on physical ESP32-C3 hardware with LC3 decoding + I2S output and clean acquisition/retirement cycles.
-   - Requires ACL idle during active BIS playback (`auracast_speaker` automatically disconnects phone ACL 300 ms after a `BASS` notification and resumes Extended Advertising when broadcast playback ends).
-2. **Flat Real-Time Scheduler (`schedulers/rt_flat`, V3 — active target)** vs. **Legacy Mode B (`schedulers/global_mode_b`, `c3_sched_*` — frozen reference)**:
-   - `schedulers/rt_flat` (`c3_rt_sched.c`, V3) is the active target scheduler for `auracast_speaker`, `bis_player`, and concurrent ACL+BIS/CIS integration, replacing only the arbiter/programmer routes while reusing stock RF/PHY/AES and hardware timers.
-   - `schedulers/global_mode_b` (`c3_sched_*`) is retained as a **frozen reference implementation only** (`examples/scheduler_baseline` continues to build it untouched).
+1. **Flat Real-Time Scheduler (`schedulers/rt_flat/c3_rt_sched.c` — default & sole active concurrent scheduler)**:
+   - Default in [`auracast_speaker`](examples/auracast_speaker/README.md) (`C3_AURACAST_REPLACEMENT_SCHED=ON`) and [`bis_player`](examples/bis_player/README.md) (V1 `stock_overlay/` and `C3_SCHED_V3` ifdefs have been removed).
+   - Replaces only the arbiter/programmer routes while reusing stock RF/PHY/AES and hardware timers, allowing concurrent phone ACL/GATT alongside 1/2-BIS audio.
+2. **ACL-idle Official-API Overlay (`-DC3_AURACAST_REPLACEMENT_SCHED=OFF`, [`iso_receiver`](examples/iso_receiver/README.md)) & Frozen V2 Reference (`schedulers/global_mode_b`)**:
+   - `-DC3_AURACAST_REPLACEMENT_SCHED=OFF` remains available in `auracast_speaker` for ACL-idle official-API builds and `esp-emu` (`tools/test_auracast_emu.py`).
+   - `schedulers/global_mode_b` (`c3_sched_*`) is retained untouched as a **frozen reference implementation only** (`examples/scheduler_baseline` continues to build it).
 
 See [Architecture Deep-Dive](docs/architecture.md), [**Replacement Scheduler (`c3_sched_*`)**](docs/scheduler.md), and [Stock-Arbiter BIS Overlay](docs/scheduler_explained.md) for module-by-module details and diagrams.
 

@@ -8,7 +8,7 @@ if(NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
 endif()
 
 set(speaker_ldfragments "")
-if(C3_AURACAST_SCHED_V3 AND NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
+if(C3_AURACAST_REPLACEMENT_SCHED AND NOT C3_CIS_RE_NATIVE_PAYLOAD_ONLY)
     set(speaker_ldfragments "lc3_hot.lf")
 endif()
 

@@ -2181,13 +2181,11 @@ bool c3_acl_controller_rx_reset_session(void)
 }
 #endif
 
-#if C3_SCHED_V3
 bool IRAM_ATTR c3_acl_controller_rx_prepared_program(uintptr_t node, const void *descriptor)
 {
     return descriptor == program && RX_CURRENT.object == node &&
         !atomic_load_explicit(&RX_CURRENT.published, memory_order_acquire);
 }
-#endif
 
 bool IRAM_ATTR c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token)
 {

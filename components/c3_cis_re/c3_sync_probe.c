@@ -31,7 +31,7 @@
 /* Raw a0 input/return shims recovered previously in ACL/DTM experiments.
  * lld_sync.o:r_lld_sync_process_pkt_rx +0x2c/+0x2e passes its activity
  * argument to IP+0x2a4 and tests returned a0. No new typed ABI is inferred. */
-#if C3_SCHED_V3
+#if C3_CIS_RE_RT_SCHED
 #include "c3_rt_sched.h"
 #endif
 extern uintptr_t __real_r_sch_prog_push(uintptr_t descriptor_raw);
@@ -1086,7 +1086,7 @@ uintptr_t IRAM_ATTR __wrap_r_sch_prog_push(uintptr_t descriptor_raw)
         }
     }
     uintptr_t result;
-#if C3_SCHED_V3
+#if C3_CIS_RE_RT_SCHED
     if (c3_rt_sched_state()->active) {
         result = c3_rt_sched_prog_push((void *)descriptor_raw) ? 0u : UINTPTR_MAX;
     } else

@@ -12,11 +12,7 @@
 #include "c3_bis_receiver.h"
 #include "c3_bis_sdu_view.h"
 #include "c3_le_audio_gatt.h"
-#if C3_SCHED_V3
 #include "c3_rt_sched.h"
-#else
-#include "c3_sched_owner.h"
-#endif
 #include "c3_sync_probe.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -72,11 +68,6 @@ typedef struct {
 } mode_b_job_t;
 
 /* Fixed static storage in .dram0.bss (avoids bloating .data or DRAM limit). */
-#if !C3_SCHED_V3
-static c3_sched_owner_t s_sched_owner;
-static c3_sched_owner_idle_receipt_t s_scratch_receipt;
-#endif
-
 static StaticTask_t s_bis_tcb;
 static StackType_t s_bis_stack[3584 / sizeof(StackType_t)];
 static TaskHandle_t s_bis_task;
@@ -91,16 +82,12 @@ static atomic_uint s_rx_head;
 static atomic_uint s_rx_tail;
 
 static union {
-#if !C3_SCHED_V3
-    c3_sched_route_capture_t scratch_routes;
-#endif
     struct {
         mode_b_rx_item_t rx_ring[MODE_B_RX_RING_SLOTS];
         speaker_stream_pair_t pair_window;
     } stream;
 } s_sched_mem;
 
-#if C3_SCHED_V3
 static unsigned IRAM_ATTR speaker_rt_begin(void)
 {
     unsigned token = c3_acl_controller_rx_end_before();
@@ -141,127 +128,6 @@ bool speaker_sched_get_stats(uint32_t *adv, uint32_t *aux, uint32_t *scan,
     if (fault) *fault = s->fault;
     return true;
 }
-#else
-static unsigned IRAM_ATTR speaker_sched_finish_begin(void *ctx, c3_sched_finish_kind_t kind)
-{
-    (void)ctx;
-    if (kind != C3_FINISH_END) {
-        return 0u;
-    }
-    const unsigned ticket = c3_acl_controller_rx_end_before();
-    if (ticket) {
-        c3_acl_epoch_transition_begin();
-    }
-    return ticket;
-}
-
-static void IRAM_ATTR speaker_sched_finish_end(void *ctx,
-                                               c3_sched_finish_kind_t kind,
-                                               unsigned token,
-                                               c3_sched_finish_result_t result)
-{
-    (void)ctx;
-    (void)result;
-    if (kind != C3_FINISH_END || !token) {
-        return;
-    }
-    c3_acl_epoch_transition_end();
-    c3_acl_controller_rx_end_after(token);
-}
-
-bool speaker_sched_install(void)
-{
-    if (s_sched_owner.state == C3_SCHED_OWNER_INSTALLED) {
-        return true;
-    }
-
-    bool idle_ok = false;
-    for (unsigned attempt = 0u; attempt < 25u; ++attempt) {
-        if (c3_sched_owner_capture_idle(&s_sched_mem.scratch_routes, &s_scratch_receipt, true)) {
-            idle_ok = true;
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(20u));
-    }
-    if (!idle_ok) {
-        ESP_LOGE(TAG,
-                 "baseline idle check failed awake=%d cap=%d irq=%08lx/%08lx q=%u/%u/%u "
-                 "hs=%d hus=%d roots=%d envs=%d",
-                 s_scratch_receipt.awake, s_scratch_receipt.captured,
-                 (unsigned long)s_scratch_receipt.irq_before,
-                 (unsigned long)s_scratch_receipt.irq_after,
-                 s_scratch_receipt.queue[0], s_scratch_receipt.queue[1], s_scratch_receipt.queue[2],
-                 s_scratch_receipt.hs_disabled, s_scratch_receipt.hus_disabled,
-                 s_scratch_receipt.roots_empty, s_scratch_receipt.envs_empty);
-        return false;
-    }
-
-    c3_sched_owner_config_t cfg;
-    c3_sched_owner_config_default(&cfg, C3_SCHED_OWNER_PROFILE_LE_AUDIO_BIS);
-    cfg.bis.is_node = c3_acl_controller_noop_is_node;
-    cfg.bis.verify_callback = c3_acl_controller_noop_verify_callback;
-    cfg.bis.verify_frame = c3_acl_controller_rx_verify_frame;
-    cfg.finish.context = NULL;
-    cfg.finish.begin = speaker_sched_finish_begin;
-    cfg.finish.end = speaker_sched_finish_end;
-
-    const bool prepared = c3_sched_owner_prepare(&s_sched_owner, &s_sched_mem.scratch_routes, &cfg);
-    const bool installed = prepared && c3_sched_owner_install(&s_sched_owner);
-    ESP_LOGI(TAG,
-             "install prepared=%d installed=%d live_ok=%d table=%08lx->%08lx step=%u/%u free_heap=%lu",
-             prepared, installed, s_sched_owner.live_table_verified,
-             (unsigned long)s_sched_owner.baseline_copy.ip_table, (unsigned long)r_ip_funcs_p,
-             (unsigned)s_sched_owner.bootstrap.step_started,
-             (unsigned)s_sched_owner.bootstrap.step_completed,
-             (unsigned long)esp_get_free_heap_size());
-    return installed && s_sched_owner.live_table_verified;
-}
-
-bool speaker_sched_is_installed(void)
-{
-    return s_sched_owner.state == C3_SCHED_OWNER_INSTALLED && s_sched_owner.live_table_verified;
-}
-
-bool speaker_sched_get_stats(uint32_t *adv,
-                             uint32_t *aux_adv,
-                             uint32_t *scan,
-                             uint32_t *sync,
-                             uint32_t *con,
-                             uint32_t *bis,
-                             bool *fault)
-{
-    if (s_sched_owner.state != C3_SCHED_OWNER_INSTALLED) {
-        return false;
-    }
-    c3_sched_owner_stats_t stats = {0};
-    if (!c3_sched_owner_get_stats(&s_sched_owner, &stats)) {
-        return false;
-    }
-    if (adv) {
-        *adv = stats.adv_inserts;
-    }
-    if (aux_adv) {
-        *aux_adv = stats.aux_adv_inserts;
-    }
-    if (scan) {
-        *scan = stats.scan_inserts;
-    }
-    if (sync) {
-        *sync = stats.sync_inserts;
-    }
-    if (con) {
-        *con = stats.con_inserts;
-    }
-    if (bis) {
-        *bis = stats.bis_inserts;
-    }
-    if (fault) {
-        *fault = stats.fault;
-    }
-    return true;
-}
-
-#endif
 
 bool speaker_sched_bis_is_idle(void)
 {

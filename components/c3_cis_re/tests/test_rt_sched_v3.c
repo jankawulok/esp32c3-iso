@@ -1,4 +1,5 @@
 #include "c3_rt_sched.h"
+#include "c3_iso_scheduler.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -207,6 +208,43 @@ static void test_foreign_idle_callback(c3_rt_sched_test_io_t *io)
     c3_rt_sched_test_prog_end_isr();
     assert(queue[258] == 1u);
     assert(s_foreign_idle_calls == 0u);
+}
+
+static void test_conflict_equivalence(c3_rt_sched_test_io_t *io)
+{
+    reset_hw(io);
+    const uint32_t wrap_c = 0x10000000u;
+    const uint64_t wrap = C3_ISO_SCHED_WRAP;
+    uint64_t starts[6] = {
+        wrap - 1000u,
+        wrap - 200u,
+        100u,
+        1500u,
+        5000u,
+        62500u,
+    };
+    uint32_t durs[3] = {625u, 1900u, 3000u};
+    for (unsigned ia = 0; ia < 6; ++ia) {
+        for (unsigned ib = 0; ib < 6; ++ib) {
+            for (unsigned da = 0; da < 3; ++da) {
+                for (unsigned db = 0; db < 3; ++db) {
+                    uint32_t ea[9] = {0}, eb[9] = {0};
+                    ea[1] = (uint32_t)((starts[ia] / 625u) % wrap_c);
+                    ea[2] = (uint32_t)(starts[ia] % 625u);
+                    ea[4] = durs[da];
+                    eb[1] = (uint32_t)((starts[ib] / 625u) % wrap_c);
+                    eb[2] = (uint32_t)(starts[ib] % 625u);
+                    eb[4] = durs[db];
+                    c3_iso_sched_request_t ra = {.start_hus = starts[ia], .duration_hus = durs[da]};
+                    c3_iso_sched_request_t rb = {.start_hus = starts[ib], .duration_hus = durs[db]};
+                    c3_iso_native_relation_t expected = C3_ISO_REL_BEFORE;
+                    assert(c3_iso_scheduler_native_conflict(&ra, &rb, &expected));
+                    uint32_t got = c3_rt_sched_test_arb_conflict((uintptr_t)ea, (uintptr_t)eb);
+                    assert(got == (uint32_t)expected);
+                }
+            }
+        }
+    }
 }
 
 int main(void)
@@ -872,5 +910,6 @@ int main(void)
 
     test_per_adv_and_bis_tx(&io);
     test_foreign_idle_callback(&io);
+    test_conflict_equivalence(&io);
     puts("rt_sched_v3: PASS");
 }
