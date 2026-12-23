@@ -3,9 +3,11 @@
 #if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE
 #include "c3_coex_identity.h"
 #endif
+#if C3_CIS_RE_ACL_RADIO_SCOPE || C3_CIS_RE_STANDALONE_STREAM
+#include "c3_rx_owner.h"
+#endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE
 #include "c3_radio_jobs.h"
-#include "c3_rx_owner.h"
 #if !C3_CIS_RE_LEAN_BUILD
 #include "c3_radio_callback_probe.h"
 #endif
@@ -37,7 +39,7 @@ static DRAM_ATTR uint8_t standalone_id_count;
 static DRAM_ATTR uint16_t standalone_mask;
 static DRAM_ATTR uint8_t standalone_ids[7];
 #endif
-#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE
+#if C3_CIS_RE_ACL_ALLOC_FREEZE_PROBE || C3_CIS_RE_ACL_RADIO_SCOPE || C3_CIS_RE_STANDALONE_STREAM
 extern uint8_t *lld_test_env,*lld_scan_env;
 #endif
 #if C3_CIS_RE_ACL_RADIO_SCOPE
@@ -174,7 +176,11 @@ bool c3_activity_guard_acquire_standalone_slots(const uint8_t *activities, unsig
     uint8_t states[20];uint32_t table_raw=0u;
     unsigned count=c3_sync_probe_manager_snapshot(states,&table_raw);
     uintptr_t table=(uintptr_t)table_raw;
+#ifdef ESP_PLATFORM
     if(count<9u || count>10u || table<0x3fc80000u || table>0x3fce0000u-count*68u)return false;
+#else
+    if(count<9u || count>10u || !table)return false;
+#endif
     uint16_t seen=0u;
     for(unsigned i=0u;i<id_count;++i) {
         uint8_t id=activities[i];
@@ -190,8 +196,14 @@ bool c3_activity_guard_acquire_standalone_slots(const uint8_t *activities, unsig
     owner=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&standalone_active,true,memory_order_seq_cst);
     bool settled=false;
-    for(unsigned w=0u;w<10000u;++w) {
+    for(unsigned w=0u;w<200u;++w) {
         if(atomic_load_explicit(&in_flight,memory_order_seq_cst)==0u){settled=true;break;}
+#ifdef ESP_PLATFORM
+        if((w&7u)==7u)vTaskDelay(1);
+        else taskYIELD();
+#else
+        vTaskDelay(1);
+#endif
     }
     uint8_t after_states[20];uint32_t after_table=0u;
     unsigned after_count=settled?c3_sync_probe_manager_snapshot(after_states,&after_table):0u;

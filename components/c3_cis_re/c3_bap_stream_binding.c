@@ -83,6 +83,7 @@ static uint8_t frequency(uint32_t hz)
     switch(hz) {
     case 16000:return ESP_BLE_AUDIO_CODEC_CFG_FREQ_16KHZ;
     case 24000:return ESP_BLE_AUDIO_CODEC_CFG_FREQ_24KHZ;
+    case 32000:return ESP_BLE_AUDIO_CODEC_CFG_FREQ_32KHZ;
     case 48000:return ESP_BLE_AUDIO_CODEC_CFG_FREQ_48KHZ;
     default:return 0;
     }

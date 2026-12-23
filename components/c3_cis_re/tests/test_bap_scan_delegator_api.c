@@ -23,6 +23,11 @@ static unsigned s_scan_cnt;
 static bool s_last_scanning;
 static uint32_t s_last_bis_sync_req;
 static uint8_t s_last_pa_state;
+static uint8_t s_last_src_id;
+static uint32_t s_last_broadcast_id;
+static uint8_t s_last_num_subgroups;
+static int s_add_ret;
+static int s_mod_ret;
 
 static void cb_recv_updated(struct bt_conn *conn,
                             const esp_ble_audio_bap_scan_delegator_recv_state_t *st)
@@ -30,6 +35,9 @@ static void cb_recv_updated(struct bt_conn *conn,
     (void)conn;
     ++s_recv_updated_cnt;
     s_last_pa_state = (uint8_t)st->pa_sync_state;
+    s_last_src_id = st->src_id;
+    s_last_broadcast_id = st->broadcast_id;
+    s_last_num_subgroups = st->num_subgroups;
 }
 
 static int cb_pa_sync(struct bt_conn *conn,
@@ -88,7 +96,7 @@ static int cb_add(struct bt_conn *conn,
     (void)conn;
     (void)st;
     ++s_add_cnt;
-    return 0;
+    return s_add_ret;
 }
 
 static int cb_mod(struct bt_conn *conn,
@@ -97,7 +105,7 @@ static int cb_mod(struct bt_conn *conn,
     (void)conn;
     (void)st;
     ++s_mod_cnt;
-    return 0;
+    return s_mod_ret;
 }
 
 static int cb_rem(struct bt_conn *conn, uint8_t src_id)
@@ -166,22 +174,50 @@ int main(void)
         0x02u, 0x00u, 9u, 8u, 7u, 6u, 5u, 4u, 0x01u, 0x33u, 0x22u, 0x11u,
         0x02u, 0x00u, 0x01u, 0x01u, 0x02u, 0x00u, 0x00u, 0x00u, 0x00u,
     };
+    /* Callback refusal must roll back slot state and suppress notification. */
+    uint8_t before_buf[64], after_buf[64];
+    unsigned upd_before = s_recv_updated_cnt;
+    s_add_ret = -1;
+    assert(c3_bap_scan_delegator_encode_slot(1u, before_buf, sizeof(before_buf)) == 0u);
+    assert(c3_bap_scan_delegator_feed_cp(cp_add, sizeof(cp_add)) == C3_LE_AUDIO_BASS_ERR_BAD_OPCODE);
+    assert(c3_bap_scan_delegator_encode_slot(1u, after_buf, sizeof(after_buf)) == 0u);
+    assert(s_recv_updated_cnt == upd_before);
+    s_add_ret = 0;
+
     assert(c3_bap_scan_delegator_feed_cp(cp_add, sizeof(cp_add)) == 0u);
-    assert(s_add_cnt == 1u && s_pa_sync_cnt == 1u && s_bis_sync_cnt == 1u && s_last_bis_sync_req == 2u);
+    assert(s_add_cnt == 2u && s_pa_sync_cnt == 1u && s_bis_sync_cnt == 1u && s_last_bis_sync_req == 2u);
 
     uint8_t cp_bcode[18] = {0x04u, 0x02u};
     assert(c3_bap_scan_delegator_feed_cp(cp_bcode, sizeof(cp_bcode)) == 0u);
     assert(s_bcode_cnt == 1u);
 
     const uint8_t cp_stop[] = {0x03u, 0x02u, 0x00u, 0xFFu, 0xFFu, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
-    assert(c3_bap_scan_delegator_feed_cp(cp_stop, sizeof(cp_stop)) == 0u);
-    assert(s_mod_cnt == 1u && s_pa_term_cnt == 1u);
+    size_t len_before = c3_bap_scan_delegator_encode_slot(1u, before_buf, sizeof(before_buf));
+    assert(len_before > 0u);
+    upd_before = s_recv_updated_cnt;
+    s_mod_ret = -1;
+    assert(c3_bap_scan_delegator_feed_cp(cp_stop, sizeof(cp_stop)) == C3_LE_AUDIO_BASS_ERR_BAD_OPCODE);
+    size_t len_after = c3_bap_scan_delegator_encode_slot(1u, after_buf, sizeof(after_buf));
+    assert(len_after == len_before && memcmp(before_buf, after_buf, len_before) == 0);
+    assert(s_recv_updated_cnt == upd_before);
+    s_mod_ret = 0;
 
+    assert(c3_bap_scan_delegator_feed_cp(cp_stop, sizeof(cp_stop)) == 0u);
+    assert(s_mod_cnt == 2u && s_pa_term_cnt == 1u);
+
+    /* Remote Remove Source must notify cleared state consistently with rem_src(). */
+    upd_before = s_recv_updated_cnt;
     const uint8_t cp_rem[] = {0x05u, 0x02u};
     assert(c3_bap_scan_delegator_feed_cp(cp_rem, sizeof(cp_rem)) == 0u);
-    assert(s_rem_cnt == 1u);
+    assert(s_rem_cnt == 1u && s_recv_updated_cnt == upd_before + 1u);
+    assert(s_last_src_id == 2u && s_last_pa_state == BT_BAP_PA_STATE_NOT_SYNCED &&
+           s_last_broadcast_id == 0u && s_last_num_subgroups == 0u);
 
+    upd_before = s_recv_updated_cnt;
     assert(esp_ble_audio_bap_scan_delegator_rem_src(src_id) == ESP_OK);
+    assert(s_recv_updated_cnt == upd_before + 1u &&
+           s_last_src_id == src_id && s_last_pa_state == BT_BAP_PA_STATE_NOT_SYNCED &&
+           s_last_broadcast_id == 0u && s_last_num_subgroups == 0u);
     assert(esp_ble_audio_bap_scan_delegator_unregister() == ESP_OK);
 
     puts("BAP Scan Delegator API (7 official APIs + CP callbacks): PASS");

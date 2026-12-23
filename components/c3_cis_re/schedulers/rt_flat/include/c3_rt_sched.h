@@ -69,6 +69,22 @@ typedef struct {
     uint32_t bis_air_last_hus;
 } c3_rt_sched_air_diag_t;
 
+typedef struct {
+    bool valid;
+    bool has_cutoff;
+    bool adv_overlap;
+    bool acl_deferred;
+    bool acl_prio_blocked;
+    bool acl_close_blocked;
+    bool acl_nondef_blocked;
+    uint8_t acl_prio_seen;
+    uint64_t guarded_hus;
+    uint64_t cutoff_hus;
+} c3_rt_sched_cutoff_t;
+
+bool c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defer,
+                                   uint32_t setup_guard_hus,
+                                   c3_rt_sched_cutoff_t *out);
 void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset);
 
 bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,

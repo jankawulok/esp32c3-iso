@@ -32,9 +32,9 @@ Rather than rewriting the entire Bluetooth controller or RF calibration stack, `
    - Retains the stock RW-BLE arbiter and reconstructs RX descriptor/activity reservation for 1 or 2 BIS channels on 2M PHY (10 ms interval, `BN=1`, `PTO=0`, `NSE=IRC=3`).
    - Verified on physical ESP32-C3 hardware with LC3 decoding + I2S output and clean acquisition/retirement cycles.
    - Requires ACL idle during active BIS playback (`auracast_speaker` automatically disconnects phone ACL 300 ms after a `BASS` notification and resumes Extended Advertising when broadcast playback ends).
-2. **Replacement Scheduler (`c3_sched_*`, default-OFF, exercised in [`scheduler_baseline`](examples/scheduler_baseline/README.md))**:
-   - Fixed-storage scheduler engine, HS/HUS timer owners, and atomic `r_ip_funcs_p` route-table handoff designed to replace global native arbitration safely for concurrent ACL + BIS + CIS.
-   - Already passed live ESP32-C3 silicon ACL + GATT takeover verification (`examples/scheduler_baseline`); full integration into `auracast_speaker` / `c3_native_receiver_owner` remains the next hardware integration phase.
+2. **Flat Real-Time Scheduler (`schedulers/rt_flat`, V3 — active target)** vs. **Legacy Mode B (`schedulers/global_mode_b`, `c3_sched_*` — frozen reference)**:
+   - `schedulers/rt_flat` (`c3_rt_sched.c`, V3) is the active target scheduler for `auracast_speaker`, `bis_player`, and concurrent ACL+BIS/CIS integration, replacing only the arbiter/programmer routes while reusing stock RF/PHY/AES and hardware timers.
+   - `schedulers/global_mode_b` (`c3_sched_*`) is retained as a **frozen reference implementation only** (`examples/scheduler_baseline` continues to build it untouched).
 
 See [Architecture Deep-Dive](docs/architecture.md), [**Replacement Scheduler (`c3_sched_*`)**](docs/scheduler.md), and [Stock-Arbiter BIS Overlay](docs/scheduler_explained.md) for module-by-module details and diagrams.
 

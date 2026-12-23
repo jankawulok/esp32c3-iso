@@ -2,12 +2,13 @@
 
 The **ESP32-C3 Replacement Global Scheduler** (`c3_sched_*` in [`components/c3_cis_re`](../components/c3_cis_re/)) is a fixed-storage, IRAM-closed controller arbiter, event dispatcher, planner, slicer, and dual hardware-timer owner that takes over the ESP32-C3 RW-BLE scheduler safely through an atomic `r_ip_funcs_p` route-table transaction.
 
-> **Overlay vs. Replacement Scheduler at a glance**
+> **Scheduler Backends at a glance**
 >
 > | Scheduling Mode | Status & Default | Where It Runs | What It Replaces |
 > | --- | --- | --- | --- |
 > | **Mode A — Qualified BIS Overlay** ([`scheduler_explained.md`](scheduler_explained.md)) | **Default-ON** in speaker/receiver examples | [`auracast_speaker`](../examples/auracast_speaker/README.md), [`iso_receiver`](../examples/iso_receiver/README.md), [`bis_player`](../examples/bis_player/README.md) | Keeps the stock RW-BLE arbiter intact and inserts reconstructed BIS RX descriptors while ACL is idle (`acl_idle`). |
-> | **Mode B — Replacement Scheduler (`c3_sched_*`)** *(this guide)* | **Default-OFF**; silicon-verified on live ACL + GATT | [`examples/scheduler_baseline`](../examples/scheduler_baseline/README.md) (`C3_SAMPLE_SCHED_LIVE_ACL=ON`), [`examples/bis_player`](../examples/bis_player/README.md) (`mixed_acl_bis_replacement.cmake`), opt-in [`examples/auracast_speaker`](../examples/auracast_speaker/README.md) (`C3_AURACAST_REPLACEMENT_SCHED=ON`) | Swaps **38 scheduler & programmer routes** in the 633-word ROM `r_ip_funcs_p` table, takes over HS/HUS timers, and preserves all **595** stock RF/PHY/AES/HCI words. |
+> | **`rt_flat` (V3) — Active Target Scheduler** (`schedulers/rt_flat/c3_rt_sched.c`) | **Active target** for concurrent ACL + BIS/CIS | [`auracast_speaker`](../examples/auracast_speaker/README.md) (`C3_AURACAST_SCHED_V3=ON`), [`bis_player`](../examples/bis_player/README.md) (`C3_BIS_PLAYER_SCHED_V3=ON` / `C3_BIS_PLAYER_CONTINUOUS=ON`) | Compact flat IRAM arbiter/programmer route replacement with family-aware directional guards, retained-program tracking, bounded ACL deferral, and shared `c3_rt_sched_standalone_cutoff()`. |
+> | **Mode B — Global Replacement Scheduler** (`schedulers/global_mode_b/c3_sched_*`) *(this guide)* | **Frozen reference implementation only**; no new development | [`examples/scheduler_baseline`](../examples/scheduler_baseline/README.md) (`C3_SAMPLE_SCHED_LIVE_ACL=ON`), [`examples/bis_player`](../examples/bis_player/README.md) (`mixed_acl_bis_replacement.cmake`), opt-in [`examples/auracast_speaker`](../examples/auracast_speaker/README.md) (`C3_AURACAST_REPLACEMENT_SCHED=ON`) | Swaps **38 scheduler & programmer routes** in the 633-word ROM `r_ip_funcs_p` table, takes over HS/HUS timers, and preserves all **595** stock RF/PHY/AES/HCI words. |
 
 ---
 

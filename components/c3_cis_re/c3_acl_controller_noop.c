@@ -354,14 +354,36 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
     c3_bt_probe_time_read(&c,&f);
     if(c>0x0fffffffu || f>=625u)live_ok=false;
     uint64_t now_live=(uint64_t)c*625u+f;
-    uintptr_t live_wait=*(volatile uintptr_t *)(sch_arb_env+0u);
     bool has_cutoff=false;uint64_t cutoff=0u,guarded_hus=0u;
-    bool acl_deferred_one=false;
     bool defer_ok=allow_acl_defer
 #if C3_CIS_RE_RT_SCHED
         && c3_rt_sched_acl_defer_allowed()
 #endif
         ;
+#if C3_CIS_RE_RT_SCHED
+    c3_rt_sched_cutoff_t cut={0};
+    if(live_ok) {
+        if(!c3_rt_sched_standalone_cutoff(now_live,defer_ok,C3_CIS_RE_ACL_STREAM_SETUP_HUS,&cut)) {
+            live_ok=false;
+        } else {
+            has_cutoff=cut.has_cutoff;
+            guarded_hus=cut.guarded_hus;
+            cutoff=cut.cutoff_hus;
+        }
+    }
+    if(live_ok && has_cutoff) {
+        c3_bt_probe_time_read(&c,&f);
+        if(c>0x0fffffffu || f>=625u) {
+            live_ok=false;
+        } else {
+            now_live=(uint64_t)c*625u+f;
+            cutoff=guarded_hus>=now_live?guarded_hus-now_live:C3_ISO_SCHED_WRAP-(now_live-guarded_hus);
+            if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)live_ok=false;
+        }
+    }
+#else
+    uintptr_t live_wait=*(volatile uintptr_t *)(sch_arb_env+0u);
+    bool acl_deferred_one=false;
     unsigned hop=0u;
     while(live_ok && live_wait!=0u && hop<8u) {
         ++hop;
@@ -384,11 +406,7 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
             continue;
         }
         if(defer_ok && !acl_deferred_one && wmode==0u && wprio<250u &&
-           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u
-#if C3_CIS_RE_RT_SCHED
-           && c3_rt_sched_node_is_deferrable_acl(live_wait)
-#endif
-           ) {
+           wlead>=3500u && wlead<C3_ISO_SCHED_WRAP/2u) {
             acl_deferred_one=true;
             live_wait=*(volatile uintptr_t *)live_wait;
             continue;
@@ -415,6 +433,7 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
             }
         }
     }
+#endif
     const uint32_t entry_lead=3100u+50u*(model->count>0u?(model->count-1u):0u);
     for(unsigned i=0u;i<model->count && live_ok;++i) {
         uint64_t st=model->entries[i].request.start_hus;

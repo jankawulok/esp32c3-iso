@@ -1537,6 +1537,137 @@ bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)
 #endif
 }
 
+#define RT_WRAP_HUS (UINT64_C(625) << 28)
+
+static inline __attribute__((always_inline)) uint64_t rt_elapsed_hus(
+    uint64_t after, uint64_t before)
+{
+    return after >= before ? after - before : RT_WRAP_HUS - (before - after);
+}
+
+bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defer,
+                                           uint32_t setup_guard_hus,
+                                           c3_rt_sched_cutoff_t *out)
+{
+    if (!out) return false;
+    out->valid = false;
+    out->has_cutoff = false;
+    out->adv_overlap = false;
+    out->acl_deferred = false;
+    out->acl_prio_blocked = false;
+    out->acl_close_blocked = false;
+    out->acl_nondef_blocked = false;
+    out->acl_prio_seen = 0u;
+    out->guarded_hus = 0u;
+    out->cutoff_hus = 0u;
+    if (now_hus >= RT_WRAP_HUS) return false;
+    unsigned saved = rt_lock();
+#if C3_SCHED_V3
+    if (g_rt_sched.fault) {
+        rt_unlock(saved);
+        return false;
+    }
+    unsigned active_ret = retained_mask & ~finishing_mask;
+    for (unsigned slot = 0u; active_ret; ++slot, active_ret >>= 1) {
+        if (!(active_ret & 1u)) continue;
+        if ((c3_rt_family_t)retained[slot][0] != C3_RT_BIS) {
+            rt_unlock(saved);
+            return false;
+        }
+    }
+#endif
+    uintptr_t w = rt_ptr(ARB_WAIT_FIRST);
+    bool acl_deferred_one = false;
+    unsigned hop = 0u;
+    for (; w != 0u && hop < 8u; ++hop) {
+#if defined(ESP_PLATFORM)
+#if C3_SCHED_V3
+        if (!rt_dram(w, 36u)) {
+            rt_unlock(saved);
+            return false;
+        }
+#else
+        if (!w || (w & 3u) || w > UINTPTR_MAX - 35u ||
+            !esp_ptr_in_dram((void *)w) || !esp_ptr_in_dram((void *)(w + 35u))) {
+            rt_unlock(saved);
+            return false;
+        }
+#endif
+#endif
+        uint32_t wc = NODE_COARSE(w);
+        uint32_t wf = NODE_FINE(w);
+        if (wc > RT_COARSE_MASK || wf >= 625u) {
+            rt_unlock(saved);
+            return false;
+        }
+        uint64_t wait_start = (uint64_t)wc * 625u + wf;
+        uint64_t lead = rt_elapsed_hus(wait_start, now_hus);
+        uint8_t mode = (uint8_t)(NODE_OPT(w) >> 14);
+        uint8_t prio = NODE_PRIO(w);
+#if C3_SCHED_V3
+        c3_rt_family_t wfam = rt_family(w);
+#endif
+        if (mode != 0u && prio < RT_BIS_NATIVE_PRIO &&
+            lead >= RT_BIS_OPP_GUARD_HUS && lead < RT_WRAP_HUS / 2u) {
+            if (lead < 22000u) out->adv_overlap = true;
+            w = rt_ptr(NODE_NEXT(w));
+            continue;
+        }
+        if (allow_acl_defer && !acl_deferred_one && mode == 0u) {
+            if (prio > out->acl_prio_seen) out->acl_prio_seen = prio;
+            if (prio >= RT_BIS_NATIVE_PRIO) {
+                out->acl_prio_blocked = true;
+            } else if (lead < 3500u || lead >= RT_WRAP_HUS / 2u) {
+                out->acl_close_blocked = true;
+            } else {
+#if C3_SCHED_V3
+                if (wfam == C3_RT_ACL && g_rt_sched.acl_skip_streak < rt_acl_defer_limit()) {
+                    acl_deferred_one = true;
+                    out->acl_deferred = true;
+                    w = rt_ptr(NODE_NEXT(w));
+                    continue;
+                }
+                out->acl_nondef_blocked = true;
+#else
+                acl_deferred_one = true;
+                out->acl_deferred = true;
+                w = rt_ptr(NODE_NEXT(w));
+                continue;
+#endif
+            }
+        }
+        uint32_t wait_guard = (setup_guard_hus > RT_BIS_NATIVE_GUARD_HUS)
+            ? setup_guard_hus : RT_BIS_NATIVE_GUARD_HUS;
+#if C3_SCHED_V3
+        if (wfam != C3_RT_ACL && wfam != C3_RT_BIS && wait_guard < RT_BIS_OPP_GUARD_HUS) {
+            wait_guard = RT_BIS_OPP_GUARD_HUS;
+        }
+#endif
+        uint64_t guarded = wait_start >= wait_guard
+            ? wait_start - wait_guard
+            : RT_WRAP_HUS - (wait_guard - wait_start);
+        uint64_t cutoff = rt_elapsed_hus(guarded, now_hus);
+        if (!cutoff || cutoff >= RT_WRAP_HUS / 2u) {
+            rt_unlock(saved);
+            return false;
+        }
+        out->valid = true;
+        out->has_cutoff = true;
+        out->guarded_hus = guarded;
+        out->cutoff_hus = cutoff;
+        rt_unlock(saved);
+        return true;
+    }
+    if (hop == 8u && w != 0u) {
+        rt_unlock(saved);
+        return false;
+    }
+    out->valid = true;
+    out->has_cutoff = false;
+    rt_unlock(saved);
+    return true;
+}
+
 void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset)
 {
     if (!out) return;

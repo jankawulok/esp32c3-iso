@@ -696,5 +696,60 @@ int main(void)
     assert(arb[0] == c3_rt_sched_test_track(bis3) && arb[2] == c3_rt_sched_test_track(bis));
     assert(!c3_rt_sched_state()->fault);
 
+    /* Handoff 2 test: shared c3_rt_sched_standalone_cutoff() helper. */
+    reset_hw(&io);
+    c3_rt_sched_cutoff_t cut;
+    uint64_t now_hus = 100u * 625u;
+    /* Empty wait queue -> valid, no cutoff. */
+    assert(c3_rt_sched_standalone_cutoff(now_hus, false, 1400u, &cut));
+    assert(cut.valid && !cut.has_cutoff && !cut.adv_overlap);
+    /* Flexible ADV within 22000 hus is skipped with adv_overlap=true. */
+    adv[1] = 115u;
+    adv[2] = 0u;
+    adv[4] = 1250u;
+    adv[5] = (200u << 16) | (1u << 14);
+    assert(c3_rt_sched_insert((uintptr_t)adv) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now_hus, false, 1400u, &cut));
+    assert(cut.valid && !cut.has_cutoff && cut.adv_overlap);
+    /* Close ADV (<2600 hus) becomes a rigid cutoff (invalid when guard > lead). */
+    assert(!c3_rt_sched_standalone_cutoff(112u * 625u, false, 1400u, &cut));
+    assert(!cut.valid);
+    assert(c3_rt_sched_remove((uintptr_t)adv, 0u) == 0u);
+    /* Deferrable ACL: rigid without allow_acl_defer, skipped with allow_acl_defer. */
+    c3_rt_sched_set_acl_defer_max(1u);
+    acl[1] = 112u;
+    acl[2] = 0u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now_hus, false, 1400u, &cut));
+    assert(cut.valid && cut.has_cutoff && !cut.acl_deferred);
+    assert(c3_rt_sched_standalone_cutoff(now_hus, true, 1400u, &cut));
+    assert(cut.valid && !cut.has_cutoff && cut.acl_deferred);
+    /* Non-deferrable ACL once acl_skip_streak == acl_defer_max. */
+    bis[1] = 125u;
+    bis[4] = 625u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+    /* Trigger skip streak via hardware skip of ACL. */
+    io.now_coarse = 110u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    /* Active non-BIS retained slot blocks cutoff until finishing_mask excludes it. */
+    assert(!c3_rt_sched_standalone_cutoff(110u * 625u, true, 1400u, &cut) && !cut.valid);
+    em[0] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(c3_rt_sched_state()->acl_skip_streak == 1u);
+    assert(c3_rt_sched_standalone_cutoff(110u * 625u, true, 1400u, &cut) && cut.valid);
+    acl[1] = 130u;
+    acl[2] = 0u;
+    acl[4] = 625u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(118u * 625u, true, 1400u, &cut));
+    assert(cut.valid && cut.has_cutoff && cut.acl_nondef_blocked && !cut.acl_deferred);
+
     puts("rt_sched_v3: PASS");
 }

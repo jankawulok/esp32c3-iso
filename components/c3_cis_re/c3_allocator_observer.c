@@ -38,24 +38,96 @@ static StackType_t s_log_stack[1152u / sizeof(StackType_t)];
 
 #if CONFIG_C3_CIS_RE_FIXED_RECORD_SELFTEST
 /* 24 bytes match the stock allocator's rounding of a 21-byte request.
- * This is application storage, not a reconstructed controller structure. */
-static DRAM_ATTR _Alignas(4) uint8_t s_guarded_record[32];
+ * Fixed 4-slot pool supports overlapping LLCP procedures (e.g., dual-CIS CIG)
+ * with per-slot 0xa5 red-zones and strict isolation from stock s_free. */
+#define LLCP_POOL_SLOTS 4u
+typedef struct {
+    _Alignas(4) uint8_t record[32];
+    atomic_uint owned;
+    atomic_uint role;
+    atomic_uint index;
+    atomic_uint ack_seen;
+    atomic_uint generation;
+} llcp_pool_slot_t;
+static DRAM_ATTR llcp_pool_slot_t s_pool[LLCP_POOL_SLOTS];
 static DRAM_ATTR atomic_uint s_armed_task;
-static DRAM_ATTR atomic_uint s_record_owned;
+static DRAM_ATTR atomic_uint s_armed_slot; /* 1-based index; 0 = none */
+static DRAM_ATTR atomic_uint s_next_generation;
 static DRAM_ATTR atomic_uint s_fixed_allocs;
 static DRAM_ATTR atomic_uint s_fixed_frees;
 static DRAM_ATTR atomic_uint s_selftest_result;
-static DRAM_ATTR atomic_uint s_record_role;
-static DRAM_ATTR atomic_uint s_record_index;
 #if CONFIG_C3_CIS_RE_NATIVE_ABORT_AFTER_PROGRAM
 static atomic_uint s_programmed_abort_result;
 #endif
-static DRAM_ATTR atomic_uint s_ack_seen;
 static DRAM_ATTR atomic_uint s_queue_acks;
 static DRAM_ATTR atomic_uint s_queue_completed;
 static DRAM_ATTR atomic_uint s_queue_cancelled;
 static DRAM_ATTR atomic_uint s_last_fixed_free_caller;
 static DRAM_ATTR atomic_uint s_local_queue_result;
+
+static IRAM_ATTR int pool_slot_of(uintptr_t pointer)
+{
+    for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+        if (pointer == (uintptr_t)(s_pool[i].record + 4u)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static IRAM_ATTR int pool_find_free_slot(void)
+{
+    unsigned armed = atomic_load_explicit(&s_armed_slot, memory_order_acquire);
+    for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+        if (armed == i + 1u) {
+            continue;
+        }
+        if (atomic_load_explicit(&s_pool[i].owned, memory_order_acquire) == 0u) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static IRAM_ATTR int pool_find_by_gen(uint32_t llc_index, uint32_t generation)
+{
+    for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+        if (atomic_load_explicit(&s_pool[i].owned, memory_order_acquire) == 1u &&
+            atomic_load_explicit(&s_pool[i].generation, memory_order_relaxed) == generation &&
+            atomic_load_explicit(&s_pool[i].index, memory_order_relaxed) == llc_index &&
+            atomic_load_explicit(&s_pool[i].role, memory_order_relaxed) != 0u) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static IRAM_ATTR int pool_first_owned_role(uint32_t role)
+{
+    for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+        if (atomic_load_explicit(&s_pool[i].owned, memory_order_acquire) == 1u &&
+            atomic_load_explicit(&s_pool[i].role, memory_order_relaxed) == role) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static IRAM_ATTR uint32_t pool_next_gen(void)
+{
+    uint32_t g = atomic_fetch_add_explicit(&s_next_generation, 1u, memory_order_relaxed) + 1u;
+    if (g == 0u) {
+        g = atomic_fetch_add_explicit(&s_next_generation, 1u, memory_order_relaxed) + 1u;
+    }
+    return g;
+}
+
+static IRAM_ATTR void pool_fill_redzone(unsigned slot)
+{
+    for (unsigned i = 0u; i < sizeof(s_pool[slot].record); ++i) {
+        s_pool[slot].record[i] = 0xa5u;
+    }
+}
 #if CONFIG_C3_CIS_RE_NATIVE_REJECT
 static DRAM_ATTR atomic_uint s_tx_metadata_address;
 static DRAM_ATTR atomic_uint s_rsp_permission;
@@ -138,14 +210,17 @@ static DRAM_ATTR atomic_uint s_hold_candidate;
 
 static IRAM_ATTR uintptr_t hold_reserved_head(uint32_t index)
 {
-    if (index < 10u &&
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 0u &&
-        atomic_load_explicit(&s_record_role, memory_order_relaxed) == 1u) {
+    if (index < 10u) {
         uintptr_t env = llc_env[index];
-        if (env != 0u && *(const volatile uintptr_t *)(env + 40u) ==
-                          (uintptr_t)(s_guarded_record + 4u)) {
-            atomic_fetch_add_explicit(&s_hold_calls, 1u, memory_order_relaxed);
-            return 0u; /* Inspected sender/confirmation callers ignore result. */
+        if (env != 0u) {
+            uintptr_t head = *(const volatile uintptr_t *)(env + 40u);
+            int slot = pool_slot_of(head);
+            if (slot >= 0 &&
+                atomic_load_explicit(&s_pool[slot].owned, memory_order_acquire) != 0u &&
+                atomic_load_explicit(&s_pool[slot].role, memory_order_relaxed) == 1u) {
+                atomic_fetch_add_explicit(&s_hold_calls, 1u, memory_order_relaxed);
+                return 0u; /* Inspected sender/confirmation callers ignore result. */
+            }
         }
     }
     return s_tx_check(index);
@@ -155,10 +230,17 @@ static IRAM_ATTR uintptr_t hold_reserved_head(uint32_t index)
 static IRAM_ATTR bool reserve_record(void)
 {
     if (xPortInIsrContext() ||
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 0u ||
         atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u) {
         return false;
     }
+    int slot = pool_find_free_slot();
+    if (slot < 0) {
+        return false;
+    }
+    pool_fill_redzone((unsigned)slot);
+    atomic_store_explicit(&s_pool[slot].role, 0u, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].ack_seen, 0u, memory_order_relaxed);
+    atomic_store_explicit(&s_armed_slot, (uint32_t)(slot + 1), memory_order_release);
     atomic_store_explicit(&s_armed_task,
                           (uint32_t)(uintptr_t)xTaskGetCurrentTaskHandle(),
                           memory_order_release);
@@ -170,16 +252,22 @@ static IRAM_ATTR uintptr_t observe_malloc(uint32_t size, uint32_t selector)
 {
 #if CONFIG_C3_CIS_RE_FIXED_RECORD_SELFTEST
     uint32_t armed_task = atomic_load_explicit(&s_armed_task, memory_order_acquire);
-    if (armed_task != 0u && !xPortInIsrContext() &&
+    uint32_t armed_one = atomic_load_explicit(&s_armed_slot, memory_order_acquire);
+    if (armed_task != 0u && armed_one >= 1u && armed_one <= LLCP_POOL_SLOTS &&
+        !xPortInIsrContext() &&
         armed_task == (uint32_t)(uintptr_t)xTaskGetCurrentTaskHandle() &&
-        selector == 2u &&
-        ((atomic_load_explicit(&s_record_role, memory_order_relaxed) == 0u && size == 21u) ||
-         (atomic_load_explicit(&s_record_role, memory_order_relaxed) == 1u &&
-          (size == 14u || size == 15u)))) {
-        atomic_store_explicit(&s_armed_task, 0u, memory_order_release);
-        atomic_store_explicit(&s_record_owned, 1u, memory_order_release);
-        atomic_fetch_add_explicit(&s_fixed_allocs, 1u, memory_order_relaxed);
-        return (uintptr_t)(s_guarded_record + 4u);
+        selector == 2u) {
+        unsigned slot = armed_one - 1u;
+        uint32_t role = atomic_load_explicit(&s_pool[slot].role, memory_order_relaxed);
+        if ((role == 0u && size == 21u) ||
+            (role == 1u && (size == 14u || size == 15u))) {
+            atomic_store_explicit(&s_armed_task, 0u, memory_order_release);
+            atomic_store_explicit(&s_armed_slot, 0u, memory_order_release);
+            atomic_store_explicit(&s_pool[slot].generation, pool_next_gen(), memory_order_relaxed);
+            atomic_store_explicit(&s_pool[slot].owned, 1u, memory_order_release);
+            atomic_fetch_add_explicit(&s_fixed_allocs, 1u, memory_order_relaxed);
+            return (uintptr_t)(s_pool[slot].record + 4u);
+        }
     }
 #endif
     uintptr_t result = s_malloc(size, selector);
@@ -193,27 +281,29 @@ static IRAM_ATTR uintptr_t observe_malloc(uint32_t size, uint32_t selector)
 static IRAM_ATTR uintptr_t observe_free(uintptr_t pointer)
 {
 #if CONFIG_C3_CIS_RE_FIXED_RECORD_SELFTEST
-    if (pointer == (uintptr_t)(s_guarded_record + 4u)) {
+    int slot = pool_slot_of(pointer);
+    if (slot >= 0) {
         atomic_store_explicit(&s_last_fixed_free_caller,
                               (uint32_t)(uintptr_t)__builtin_return_address(0),
                               memory_order_relaxed);
         /* Never send application storage to the stock heap, even on error. */
-        if (atomic_load_explicit(&s_record_owned, memory_order_acquire) != 1u) {
+        if (atomic_load_explicit(&s_pool[slot].owned, memory_order_acquire) != 1u) {
             atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
         } else {
             for (unsigned i = 0u; i < 4u; ++i) {
-                if (s_guarded_record[i] != 0xa5u || s_guarded_record[28u + i] != 0xa5u) {
+                if (s_pool[slot].record[i] != 0xa5u ||
+                    s_pool[slot].record[28u + i] != 0xa5u) {
                     atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
                 }
             }
-            if (atomic_load_explicit(&s_record_role, memory_order_relaxed) != 0u) {
+            if (atomic_load_explicit(&s_pool[slot].role, memory_order_relaxed) != 0u) {
                 atomic_fetch_add_explicit(
-                    atomic_load_explicit(&s_ack_seen, memory_order_relaxed)
+                    atomic_load_explicit(&s_pool[slot].ack_seen, memory_order_relaxed)
                         ? &s_queue_completed : &s_queue_cancelled,
                     1u, memory_order_relaxed);
             }
             atomic_fetch_add_explicit(&s_fixed_frees, 1u, memory_order_relaxed);
-            atomic_store_explicit(&s_record_owned, 0u, memory_order_release);
+            atomic_store_explicit(&s_pool[slot].owned, 0u, memory_order_release);
         }
         return 0u;
     }
@@ -280,10 +370,10 @@ static void log_task(void *arg)
                  (unsigned)atomic_load_explicit(&s_programmed_abort_result, memory_order_acquire));
 #endif
 #if CONFIG_C3_CIS_RE_NATIVE_CANCEL_PROBE || CONFIG_C3_CIS_RE_NATIVE_ABORT_PROBE
-        uint32_t generation = atomic_load_explicit(&s_fixed_allocs, memory_order_acquire);
-        if (atomic_load_explicit(&s_record_owned, memory_order_acquire) == 1u &&
-            atomic_load_explicit(&s_record_role, memory_order_relaxed) == 1u &&
+        int held_slot = pool_first_owned_role(1u);
+        if (held_slot >= 0 &&
             atomic_load_explicit(&s_hold_calls, memory_order_relaxed) != 0u) {
+            uint32_t generation = atomic_load_explicit(&s_pool[held_slot].generation, memory_order_acquire);
             if (generation != observed_generation) {
                 observed_generation = generation;
                 first_observed = xTaskGetTickCount();
@@ -294,7 +384,7 @@ static void log_task(void *arg)
 #else
                 if (c3_task_handoff_cancel_pending(
 #endif
-                        atomic_load_explicit(&s_record_index, memory_order_relaxed), generation)) {
+                        atomic_load_explicit(&s_pool[held_slot].index, memory_order_relaxed), generation)) {
                     requested_generation = generation;
                 }
             }
@@ -305,11 +395,15 @@ static void log_task(void *arg)
             ESP_LOGE("c3_fixed_record", "selftest failed; stop for analysis");
             abort();
         }
+        unsigned owned_cnt = 0u;
+        for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+            owned_cnt += atomic_load_explicit(&s_pool[i].owned, memory_order_relaxed);
+        }
         ESP_LOGI("c3_fixed_record", "selftest=%u alloc=%u free=%u owned=%u armed=%u",
                  (unsigned)atomic_load_explicit(&s_selftest_result, memory_order_acquire),
                  (unsigned)atomic_load_explicit(&s_fixed_allocs, memory_order_relaxed),
                  (unsigned)atomic_load_explicit(&s_fixed_frees, memory_order_relaxed),
-                 (unsigned)atomic_load_explicit(&s_record_owned, memory_order_relaxed),
+                 owned_cnt,
                  (unsigned)atomic_load_explicit(&s_armed_task, memory_order_relaxed));
         ESP_LOGI("c3_fixed_record", "queue_ack=%u completed=%u cancelled=%u free_caller=0x%08x",
                  (unsigned)atomic_load_explicit(&s_queue_acks, memory_order_relaxed),
@@ -347,14 +441,24 @@ extern void r_llc_ll_reject_ind_pdu_send(uint32_t index, uint32_t opcode,
 
 static void fixed_reject_ack(uint32_t index, uint32_t opcode)
 {
-    (void)index;
-    uint32_t role = atomic_load_explicit(&s_record_role, memory_order_relaxed);
-    if ((role == 1u && opcode != 0x11u && opcode != 0x0du) ||
-        (role == 2u && opcode != 0x20u) || (role != 1u && role != 2u)) {
+    int matched = -1;
+    for (unsigned i = 0u; i < LLCP_POOL_SLOTS; ++i) {
+        if (atomic_load_explicit(&s_pool[i].owned, memory_order_acquire) != 1u ||
+            atomic_load_explicit(&s_pool[i].index, memory_order_relaxed) != index) {
+            continue;
+        }
+        uint32_t role = atomic_load_explicit(&s_pool[i].role, memory_order_relaxed);
+        if ((role == 1u && (opcode == 0x11u || opcode == 0x0du)) ||
+            (role == 2u && opcode == 0x20u)) {
+            matched = (int)i;
+            break;
+        }
+    }
+    if (matched < 0) {
         atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
         return;
     }
-    atomic_store_explicit(&s_ack_seen, 1u, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[matched].ack_seen, 1u, memory_order_relaxed);
     atomic_fetch_add_explicit(&s_queue_acks, 1u, memory_order_relaxed);
 }
 #endif
@@ -371,15 +475,16 @@ bool c3_allocator_fixed_reject(uint32_t llc_index)
     if (xPortInIsrContext() ||
         (uintptr_t)xTaskGetCurrentTaskHandle() != c3_task_handoff_probe_task_handle() ||
         atomic_load_explicit(&s_selftest_result, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 0u ||
         atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u) {
         return false;
     }
-    for (unsigned i = 0u; i < sizeof(s_guarded_record); ++i) {
-        s_guarded_record[i] = 0xa5u;
+    int slot = pool_find_free_slot();
+    if (slot < 0) {
+        return false;
     }
-    atomic_store_explicit(&s_record_role, 1u, memory_order_relaxed);
-    atomic_store_explicit(&s_ack_seen, 0u, memory_order_relaxed);
+    pool_fill_redzone((unsigned)slot);
+    atomic_store_explicit(&s_pool[slot].role, 1u, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].ack_seen, 0u, memory_order_relaxed);
 #if CONFIG_C3_CIS_RE_NATIVE_REJECT
     uint32_t *table = r_modules_funcs_p;
     uint32_t *ip = r_ip_funcs_p;
@@ -398,7 +503,7 @@ bool c3_allocator_fixed_reject(uint32_t llc_index)
      * their own ownership/timing evidence before native submission. */
     uintptr_t env = llc_env[llc_index];
     if ((*(const volatile uint8_t *)(env + 68u) & 0x0cu) != 0u) return false;
-    uint8_t *record = s_guarded_record + 4u;
+    uint8_t *record = s_pool[slot].record + 4u;
     for (unsigned i = 0u; i < 15u; ++i) record[i] = 0u;
     uint32_t ack = (uint32_t)(uintptr_t)fixed_reject_ack;
     for (unsigned i = 0u; i < 4u; ++i) record[4u + i] = (uint8_t)(ack >> (8u * i));
@@ -409,14 +514,15 @@ bool c3_allocator_fixed_reject(uint32_t llc_index)
     record[9] = 0x11u;
     record[10] = 0x1fu;
     record[11] = 0x1au;
-    atomic_store_explicit(&s_record_index, llc_index, memory_order_relaxed);
+    uint32_t generation = pool_next_gen();
+    atomic_store_explicit(&s_pool[slot].index, llc_index, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].generation, generation, memory_order_relaxed);
     atomic_fetch_add_explicit(&s_fixed_allocs, 1u, memory_order_relaxed);
-    atomic_store_explicit(&s_record_owned, 1u, memory_order_release);
+    atomic_store_explicit(&s_pool[slot].owned, 1u, memory_order_release);
     (void)((raw_list_push_fn)(uintptr_t)table[68u / 4u])(env + 40u, (uintptr_t)record);
     (void)((uintptr_t (*)(uint32_t))tx)(llc_index);
 #if CONFIG_C3_CIS_RE_NATIVE_ABORT_AFTER_PROGRAM
-    uint32_t generation = atomic_load_explicit(&s_fixed_allocs, memory_order_relaxed);
-    if (atomic_load_explicit(&s_record_owned, memory_order_acquire) == 1u &&
+    if (atomic_load_explicit(&s_pool[slot].owned, memory_order_acquire) == 1u &&
         (*(const volatile uint16_t *)(env + 66u) & 2u) != 0u) {
         bool requested = c3_allocator_native_abort_acl(llc_index, generation);
         atomic_store_explicit(&s_programmed_abort_result, requested ? 1u : 2u,
@@ -428,13 +534,16 @@ bool c3_allocator_fixed_reject(uint32_t llc_index)
 #endif
     return true;
 #else
-    if (!reserve_record()) {
-        return false;
-    }
+    atomic_store_explicit(&s_pool[slot].index, llc_index, memory_order_relaxed);
+    atomic_store_explicit(&s_armed_slot, (uint32_t)(slot + 1), memory_order_release);
+    atomic_store_explicit(&s_armed_task,
+                          (uint32_t)(uintptr_t)xTaskGetCurrentTaskHandle(),
+                          memory_order_release);
     r_llc_ll_reject_ind_pdu_send(llc_index, 0x1fu, 0x1au,
                                 (uintptr_t)fixed_reject_ack);
     if (atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u) {
         atomic_store_explicit(&s_armed_task, 0u, memory_order_release);
+        atomic_store_explicit(&s_armed_slot, 0u, memory_order_release);
         atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
         return false;
     }
@@ -453,15 +562,13 @@ bool c3_allocator_native_cancel_pending(uint32_t llc_index, uint32_t generation)
     if (xPortInIsrContext() || llc_index >= 10u || table == NULL ||
         (uintptr_t)xTaskGetCurrentTaskHandle() != c3_task_handoff_probe_task_handle() ||
         atomic_load_explicit(&s_selftest_result, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_fixed_allocs, memory_order_relaxed) != generation ||
-        atomic_load_explicit(&s_record_index, memory_order_relaxed) != llc_index ||
-        atomic_load_explicit(&s_record_role, memory_order_relaxed) == 0u ||
         table[64u / 4u] != UINT32_C(0x40000c5c) ||
         table[0x110u / 4u] != (uint32_t)(uintptr_t)observe_free ||
         llc_env[llc_index] == 0u) return false;
+    int slot = pool_find_by_gen(llc_index, generation);
+    if (slot < 0) return false;
     uintptr_t env = llc_env[llc_index];
-    uintptr_t record = (uintptr_t)(s_guarded_record + 4u);
+    uintptr_t record = (uintptr_t)(s_pool[slot].record + 4u);
     if ((*(const volatile uint16_t *)(env + 66u) & 2u) != 0u ||
         *(const volatile uintptr_t *)(env + 40u) != record ||
         *(const volatile uintptr_t *)(env + 44u) != record ||
@@ -472,7 +579,7 @@ bool c3_allocator_native_cancel_pending(uint32_t llc_index, uint32_t generation)
         return false;
     }
     (void)((raw_free_fn)(uintptr_t)table[0x110u / 4u])(popped);
-    return atomic_load_explicit(&s_record_owned, memory_order_acquire) == 0u;
+    return atomic_load_explicit(&s_pool[slot].owned, memory_order_acquire) == 0u;
 #else
     (void)llc_index; (void)generation;
     return false;
@@ -486,14 +593,12 @@ bool c3_allocator_native_abort_acl(uint32_t llc_index, uint32_t generation)
     if (xPortInIsrContext() || llc_index >= 10u || ip == NULL ||
         (uintptr_t)xTaskGetCurrentTaskHandle() != c3_task_handoff_probe_task_handle() ||
         atomic_load_explicit(&s_selftest_result, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_fixed_allocs, memory_order_relaxed) != generation ||
-        atomic_load_explicit(&s_record_index, memory_order_relaxed) != llc_index ||
-        atomic_load_explicit(&s_record_role, memory_order_relaxed) == 0u ||
         ip[0x55cu / 4u] != UINT32_C(0x40000ed0) || llc_env[llc_index] == 0u)
         return false;
+    int slot = pool_find_by_gen(llc_index, generation);
+    if (slot < 0) return false;
     uintptr_t env = llc_env[llc_index];
-    uintptr_t record = (uintptr_t)(s_guarded_record + 4u);
+    uintptr_t record = (uintptr_t)(s_pool[slot].record + 4u);
     if (*(const volatile uint8_t *)(env + 73u) != 0u ||
         *(const volatile uintptr_t *)(env + 40u) != record ||
         *(const volatile uintptr_t *)(env + 44u) != record ||
@@ -522,7 +627,6 @@ bool c3_allocator_native_rsp(uint32_t llc_index,
     if (xPortInIsrContext() || llc_index >= 10u ||
         (uintptr_t)xTaskGetCurrentTaskHandle() != c3_task_handoff_probe_task_handle() ||
         atomic_load_explicit(&s_selftest_result, memory_order_acquire) != 1u ||
-        atomic_load_explicit(&s_record_owned, memory_order_acquire) != 0u ||
         atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u ||
         table == NULL || ip == NULL || llc_env[llc_index] == 0u ||
         table[68u / 4u] != UINT32_C(0x40000c60) ||
@@ -531,6 +635,8 @@ bool c3_allocator_native_rsp(uint32_t llc_index,
         c3_cis_validate_request(request) != C3_CIS_OK ||
         response == NULL || !tx_metadata_probe() ||
         atomic_load_explicit(&s_rsp_permission, memory_order_acquire) != 1u) return false;
+    int slot = pool_find_free_slot();
+    if (slot < 0) return false;
     uintptr_t env = llc_env[llc_index];
     if ((*(const volatile uint8_t *)(env + 68u) & 0x0cu) != 0u ||
         (*(const volatile uint16_t *)(env + 66u) & 2u) != 0u ||
@@ -547,15 +653,16 @@ bool c3_allocator_native_rsp(uint32_t llc_index,
     if (lead < 2u || lead > 16u ||
         !c3_cis_rsp_admission_check(request, response, conn_interval_us,
                                     (uint16_t)current, 8192u)) return false;
-    for (unsigned i = 0u; i < sizeof(s_guarded_record); ++i) s_guarded_record[i] = 0xa5u;
-    uint8_t *record = s_guarded_record + 4u;
+    pool_fill_redzone((unsigned)slot);
+    uint8_t *record = s_pool[slot].record + 4u;
     if (!c3_llcp_build_rsp_record(response, (uint32_t)(uintptr_t)fixed_reject_ack,
                                   record, 24u)) return false;
-    atomic_store_explicit(&s_record_role, 2u, memory_order_relaxed);
-    atomic_store_explicit(&s_ack_seen, 0u, memory_order_relaxed);
-    atomic_store_explicit(&s_record_index, llc_index, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].role, 2u, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].ack_seen, 0u, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].index, llc_index, memory_order_relaxed);
+    atomic_store_explicit(&s_pool[slot].generation, pool_next_gen(), memory_order_relaxed);
     atomic_fetch_add_explicit(&s_fixed_allocs, 1u, memory_order_relaxed);
-    atomic_store_explicit(&s_record_owned, 1u, memory_order_release);
+    atomic_store_explicit(&s_pool[slot].owned, 1u, memory_order_release);
     (void)((raw_list_push_fn)(uintptr_t)table[68u / 4u])(env + 40u, (uintptr_t)record);
     (void)((uintptr_t (*)(uint32_t))(uintptr_t)ip[0x5b8u / 4u])(llc_index);
     return true;
@@ -576,43 +683,48 @@ void c3_allocator_fixed_record_selftest(void)
         atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
         return;
     }
-    for (unsigned round = 0u; round < 2u; ++round) {
-        uintptr_t pointer;
-        for (unsigned i = 0u; i < sizeof(s_guarded_record); ++i) {
-            s_guarded_record[i] = 0xa5u;
-        }
+    uintptr_t held[LLCP_POOL_SLOTS];
+    for (unsigned round = 0u; round < LLCP_POOL_SLOTS; ++round) {
         if (!reserve_record()) {
             atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
             return;
         }
-        pointer = ((raw_malloc_fn)(uintptr_t)table[0x120u / 4u])(21u, 2u);
-        if (pointer != (uintptr_t)(s_guarded_record + 4u)) {
+        held[round] = ((raw_malloc_fn)(uintptr_t)table[0x120u / 4u])(21u, 2u);
+        if (pool_slot_of(held[round]) < 0) {
             atomic_store_explicit(&s_armed_task, 0u, memory_order_release);
-            atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
-            return;
-        }
-        /* Busy reservations must be rejected without another allocator call. */
-        if (reserve_record()) {
+            atomic_store_explicit(&s_armed_slot, 0u, memory_order_release);
             atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
             return;
         }
         for (unsigned i = 0u; i < 21u; ++i) {
-            ((uint8_t *)pointer)[i] = (uint8_t)(i + round);
+            ((uint8_t *)held[round])[i] = (uint8_t)(i + round);
         }
-        (void)((raw_free_fn)(uintptr_t)table[0x110u / 4u])(pointer);
-        for (unsigned i = 0u; i < sizeof(s_guarded_record); ++i) {
+    }
+    /* Full pool must reject an additional reservation cleanly. */
+    if (reserve_record()) {
+        atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
+        return;
+    }
+    for (unsigned round = 0u; round < LLCP_POOL_SLOTS; ++round) {
+        int slot = pool_slot_of(held[round]);
+        (void)((raw_free_fn)(uintptr_t)table[0x110u / 4u])(held[round]);
+        for (unsigned i = 0u; i < sizeof(s_pool[slot].record); ++i) {
             uint8_t expected = (i >= 4u && i < 25u)
                                    ? (uint8_t)(i - 4u + round) : 0xa5u;
-            if (s_guarded_record[i] != expected) {
+            if (s_pool[slot].record[i] != expected) {
                 atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
                 return;
             }
         }
-        if (atomic_load_explicit(&s_record_owned, memory_order_acquire) != 0u ||
-            atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u) {
+        if (atomic_load_explicit(&s_pool[slot].owned, memory_order_acquire) != 0u) {
             atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
             return;
         }
+    }
+    if (atomic_load_explicit(&s_armed_task, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&s_armed_slot, memory_order_acquire) != 0u) {
+        atomic_store_explicit(&s_selftest_result, 2u, memory_order_release);
+        return;
     }
     bool queue_ok = local_queue_selftest(table);
 #if CONFIG_C3_CIS_RE_NATIVE_REJECT

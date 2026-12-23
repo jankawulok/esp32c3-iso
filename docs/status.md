@@ -1,5 +1,21 @@
 # Status and remaining work
 
+## `rt_flat` (V3) consolidation & BAP/BASS hardening (2026-12-23)
+
+- **Scheduler direction**: `schedulers/global_mode_b` (`c3_sched_*`) is retained as a **frozen reference implementation only**; `schedulers/rt_flat` (`c3_rt_sched.c`, V3) is the active target scheduler for `auracast_speaker`, `bis_player`, and concurrent ACL+BIS/CIS integration.
+- **V3 `c3_rt_sched` correctness fixes & hardening**:
+  - Removed `goto splice` bypass against active `curr` in `rt_arb_insert()` so wait-list chronological order and conflict checks are always enforced.
+  - Excluded `finishing_mask` inside `rt_retained_blocker_fam()` so re-insertions during `rt_prog_end_isr()` / `rt_prog_skip_isr()` callbacks are not falsely blocked.
+  - Armed barrier-held wait heads at their `PREP_LATE` boundary (avoiding 200 µs timer spam) and immediately re-evaluated/dispatched held heads when `bis_programs` or `PROG_COUNT` clears.
+  - Tracked ACL hardware skips (`state == 6`) in `acl_skip_streak`, validated `NODE_FINE < 625`, removed the hardcoded `0x40001540` literal jump in favor of validated `stock_prog_push`, cached `rt_family()` across `rt_arb_insert()`, added `start_cycles_max`/`end_cycles_max` watermarks, and reset `bis_prog_node`/`start_dispatch_depth` in `c3_rt_sched_test_bind()`.
+- **BAP/BASS interop, single-core concurrency, cutoff consolidation & LLCP pool**:
+  - Added 32 kHz (`ESP_BLE_AUDIO_CODEC_CFG_FREQ_32KHZ`) mapping in `c3_bap_stream_binding.c` + `freq32` host test.
+  - Added `s_bass` rollback on `add_source`/`modify_source`/`remove_source` callback refusal and aligned remote `Remove Source` (`op == 0x05`) cleared receive-state notifications with local `esp_ble_audio_bap_scan_delegator_rem_src()`.
+  - Added explicit centralized 0-indexed BASS `BIS_Sync` <-> 1-indexed BAP mask helpers (`c3_bap_rx_mask_from_bass_sync()`, `c3_bap_rx_bass_sync_from_mask()`, `c3_bap_rx_select_bass()`).
+  - Replaced tight `in_flight` spin in `c3_activity_guard_acquire_standalone_slots()` with a bounded yielding wait loop (`taskYIELD()` / `vTaskDelay(1)`).
+  - Consolidated preflight/commit cutoff & ACL-defer window calculation into `c3_rt_sched_standalone_cutoff()` and moved `stream_poll()` request generation/workspace planning outside `mux`.
+  - Expanded `c3_allocator_observer.c` from a single guarded record to a fixed 4-slot `s_pool[4]` with per-slot `0xa5` red-zones and generation tracking.
+
 ## BIS player BLE-connect & BLE-console dropout investigation (2026-12-10)
 
 - **Status: improved, NOT fixed yet** — audible short audio dropouts during BLE connect and BLE UART console log transmission are reduced compared to baseline, but **dropouts are not completely eliminated yet**.

@@ -43,6 +43,15 @@ static void test_bass_handoff_and_dynamic_bis(void)
     speaker_control_resolve_biginfo(&ctrl, 2u, false, &dec);
     assert(dec.action == SPEAKER_BIG_SYNC && dec.num_bis == 1u && dec.bis_bitfield == 0x02u);
 
+    /* Explicit 0-indexed BASS BIS_Sync wire masks: 0x1, 0x2, 0x3, 0xFFFFFFFF */
+    ctrl.pending_bis_sync = 0x00000001u;
+    speaker_control_resolve_biginfo(&ctrl, 2u, false, &dec);
+    assert(dec.action == SPEAKER_BIG_SYNC && dec.num_bis == 1u && dec.bis_bitfield == 0x01u);
+
+    ctrl.pending_bis_sync = 0x00000003u;
+    speaker_control_resolve_biginfo(&ctrl, 2u, false, &dec);
+    assert(dec.action == SPEAKER_BIG_SYNC && dec.num_bis == 2u && dec.bis_bitfield == 0x03u);
+
     /* When phone leaves bis_sync_req = NO_PREF and broadcast has 2 BIS -> dual BIS1+BIS2 */
     ctrl.pending_bis_sync = C3_LE_AUDIO_BASS_NO_PREF;
     speaker_control_resolve_biginfo(&ctrl, 2u, false, &dec);

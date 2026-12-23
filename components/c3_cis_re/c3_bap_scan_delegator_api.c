@@ -250,6 +250,7 @@ uint8_t c3_bap_scan_delegator_feed_cp(const uint8_t *data, size_t len)
         return C3_LE_AUDIO_ATT_ERR_INVALID_LEN;
     }
     uint8_t op = data[0];
+    c3_le_audio_bass_t saved_bass = s_bass;
     c3_le_audio_bass_action_t action = C3_LE_AUDIO_BASS_ACTION_NONE;
     uint8_t slot = 0u;
     uint8_t rc = c3_le_audio_bass_handle_cp(&s_bass, data, len, &action, &slot);
@@ -265,20 +266,39 @@ uint8_t c3_bap_scan_delegator_feed_cp(const uint8_t *data, size_t len)
     }
 
     esp_ble_audio_bap_scan_delegator_recv_state_t st;
-    build_recv_state(slot, &st);
+    if (op == 0x05u) {
+        /* Build cleared receive state matching local rem_src() semantics. */
+        memset(&st, 0, sizeof(st));
+        st.src_id = saved_bass.slots[slot].src_id;
+        st.addr.type = saved_bass.slots[slot].addr_type;
+        memcpy(st.addr.a.val, saved_bass.slots[slot].addr, 6u);
+        st.adv_sid = saved_bass.slots[slot].adv_sid;
+        st.pa_sync_state = BT_BAP_PA_STATE_NOT_SYNCED;
+        st.encrypt_state = (enum bt_bap_big_enc_state)saved_bass.slots[slot].big_enc_state;
+        st.broadcast_id = 0u;
+        st.num_subgroups = 0u;
+        st.subgroups = NULL;
+    } else {
+        build_recv_state(slot, &st);
+    }
 
     if (op == 0x02u && s_delegator_cb.add_source) {
         if (s_delegator_cb.add_source(NULL, &st) != 0) {
+            s_bass = saved_bass;
             return C3_LE_AUDIO_BASS_ERR_BAD_OPCODE;
         }
     } else if (op == 0x03u && s_delegator_cb.modify_source) {
         if (s_delegator_cb.modify_source(NULL, &st) != 0) {
+            s_bass = saved_bass;
             return C3_LE_AUDIO_BASS_ERR_BAD_OPCODE;
         }
     } else if (op == 0x04u && s_delegator_cb.broadcast_code) {
         s_delegator_cb.broadcast_code(NULL, &st, s_bass.slots[slot].bcode);
     } else if (op == 0x05u && s_delegator_cb.remove_source) {
-        (void)s_delegator_cb.remove_source(NULL, (uint8_t)(slot + 1u));
+        if (s_delegator_cb.remove_source(NULL, saved_bass.slots[slot].src_id) != 0) {
+            s_bass = saved_bass;
+            return C3_LE_AUDIO_BASS_ERR_BAD_OPCODE;
+        }
     }
 
     if (action == C3_LE_AUDIO_BASS_ACTION_SYNC_REQUESTED) {
@@ -294,7 +314,7 @@ uint8_t c3_bap_scan_delegator_feed_cp(const uint8_t *data, size_t len)
         (void)s_delegator_cb.pa_sync_term_req(NULL, &st);
     }
 
-    if (op != 0x05u && s_delegator_cb.recv_state_updated) {
+    if (s_delegator_cb.recv_state_updated) {
         s_delegator_cb.recv_state_updated(NULL, &st);
     }
     return 0u;

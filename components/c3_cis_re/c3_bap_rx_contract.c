@@ -1,4 +1,23 @@
 #include "c3_bap_rx_contract.h"
+uint32_t c3_bap_rx_mask_from_bass_sync(uint32_t bass_bis_sync)
+{
+    if(bass_bis_sync==UINT32_MAX)return UINT32_MAX;
+    if(!bass_bis_sync || (bass_bis_sync&(1u<<31)))return 0u;
+    return bass_bis_sync<<1;
+}
+uint32_t c3_bap_rx_bass_sync_from_mask(uint32_t bap_mask)
+{
+    if(bap_mask==UINT32_MAX)return UINT32_MAX;
+    if(!bap_mask || (bap_mask&1u))return 0u;
+    return bap_mask>>1;
+}
+esp_err_t c3_bap_rx_select_bass(uint32_t bass_bis_sync,uint32_t available,
+    uint8_t capacity,c3_bap_rx_selection_t *out)
+{
+    uint32_t bap_req=c3_bap_rx_mask_from_bass_sync(bass_bis_sync);
+    if(!bap_req)return ESP_ERR_INVALID_ARG;
+    return c3_bap_rx_select(bap_req,available,capacity,out);
+}
 esp_err_t c3_bap_rx_select(uint32_t requested,uint32_t available,
     uint8_t capacity,c3_bap_rx_selection_t *out)
 {

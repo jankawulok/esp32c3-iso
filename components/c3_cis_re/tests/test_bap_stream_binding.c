@@ -198,20 +198,22 @@ static void run(const char *scenario)
 }
 static void single_bis2(const char *scenario)
 {
+    bool freq32=!strcmp(scenario,"freq32");
     release_failure=!strcmp(scenario,"handoff_release_fail");
     refresh_failure=!strcmp(scenario,"handoff_refresh_fail");
-    channel_count=1;first_bis=2;expected_sdu=60;
+    channel_count=1;first_bis=2;expected_sdu=freq32?80:60;
     streams[0]=(esp_ble_audio_bap_stream_t){.ops=&ops};
     c3_broadcast_source_t source={.sid=1};uint32_t generation;
     assert(c3_bap_sink_open(&sink,&source,1,1,&generation)==ESP_OK);
     c3_bis_rx_candidate_t m=candidate();
-    m.bis2_base.sample_rate_hz=24000;m.bis2_base.frame_bytes=60;
+    m.bis2_base.sample_rate_hz=freq32?32000:24000;
+    m.bis2_base.frame_bytes=expected_sdu;
     assert(c3_bap_sink_offer(&sink,generation,1,&m)==ESP_OK);
     esp_ble_audio_bap_stream_t *list[]={&streams[0]};
     assert(c3_bap_sink_select(&sink,generation,4,list,1)==ESP_OK);
     assert(c3_bap_stream_binding_prepare(&binding,&sink,generation,100)==ESP_OK);
-    assert(streams[0].codec_cfg->data[2]==ESP_BLE_AUDIO_CODEC_CFG_FREQ_24KHZ);
-    assert(streams[0].codec_cfg->data[8]==2 && streams[0].codec_cfg->data[14]==60);
+    assert(streams[0].codec_cfg->data[2]==(freq32?ESP_BLE_AUDIO_CODEC_CFG_FREQ_32KHZ:ESP_BLE_AUDIO_CODEC_CFG_FREQ_24KHZ));
+    assert(streams[0].codec_cfg->data[8]==2 && streams[0].codec_cfg->data[14]==expected_sdu);
     assert(c3_bis_receiver_request_start() && c3_bis_receiver_begin());
     assert(c3_native_iso_relay_bind(NULL)==ESP_OK);c3_native_iso_relay_publish_sync(1);
     assert(c3_bap_stream_binding_sync(&binding)==ESP_OK);
@@ -240,10 +242,10 @@ static void single_bis2(const char *scenario)
     assert(!sink.pa_active && !sink.handoff_armed && sink.metadata.biginfo.payload_count==1);
     assert(!c3_bap_stream_binding_handoff(&binding,&h,&info,&plan,&m,&receipt));
     assert(receipt.stage==C3_BIS_HANDOFF_ARGUMENT && released==1);
-    assert(c3_native_iso_relay_configure_size(&m.biginfo,60)==ESP_OK);
+    assert(c3_native_iso_relay_configure_size(&m.biginfo,expected_sdu)==ESP_OK);
     c3_bis_receiver_receiving();
-    uint8_t payload[60]={1};
-    c3_bis_receiver_frame_t frame={.valid=true,.payload=payload,.length=60,
+    uint8_t payload[80]={1};
+    c3_bis_receiver_frame_t frame={.valid=true,.payload=payload,.length=expected_sdu,
         .event_counter=9,.anchor_hus=100000+2*3594};
     c3_native_iso_relay_frame_bis(2,&frame);
     assert(receives[0]==1 && last[0].ts==56434 && !binding.error);
@@ -364,7 +366,7 @@ int main(int argc,char **argv)
     if(!strncmp(argv[1],"frontend",8)) {
         frontend(argv[1]);
         if(!strcmp(argv[1],"frontend_reuse"))frontend("frontend");
-    } else if(!strcmp(argv[1],"single2") || !strncmp(argv[1],"handoff_",8))single_bis2(argv[1]);else run(argv[1]);
+    } else if(!strcmp(argv[1],"single2") || !strcmp(argv[1],"freq32") || !strncmp(argv[1],"handoff_",8))single_bis2(argv[1]);else run(argv[1]);
     if(!strcmp(argv[1],"reuse")){run("clean");assert(sink.generation==2);}
     printf("BAP stream binding %s: PASS\n",argv[1]);
 }

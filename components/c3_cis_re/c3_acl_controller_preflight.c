@@ -175,6 +175,23 @@ static bool standalone_check_fit(const c3_iso_scheduler_t *s,uint32_t generation
 static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
     bool *out_has_cutoff,uint64_t *out_cutoff,bool *out_adv_overlap)
 {
+#if C3_CIS_RE_RT_SCHED
+    c3_rt_sched_cutoff_t cut;
+    bool ok=c3_rt_sched_standalone_cutoff(now,allow_acl_defer,C3_CIS_RE_ACL_STREAM_SETUP_HUS,&cut);
+    if(cut.acl_prio_seen) {
+        uint32_t prev=atomic_load_explicit(&diag_acl_prio_max,memory_order_relaxed);
+        if(cut.acl_prio_seen>prev)
+            atomic_store_explicit(&diag_acl_prio_max,cut.acl_prio_seen,memory_order_relaxed);
+    }
+    if(cut.acl_prio_blocked)atomic_fetch_add_explicit(&diag_acl_prio,1u,memory_order_relaxed);
+    if(cut.acl_close_blocked)atomic_fetch_add_explicit(&diag_acl_close,1u,memory_order_relaxed);
+    if(cut.acl_nondef_blocked)atomic_fetch_add_explicit(&diag_acl_nondef,1u,memory_order_relaxed);
+    if(out_adv_overlap)*out_adv_overlap=cut.adv_overlap;
+    if(!ok || !cut.valid)return false;
+    *out_has_cutoff=cut.has_cutoff;
+    *out_cutoff=cut.cutoff_hus;
+    return true;
+#else
     if(out_adv_overlap)*out_adv_overlap=false;
     uintptr_t w=*(volatile uintptr_t *)(sch_arb_env+0u);
     bool acl_deferred_one=false;
@@ -201,18 +218,9 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
             } else if(lead<3500u || lead>=C3_ISO_SCHED_WRAP/2u) {
                 atomic_fetch_add_explicit(&diag_acl_close,1u,memory_order_relaxed);
             } else {
-#if C3_CIS_RE_RT_SCHED
-                if(c3_rt_sched_node_is_deferrable_acl(w)) {
-                    acl_deferred_one=true;
-                    w=*(volatile uintptr_t *)w;
-                    continue;
-                }
-                atomic_fetch_add_explicit(&diag_acl_nondef,1u,memory_order_relaxed);
-#else
                 acl_deferred_one=true;
                 w=*(volatile uintptr_t *)w;
                 continue;
-#endif
             }
         }
         const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>1400u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:1400u;
@@ -229,6 +237,7 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
     *out_has_cutoff=false;
     *out_cutoff=0u;
     return true;
+#endif
 }
 static bool standalone_load_and_fit(uint64_t now,const c3_iso_sched_request_t *reqs,unsigned count,
     bool has_cutoff,uint64_t cutoff,uint32_t min_lead)
@@ -290,6 +299,10 @@ static void stream_poll(void)
         atomic_fetch_add_explicit(&diag_wait_close,1u,memory_order_relaxed);
         ok=false;
     }
+    /* Snapshot complete; run request generation and workspace planning outside
+     * the global critical section. standalone_commit_locked() re-validates the
+     * live arbiter window under MSTATUS_MIE=0 before submitting any node. */
+    portEXIT_CRITICAL(&mux);
     if(ok)atomic_fetch_add(&stream_stage[0],1u);
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
     if(ok)atomic_fetch_add(&stream_stage[1],1u);
@@ -394,7 +407,6 @@ static void stream_poll(void)
         atomic_fetch_add(&stream_fits,1u);
         c3_acl_controller_noop_try_standalone(&stream_model,used_acl_defer);
     }
-    portEXIT_CRITICAL(&mux);
 }
 #else
 static void stream_poll(void)
