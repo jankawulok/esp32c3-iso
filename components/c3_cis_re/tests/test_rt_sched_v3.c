@@ -253,6 +253,31 @@ int main(void)
     c3_rt_sched_test_prog_end_isr();
     assert(!c3_rt_sched_state()->fault);
 
+    /* ADV with flexible shift must not splice into Gap #1 of c0_pair. */
+    reset_hw(&io);
+    adv[1] = 110u;
+    adv[2] = 0u;
+    adv[4] = 1800u;
+    adv[5] = (200u << 16) | (1u << 14) | (4u << 4);
+    assert(c3_rt_sched_insert((uintptr_t)adv) == 0u);
+    bis[1] = 110u;
+    bis[2] = 0u;
+    bis[4] = 2000u;
+    bis[5] = 250u << 16;
+    bis2[1] = 121u;
+    bis2[2] = 313u;
+    bis2[4] = 2000u;
+    bis2[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis2) == 0u);
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    c3_rt_sched_test_arb_sw_isr();
+    assert(!c3_rt_sched_state()->fault);
+    assert(bis[0] == c3_rt_sched_test_track(bis2));
+    assert(adv[1] > bis2[1]);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)bis2, 0u) == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)adv, 0u) == 0u);
+
     /* Reentrant insert from sw_isr cancel callback preserves unrelated canceled nodes. */
     reset_hw(&io);
     s_cancel_count = 0u;

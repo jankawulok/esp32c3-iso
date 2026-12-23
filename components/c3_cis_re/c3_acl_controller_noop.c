@@ -393,7 +393,7 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
             live_wait=*(volatile uintptr_t *)live_wait;
             continue;
         }
-        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
+        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>1400u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:1400u;
         guarded_hus=wait_start>=wait_guard
             ?wait_start-wait_guard
             :C3_ISO_SCHED_WRAP-(wait_guard-wait_start);
@@ -415,7 +415,7 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
             }
         }
     }
-    const uint32_t entry_lead=3250u+80u*(model->count>0u?(model->count-1u):0u);
+    const uint32_t entry_lead=3100u+50u*(model->count>0u?(model->count-1u):0u);
     for(unsigned i=0u;i<model->count && live_ok;++i) {
         uint64_t st=model->entries[i].request.start_hus;
         uint64_t lead=st>=now_live?st-now_live:C3_ISO_SCHED_WRAP-(now_live-st);
@@ -438,7 +438,7 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
         const bool any_committed=
             atomic_load_explicit(&called_mask,memory_order_relaxed)!=0u ||
             atomic_load_explicit(&accepted_mask,memory_order_relaxed)!=0u;
-        const uint32_t min_lead=any_committed?2900u:3075u;
+        const uint32_t min_lead=any_committed?2900u:3000u;
         if(lead<min_lead || lead>=C3_ISO_SCHED_WRAP/2u) {
             bool unpublished=!any_committed && c3_acl_controller_rx_unpublished();
             for(unsigned j=0;j<NOOP_SLOTS && unpublished;++j) {

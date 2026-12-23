@@ -651,9 +651,9 @@ update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
     } else if (conn_itvl <= 16u) {
         c3_rt_sched_set_acl_defer_max(4u);
     } else if (conn_itvl <= 48u) {
-        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 7u : 4u);
+        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
     } else {
-        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 7u : 4u);
+        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
     }
 }
 #endif
@@ -740,6 +740,19 @@ drain_gap_logs(void)
                      pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
                      pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
         }
+#if C3_CIS_RE_RT_SCHED
+        c3_rt_sched_air_diag_t ad;
+        c3_rt_sched_get_air_diag(&ad, true);
+        ESP_LOGW(TAG, "AIR kind=%u acl_ins=%" PRIu32 " node=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
+                 " desc=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
+                 " acl_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")"
+                 " bis_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")",
+                 (unsigned)e->kind, ad.acl_ins_count,
+                 ad.acl_node_dur_min_hus, ad.acl_node_dur_max_hus, ad.acl_node_dur_last_hus,
+                 ad.acl_desc_dur_min_hus, ad.acl_desc_dur_max_hus, ad.acl_desc_dur_last_hus,
+                 ad.acl_air_min_hus, ad.acl_air_max_hus, ad.acl_air_last_hus, ad.acl_ends,
+                 ad.bis_air_min_hus, ad.bis_air_max_hus, ad.bis_air_last_hus, ad.bis_ends);
+#endif
         ++t;
         atomic_store_explicit(&s_gap_log_tail, t, memory_order_release);
     }
@@ -756,18 +769,18 @@ request_acl_conn_update(uint16_t handle)
     struct ble_gap_conn_desc desc;
 #if C3_CIS_RE_STANDALONE_STREAM
     if (ble_gap_conn_find(handle, &desc) == 0 &&
-        (desc.supervision_timeout < 400u || desc.conn_itvl < 80u ||
-         desc.conn_itvl > 160u || desc.conn_latency != 0u)) {
+        (desc.supervision_timeout < 400u || desc.conn_itvl < 36u ||
+         desc.conn_itvl > 80u || desc.conn_latency != 0u)) {
         struct ble_gap_upd_params params = {
-            .itvl_min = 99u,
-            .itvl_max = 115u,
+            .itvl_min = 43u,
+            .itvl_max = 59u,
             .latency = 0u,
             .supervision_timeout = desc.supervision_timeout < 500u ? 500u : desc.supervision_timeout,
             .min_ce_len = 0u,
             .max_ce_len = 0u,
         };
         int rc = ble_gap_update_params(handle, &params);
-        ESP_LOGI(TAG, "request ACL interval=99..115*1.25ms latency=0 timeout=%u*10ms; rc=%d",
+        ESP_LOGI(TAG, "request ACL interval=43..59*1.25ms latency=0 timeout=%u*10ms; rc=%d",
             params.supervision_timeout, rc);
         if (rc != 0) {
             ESP_LOGW(TAG, "request ACL update rc=%d", rc);
@@ -1244,6 +1257,17 @@ static void console_status_cb(void)
         " aclose=%" PRIu32 " anondef=%" PRIu32 " astreak=%" PRIu32 " fail=%" PRIu32 "\n",
         pdiag[0], pdiag[1], pdiag[2], pdiag[3], pdiag[8],
         pdiag[4], pdiag[5], pdiag[6], pdiag[7]);
+#if C3_CIS_RE_RT_SCHED
+    c3_rt_sched_air_diag_t ad;
+    c3_rt_sched_get_air_diag(&ad, false);
+    ble_console_printf(
+        "[AIR] ins=%" PRIu32 " node=%" PRIu32 "..%" PRIu32 " desc=%" PRIu32 "..%" PRIu32
+        " acl=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ") bis=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")\n",
+        ad.acl_ins_count, ad.acl_node_dur_min_hus, ad.acl_node_dur_max_hus,
+        ad.acl_desc_dur_min_hus, ad.acl_desc_dur_max_hus,
+        ad.acl_air_min_hus, ad.acl_air_max_hus, ad.acl_ends,
+        ad.bis_air_min_hus, ad.bis_air_max_hus, ad.bis_ends);
+#endif
     ble_console_printf(
         "[STAT] rx_ev=%" PRIu32 " good=%" PRIu32 "/%" PRIu32 " miss=%" PRIu32 "/%" PRIu32
         " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32 " rt_max=%" PRIu32
@@ -1455,10 +1479,10 @@ static void controller_source_task(void *arg)
                     ++conn_ticks;
                 }
 #if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
-                if (conn_ticks == 2u) {
+                if (conn_ticks == 4u) {
                     struct ble_gap_conn_desc est_desc;
                     if (ble_gap_conn_find(h, &est_desc) == 0 && est_desc.conn_itvl <= 16u) {
-                        c3_rt_sched_set_acl_defer_max(7u);
+                        c3_rt_sched_set_acl_defer_max(6u);
                     }
                 }
 #endif
@@ -1467,7 +1491,7 @@ static void controller_source_task(void *arg)
                     bool itvl_ok = false;
                     if (ble_gap_conn_find(h, &desc) == 0) {
                         itvl_ok = C3_CIS_RE_STANDALONE_STREAM
-                            ? (desc.conn_itvl >= 80u && desc.conn_itvl <= 160u && desc.conn_latency == 0u && desc.supervision_timeout >= 400u)
+                            ? (desc.conn_itvl >= 36u && desc.conn_itvl <= 80u && desc.conn_latency == 0u && desc.supervision_timeout >= 400u)
                             : (desc.conn_itvl >= 48u);
                     }
                 if (itvl_ok) {

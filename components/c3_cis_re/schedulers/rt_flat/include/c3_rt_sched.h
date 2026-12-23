@@ -46,6 +46,26 @@ typedef struct {
     uint8_t fault;
 } c3_rt_sched_stats_t;
 
+typedef struct {
+    uint32_t acl_ins_count;
+    uint32_t acl_node_dur_min_hus;
+    uint32_t acl_node_dur_max_hus;
+    uint32_t acl_node_dur_last_hus;
+    uint32_t acl_desc_dur_min_hus;
+    uint32_t acl_desc_dur_max_hus;
+    uint32_t acl_desc_dur_last_hus;
+    uint32_t acl_ends;
+    uint32_t acl_air_min_hus;
+    uint32_t acl_air_max_hus;
+    uint32_t acl_air_last_hus;
+    uint32_t bis_ends;
+    uint32_t bis_air_min_hus;
+    uint32_t bis_air_max_hus;
+    uint32_t bis_air_last_hus;
+} c3_rt_sched_air_diag_t;
+
+void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset);
+
 bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
                           c3_rt_finish_end_fn_t finish_end);
 bool c3_rt_sched_retire(c3_rt_sched_stats_t *out);

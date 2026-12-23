@@ -567,7 +567,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 #elif C3_CIS_RE_ACL_STREAM_RECOVERY
     c3_bis_plan_t candidates[2];uint8_t copy;
     uint32_t rec_lead=C3_CIS_RE_ACL_STREAM_PAIR_REPEAT?C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS:
-        (C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?4300u:6500u):
+        (C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?3950u:6500u):
             (C3_CIS_RE_ACL_STREAM_EARLY_END?5000u:6000u));
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_ACL_STREAM_EARLY_END
     uint32_t rec_dur=C3_RMT_REC_COPY_DURATION_HUS;
@@ -583,7 +583,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     bool picked=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_RT_SCHED && !C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
     if(cand_count==2u && c3_bis_plan_select_receive(&source_info,candidates,2u,now,
-           3900u,have_previous,previous_payload,&owner_plan,&copy) &&
+           3700u,have_previous,previous_payload,&owner_plan,&copy) &&
        (owner_plan.bis_index==2u || copy>0u)) {
         picked=true;
     }
@@ -601,9 +601,9 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     owner_plan=source_plan;
 #endif
 #if !C3_CIS_RE_ACL_STREAM_RECOVERY
-    uint32_t adv_lead=C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?4800u:7000u):
+    uint32_t adv_lead=C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?3800u:7000u):
         (C3_CIS_RE_ACL_STREAM_EARLY_END?5500u:6500u);
-    uint32_t min_lead=C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?4300u:6500u):
+    uint32_t min_lead=C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?3400u:6500u):
         (C3_CIS_RE_ACL_STREAM_EARLY_END?5000u:6000u);
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_ACL_STREAM_EARLY_END
     uint32_t req_dur=C3_RMT_REC_COPY_DURATION_HUS;

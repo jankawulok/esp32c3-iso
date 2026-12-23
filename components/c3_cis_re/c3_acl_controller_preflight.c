@@ -215,7 +215,7 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
 #endif
             }
         }
-        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>2600u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:2600u;
+        const uint32_t wait_guard=(C3_CIS_RE_ACL_STREAM_SETUP_HUS>1400u)?C3_CIS_RE_ACL_STREAM_SETUP_HUS:1400u;
         uint64_t guarded=wait_start>=wait_guard
             ?wait_start-wait_guard
             :C3_ISO_SCHED_WRAP-(wait_guard-wait_start);
@@ -297,7 +297,7 @@ static void stream_poll(void)
     if(selected)atomic_fetch_add(&request_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
     if(++stream_generation==0u)++stream_generation;
     if(ok) {
-        const uint32_t min_lead=3075u;
+        const uint32_t min_lead=3000u;
         bool admit=false,used_primary_only=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY
         if(stream_request.copy==0u) {
@@ -313,8 +313,10 @@ static void stream_poll(void)
                 for(unsigned si=first_slice;si<2u && !admit;++si) {
                     admit=standalone_load_and_fit(now,stream_rec_batch,slices[si],has_cutoff,cutoff,min_lead);
                 }
-                for(unsigned si=first_slice;si<2u && !admit;++si) {
-                    admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[si],min_lead,
+                if(!admit) {
+                    c3_iso_sched_request_t c0_pair[2]={stream_rec_batch[0],stream_rec_batch[3]};
+                    c0_pair[1].token=2u;
+                    admit=standalone_try_defer_fit(now,has_cutoff,c0_pair,2u,min_lead,
                         &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
                 }
                 if(!admit) {

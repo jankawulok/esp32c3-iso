@@ -85,7 +85,8 @@ static inline uintptr_t rt_ptr(uint32_t u)
 
 #define RT_COARSE_MASK 0x0fffffffu
 #define RT_BIS_NATIVE_PRIO 250u
-#define RT_BIS_NATIVE_GUARD_HUS 2600u
+#define RT_BIS_NATIVE_GUARD_HUS 1400u
+#define RT_BIS_OPP_GUARD_HUS 2600u
 
 #if C3_SCHED_V3
 #if defined(ESP_PLATFORM)
@@ -175,18 +176,51 @@ static RT_DRAM uint16_t retained_mask;
 static RT_DRAM uint16_t finishing_mask;
 static RT_DRAM uint16_t bis_programs;
 static RT_DRAM uint32_t bis_prog_node;
+static RT_DRAM uint8_t retained_fam[16];
+static RT_DRAM c3_rt_sched_air_diag_t g_air_diag;
+
+static void RT_IRAM rt_air_diag_reset(void)
+{
+    memset(&g_air_diag, 0, sizeof g_air_diag);
+    g_air_diag.acl_node_dur_min_hus = UINT32_MAX;
+    g_air_diag.acl_desc_dur_min_hus = UINT32_MAX;
+    g_air_diag.acl_air_min_hus = UINT32_MAX;
+    g_air_diag.bis_air_min_hus = UINT32_MAX;
+}
+#endif
+
+#if C3_SCHED_V3
+static inline __attribute__((always_inline)) c3_rt_family_t rt_sched_family(uintptr_t elt)
+{
+    uintptr_t rbase = (uintptr_t)retained;
+    if (elt >= rbase && elt < rbase + sizeof(retained)) {
+        return (c3_rt_family_t)(*(const uint32_t *)elt);
+    }
+    return rt_family(elt);
+}
 #endif
 
 static inline __attribute__((always_inline)) bool rt_is_bis_node(uintptr_t elt)
 {
 #if C3_SCHED_V3
-    uintptr_t rbase = (uintptr_t)retained;
-    if (elt >= rbase && elt < rbase + sizeof(retained)) {
-        return (*(const uint32_t *)elt) != 0u;
-    }
-    return rt_family(elt) == C3_RT_BIS;
+    return rt_sched_family(elt) == C3_RT_BIS;
 #else
     return NODE_PRIO(elt) == RT_BIS_NATIVE_PRIO;
+#endif
+}
+
+static inline __attribute__((always_inline)) uint32_t rt_bis_guard_after(uintptr_t first, uintptr_t second)
+{
+#if C3_SCHED_V3
+    c3_rt_family_t fa = rt_sched_family(first), fb = rt_sched_family(second);
+    if ((fa == C3_RT_BIS) == (fb == C3_RT_BIS)) return 0u;
+    /* BIS finishes within NODE_DUR (<=1750 hus), so 1400 hus after BIS is safe
+     * and lets ADV start immediately in Gap #2. Opportunistic nodes (ADV/SCAN)
+     * can overrun NODE_DUR and need 2600 hus before BIS to avoid PREP_LATE. */
+    if (fa == C3_RT_BIS || fa == C3_RT_ACL) return RT_BIS_NATIVE_GUARD_HUS;
+    return RT_BIS_OPP_GUARD_HUS;
+#else
+    return (rt_is_bis_node(first) != rt_is_bis_node(second)) ? RT_BIS_NATIVE_GUARD_HUS : 0u;
 #endif
 }
 
@@ -359,11 +393,8 @@ static inline __attribute__((always_inline)) uint32_t rt_conflict(uintptr_t a, u
 
 static inline __attribute__((always_inline)) uint32_t rt_conflict_sched(uintptr_t a, uintptr_t b)
 {
-    uint32_t ad = NODE_DUR(a), bd = NODE_DUR(b);
-    if (rt_is_bis_node(a) != rt_is_bis_node(b)) {
-        ad += RT_BIS_NATIVE_GUARD_HUS;
-        bd += RT_BIS_NATIVE_GUARD_HUS;
-    }
+    uint32_t ad = NODE_DUR(a) + rt_bis_guard_after(a, b);
+    uint32_t bd = NODE_DUR(b) + rt_bis_guard_after(b, a);
     return rt_conflict_dur(a, ad, b, bd);
 }
 
@@ -434,9 +465,7 @@ static void RT_IRAM rt_shift_after_sched(uintptr_t elt, uintptr_t b)
 {
     uint32_t rf = NODE_FINE(elt);
     uint32_t bc = NODE_COARSE(b), bf = NODE_FINE(b), bd = NODE_DUR(b);
-    if (rt_is_bis_node(elt) != rt_is_bis_node(b)) {
-        bd += RT_BIS_NATIVE_GUARD_HUS;
-    }
+    bd += rt_bis_guard_after(b, elt);
     uint32_t end_fine = bf + bd;
     uint32_t q;
     if (end_fine < 2500u) {
@@ -624,6 +653,8 @@ static void RT_IRAM rt_arb_init(uint32_t reset)
     bis_prog_node = 0u;
     g_rt_sched.acl_skip_streak = 0u;
     g_rt_sched.acl_defer_max = 1u;
+    memset(retained_fam, 0, sizeof retained_fam);
+    rt_air_diag_reset();
 #endif
     rt_unlock(saved);
 }
@@ -650,6 +681,13 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
     if (family == C3_RT_UNKNOWN || g_rt_sched.fault) {
         rt_unlock(saved);
         return 1u;
+    }
+    if (family == C3_RT_ACL) {
+        uint32_t d = NODE_DUR(elt);
+        ++g_air_diag.acl_ins_count;
+        if (d < g_air_diag.acl_node_dur_min_hus) g_air_diag.acl_node_dur_min_hus = d;
+        if (d > g_air_diag.acl_node_dur_max_hus) g_air_diag.acl_node_dur_max_hus = d;
+        g_air_diag.acl_node_dur_last_hus = d;
     }
 #endif
 #if C3_SCHED_AUDIT
@@ -1108,9 +1146,17 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
         g_rt_sched.fault = 1u;
         return false;
     }
-    bool is_bis = (rt_family(node) == C3_RT_BIS);
+    c3_rt_family_t p_fam = rt_family(node);
+    bool is_bis = (p_fam == C3_RT_BIS);
     uintptr_t saved = (uintptr_t)retained[prod];
-    retained[prod][0] = is_bis ? 1u : 0u;
+    retained_fam[prod] = (uint8_t)p_fam;
+    if (p_fam == C3_RT_ACL) {
+        uint32_t dd = desc[3];
+        if (dd < g_air_diag.acl_desc_dur_min_hus) g_air_diag.acl_desc_dur_min_hus = dd;
+        if (dd > g_air_diag.acl_desc_dur_max_hus) g_air_diag.acl_desc_dur_max_hus = dd;
+        g_air_diag.acl_desc_dur_last_hus = dd;
+    }
+    retained[prod][0] = (uint32_t)p_fam;
     NODE_COARSE(saved) = desc[1];
     NODE_FINE(saved) = desc[2];
     NODE_DUR(saved) = desc[3] > NODE_DUR(node) ? desc[3] : NODE_DUR(node);
@@ -1186,6 +1232,32 @@ static void RT_IRAM rt_prog_end_isr(void)
         rt_unlock(saved);
         return;
     }
+    uint8_t efam = retained_fam[slot];
+    if (efam == C3_RT_ACL || efam == C3_RT_BIS) {
+        uint32_t end_c = 0u, end_f = 0u;
+        rt_time_get(&end_c, &end_f);
+        uintptr_t rs = (uintptr_t)retained[slot];
+        uint32_t sc = NODE_COARSE(rs), sf = NODE_FINE(rs);
+        int32_t dc = (int32_t)(((end_c - sc) & RT_COARSE_MASK) << 4) >> 4;
+        if (dc >= -4 && dc <= 20000) {
+            int32_t el = dc * 625 + (int32_t)end_f - (int32_t)sf;
+            if (el > 0) {
+                uint32_t elu = (uint32_t)el;
+                if (efam == C3_RT_ACL) {
+                    ++g_air_diag.acl_ends;
+                    if (elu < g_air_diag.acl_air_min_hus) g_air_diag.acl_air_min_hus = elu;
+                    if (elu > g_air_diag.acl_air_max_hus) g_air_diag.acl_air_max_hus = elu;
+                    g_air_diag.acl_air_last_hus = elu;
+                } else {
+                    ++g_air_diag.bis_ends;
+                    if (elu < g_air_diag.bis_air_min_hus) g_air_diag.bis_air_min_hus = elu;
+                    if (elu > g_air_diag.bis_air_max_hus) g_air_diag.bis_air_max_hus = elu;
+                    g_air_diag.bis_air_last_hus = elu;
+                }
+            }
+        }
+    }
+    retained_fam[slot] = 0u;
     bis_programs &= ~bit;
     if (!bis_programs) bis_prog_node = 0u;
     retained_mask &= ~bit;
@@ -1319,6 +1391,26 @@ bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)
 #endif
 }
 
+void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset)
+{
+    if (!out) return;
+#if C3_SCHED_V3
+    unsigned saved = rt_lock();
+    *out = g_air_diag;
+    if (out->acl_node_dur_min_hus == UINT32_MAX) out->acl_node_dur_min_hus = 0u;
+    if (out->acl_desc_dur_min_hus == UINT32_MAX) out->acl_desc_dur_min_hus = 0u;
+    if (out->acl_air_min_hus == UINT32_MAX) out->acl_air_min_hus = 0u;
+    if (out->bis_air_min_hus == UINT32_MAX) out->bis_air_min_hus = 0u;
+    if (reset) {
+        rt_air_diag_reset();
+    }
+    rt_unlock(saved);
+#else
+    (void)reset;
+    memset(out, 0, sizeof *out);
+#endif
+}
+
 uint32_t RT_IRAM c3_rt_sched_insert(uintptr_t elt)
 {
     return rt_arb_insert(rt_u32(elt));
@@ -1444,6 +1536,8 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
         memset(&g_rt_sched, 0, sizeof g_rt_sched);
 #if C3_SCHED_V3
         memset(retained, 0, sizeof retained);
+        memset(retained_fam, 0, sizeof retained_fam);
+        rt_air_diag_reset();
         retained_mask = 0u;
         finishing_mask = 0u;
         bis_programs = 0u;
@@ -1555,6 +1649,8 @@ void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
     memset(&g_rt_sched, 0, sizeof g_rt_sched);
 #if C3_SCHED_V3
     retained_mask = finishing_mask = bis_programs = 0;
+    memset(retained_fam, 0, sizeof retained_fam);
+    rt_air_diag_reset();
 #endif
     s_host_ptr_count = 0u;
     g_test_io = io;
