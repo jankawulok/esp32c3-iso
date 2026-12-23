@@ -1,5 +1,18 @@
 # Status and remaining work
 
+## BIS Broadcaster RF foundation (`FORMAT=28` TX + `BIGInfo` ACAD) & RE docs (2026-12-23)
+
+- **Status: host-verified & C3-compiled, silicon Gates #1–#5 pending board attachment** — no ESP32-C3 board was attached during this pass (only the Zephyr `"Mac BIS Broadcast"` dongle was connected), so live RF testing is not yet executed.
+- **Implemented (default-OFF `C3_CIS_RE_BIS_BROADCASTER_RF`)**:
+  - **BIGInfo encoder & offset math** ([`c3_biginfo.h`](../components/c3_cis_re/include/c3_biginfo.h), [`c3_biginfo.c`](../components/c3_cis_re/c3_biginfo.c)): added `c3_biginfo_encode()`, `c3_biginfo_encode_ad()`, and `c3_biginfo_compute_offset()` (28-bit half-slot wraparound, `>= 2 HS` minimum offset, 30/300 µs units, 39-bit `payload_count` advancement).
+  - **Dynamic `BIGInfo` ACAD hook (`IP+0x798`)** ([`c3_per_adv_biginfo.h`](../components/c3_cis_re/include/c3_per_adv_biginfo.h), [`c3_per_adv_biginfo.c`](../components/c3_cis_re/c3_per_adv_biginfo.c)): pins stock `r_ip_funcs_ro[0x798 / 4]` trampoline `0x40001b7c` (`__call_r_lld_per_adv_evt_start_chm_upd`), writes `BIGInfo` at `ext_hdr_buf + env[89] + (chm_upd_ind ? 9 : 0)` (hardware synthesizes `ExtHdrFlags` from `TXDESC+6[15:8]`), enforces `TXAELENGTH <= 63` / `TXADVLEN <= 255` with graceful deferral for encrypted+ChMap (`70 > 63`), and updates `env+16` / `CS+32` idempotently.
+  - **V3 scheduler `C3_RT_PER_ADV` & BIS TX hooks** ([`c3_rt_sched.h`](../components/c3_cis_re/schedulers/rt_flat/include/c3_rt_sched.h), [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c)): added `C3_RT_PER_ADV` (`lld_per_adv_env`, `0x2e0/0x2e4/0x2ec`) and `c3_rt_sched_set_bis_tx_hooks()`.
+  - **`FORMAT=28` TX engine & broadcaster RF ops** ([`c3_bis_tx_driver.h`](../components/c3_cis_re/include/c3_bis_tx_driver.h), [`c3_bis_tx_driver.c`](../components/c3_cis_re/c3_bis_tx_driver.c), [`c3_native_iso_broadcaster.h`](../components/c3_cis_re/include/c3_native_iso_broadcaster.h), [`c3_native_iso_broadcaster.c`](../components/c3_cis_re/c3_native_iso_broadcaster.c)): 1-BIS/2-BIS ping-pong staging, CSA#2 channels, empty PDU fallback, `TXDONE` tracking, lock-free completion ring feeding `esp_ble_iso_chan_get_tx_sync()`, explicit `WHIT_DSB=0` / `RFTESTCNTL=0` hygiene, and Phase 1 bench gate entry points (`c3_bis_tx_bench_gate1..5`).
+  - **Static RE documentation**: added [`c3_ble_controller_handbook.md`](reverse_engineering/c3_ble_controller_handbook.md), [`bis_tx_and_per_adv_re.md`](reverse_engineering/bis_tx_and_per_adv_re.md) (updated with verified `env[89]` and `0x40001b7c` corrections), [`ble_phy_802154_feasibility.md`](reverse_engineering/ble_phy_802154_feasibility.md), and [`ble_phy_802154_long_frames_and_raw_demod.md`](reverse_engineering/ble_phy_802154_long_frames_and_raw_demod.md).
+- **What remains open**:
+  - Execute Phase 1 silicon Gates #1–#5 on attached ESP32-C3 rev v0.4 (`single-shot FORMAT=28 TX`, header byte 0 bits `[7:4]`, whitening + custom AA/CRCInit, non-zero `act_id` isolation, live `BIGInfo` ACAD decode) and run a C3-to-C3 broadcast soak test.
+  - [Validation details](validation.md#bis-broadcaster-rf-foundation-format28--biginfo-acad-2026-12-23)
+
 ## BIS player — `on_foreign_idle` wake, `defer=6`, and `PLC_BURST` attribution (2026-12-23)
 
 - **Status: further reduced, NOT completely eliminated yet** — across `4/4` BLE console connects (`reason=531`, `fault=0/0`, `hw_u=0`, `sw_u=0`, `eof_late=0`, `drop=0`, `restarts=0`), `frames=6000` dropped to **`PLC=8/8` (`16` total, `99.73%` clean)** with `late=0/0` and `miss_all=0/0` through 3 connects (`1/0` at #4, `6935` frames) and live `rt_max` watermarks of `20 / 50 / 94 µs` (`insert/start/end`).

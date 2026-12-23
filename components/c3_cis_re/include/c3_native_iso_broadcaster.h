@@ -44,4 +44,15 @@ esp_err_t c3_native_iso_broadcaster_tx_complete(esp_ble_iso_chan_t *chan,
 bool c3_native_iso_broadcaster_get_security(bool *encrypted,
                                             uint8_t bcode[ESP_BLE_ISO_BROADCAST_CODE_SIZE]);
 
+typedef struct {
+    esp_err_t (*on_big_create)(uint8_t adv_handle,
+                               const esp_ble_iso_big_create_param_t *param,
+                               esp_ble_iso_chan_t *const *chans,
+                               uint8_t num_bis);
+    void (*on_big_terminate)(void);
+    void (*on_sdu_queued)(uint8_t bis_idx);
+} c3_native_iso_broadcaster_rf_ops_t;
+
+void c3_native_iso_broadcaster_set_rf_ops(const c3_native_iso_broadcaster_rf_ops_t *ops);
+
 void c3_native_iso_broadcaster_reset_all(void);

@@ -493,4 +493,12 @@ config C3_CIS_RE_PERIODIC_SCAN_DUP_FILTER
         A/B diagnostic for whether extended-scan duplicate filtering affects
         periodic-sync acquisition or report cadence on this controller.
 
+config C3_CIS_RE_BIS_BROADCASTER_RF
+    bool "Experimental ESP32-C3 BIS Broadcaster RF TX backend"
+    default n
+    help
+        Enables the FORMAT=28 TXTEST BIS subevent driver and dynamic BIGInfo
+        ACAD injection hook (IP+0x798) for stock NimBLE Periodic Advertising.
+        Requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND at CMake level.
+
 endmenu

@@ -1,5 +1,18 @@
 # Packaging validation
 
+## BIS Broadcaster RF foundation (`FORMAT=28` + `BIGInfo` ACAD) (2026-12-23)
+
+- **Host & API gates**:
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py`: **PASS** (`Receiver host gate: PASS (radio not tested)`, including new `biginfo_acad`, `bis_tx_driver`, and `C3_RT_PER_ADV`/BIS TX cases in `rt_sched_v3`).
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_iso_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`21/21 functional, 21 definitions; source check only`).
+- **ESP32-C3 build matrix & broadcaster-RF audits**:
+  - `python3 tools/check_examples_build.py`: **PASS** (`9/9` ESP32-C3 example targets built cleanly: `auracast_speaker_mono`, `auracast_speaker_dual`, `auracast_speaker_sched`, `auracast_speaker_v3`, `auracast_speaker_payload`, `bis_player_v3`, `bis_player_continuous`, `iso_receiver_default`, `iso_receiver_bap`).
+  - `examples/bis_player` with `-DC3_BIS_PLAYER_SCHED_V3=ON -DC3_CIS_RE_BIS_BROADCASTER_RF=ON` (temp dir, artifacts outside Git): compiled and linked cleanly (ELF SHA-256 `bad2a6676703bcb46b1fbf51ab001c327d21092fb976c40edabfca93469d4d9e`).
+    - `audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`: **PASS** (`Direct scheduler transfers {'app': 2, 'rom': 39}`, zero unapproved app transfers).
+    - `check_scheduler_rt_closure.py`: all 5 linked V3 scheduler roots (`rt_arb_insert`, `rt_arb_event_start_isr`, `rt_prog_end_isr`, `rt_prog_skip_isr`, `c3_rt_sched_standalone_cutoff`) passed with zero flash placement leaks (`23` ELF functions / `6,822` B; `rom_targets`: `__call_r_rwip_timer_hus_set`, `__call_r_rwip_time_get`, `__call_r_rwip_sw_int_req`). The 3 broadcaster-specific roots (`c3_per_adv_biginfo_stamp`, `c3_bis_tx_engine_on_end`, `c3_bis_tx_engine_on_skip`) were GC'd as absent because `examples/bis_player` does not yet call them.
+- **Static RE corrections applied**: Verified against `esp32c3_rev3_rom.elf` (`r_lld_per_adv_ext_pkt_prepare` `0x4002227a..0x400225d0`) and `c3_bis_player.elf` that `ext_hdr_buf` does not store `ExtHdrFlags` (hardware synthesizes it from `TXDESC+6[15:8]`; write ACAD at `env[89] + (chm_upd_ind ? 9 : 0)`) and that `r_ip_funcs_ro[0x798 / 4]` holds jump trampoline `0x40001b7c` (not `0x40022a24`).
+- **Pending silicon verification**: Phase 1 Gates #1–#5 and live C3-to-C3 broadcast soak were **not executed** because no ESP32-C3 board was attached (only the Zephyr `"Mac BIS Broadcast"` dongle was connected).
+
 ## BIS player — per-burst attribution, `on_foreign_idle` wake & `defer=6` bench (2026-12-23)
 
 - **Bench & image**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1301`, MAC `3c:84:27:af:3d:e8`), `examples/bis_player` built with `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON` (`c3_bis_player.bin` `0x97890` B / `41%` free, ELF SHA-256 `48a81e2ed1a9740ab1e9fc7b7bee38bcb71dc9edd738ea05cb22ab9fb891727f`, artifacts outside Git), 4 × 12 s macOS CoreBluetooth `bleak` connects (`2 s` gap).

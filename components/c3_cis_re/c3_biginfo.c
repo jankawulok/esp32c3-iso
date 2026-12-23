@@ -1,7 +1,17 @@
 #include "c3_biginfo.h"
+#include <string.h>
+#if defined(ESP_PLATFORM) && defined(__riscv)
+#include "esp_attr.h"
+#define C3_BIGINFO_IRAM IRAM_ATTR
+#else
+#define C3_BIGINFO_IRAM
+#endif
 
-bool c3_biginfo_radio_parameters(uint32_t seed, uint16_t base_crc, uint8_t number,
-                                uint32_t *access_address, uint32_t *crc_init)
+#define C3_BIGINFO_HS_MASK 0x0fffffffu
+#define C3_BIGINFO_PCNT_MASK ((UINT64_C(1) << 39) - 1u)
+
+bool C3_BIGINFO_IRAM c3_biginfo_radio_parameters(uint32_t seed, uint16_t base_crc, uint8_t number,
+                                                 uint32_t *access_address, uint32_t *crc_init)
 {
     if (number > 31u || access_address == NULL || crc_init == NULL) return false;
     /* Core Vol6 PartB2.1.2 diversifier, and3.1.1 CRC initialization. */
@@ -75,4 +85,110 @@ bool c3_biginfo_not_older(const c3_biginfo_t *previous,const c3_biginfo_t *next)
     return c3_biginfo_same_transport(previous,next) &&
         previous->payload_count<=mask && next->payload_count<=mask &&
         ((next->payload_count-previous->payload_count)&mask)<(UINT64_C(1)<<38);
+}
+
+static void C3_BIGINFO_IRAM put_bits(uint8_t *data, unsigned first, unsigned count, uint32_t value)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        if ((value >> i) & 1u) {
+            data[(first + i) / 8u] |= (uint8_t)(1u << ((first + i) % 8u));
+        }
+    }
+}
+
+c3_biginfo_result_t C3_BIGINFO_IRAM c3_biginfo_encode(const c3_biginfo_t *info,
+                                                      uint8_t out[33])
+{
+    if (info == NULL || out == NULL) return C3_BIGINFO_BAD_ARGUMENT;
+    if (info->offset >= 16384u || info->offset_units > 1u ||
+        info->iso_interval >= 4096u || info->num_bis > 31u ||
+        info->nse > 31u || info->bn > 7u ||
+        info->sub_interval_us >= (1u << 20) || info->pto > 15u ||
+        info->bis_spacing_us >= (1u << 20) || info->irc > 15u ||
+        info->sdu_interval_us >= (1u << 20) || info->max_sdu >= 4096u ||
+        (info->channel_map[4] & 0xe0u) != 0u ||
+        info->phy > 2u || info->framed > 1u ||
+        info->payload_count > C3_BIGINFO_PCNT_MASK) {
+        return C3_BIGINFO_BAD_ARGUMENT;
+    }
+
+    memset(out, 0, 33u);
+    put_bits(out, 0, 14, info->offset);
+    put_bits(out, 14, 1, info->offset_units);
+    put_bits(out, 15, 12, info->iso_interval);
+    put_bits(out, 27, 5, info->num_bis);
+    put_bits(out, 32, 5, info->nse);
+    put_bits(out, 37, 3, info->bn);
+    put_bits(out, 40, 20, info->sub_interval_us);
+    put_bits(out, 60, 4, info->pto);
+    put_bits(out, 64, 20, info->bis_spacing_us);
+    put_bits(out, 84, 4, info->irc);
+    out[11] = info->max_pdu;
+    out[12] = info->raw_octet12;
+    put_bits(out, 104, 32, info->seed_access_address);
+    put_bits(out, 136, 20, info->sdu_interval_us);
+    put_bits(out, 156, 12, info->max_sdu);
+    put_bits(out, 168, 16, info->base_crc_init);
+    for (unsigned i = 0; i < 4u; ++i) {
+        out[23u + i] = info->channel_map[i];
+    }
+    out[27] = (uint8_t)((info->channel_map[4] & 0x1fu) | ((info->phy & 0x07u) << 5));
+    put_bits(out, 224, 32, (uint32_t)(info->payload_count & 0xffffffffu));
+    put_bits(out, 256, 7, (uint32_t)((info->payload_count >> 32) & 0x7fu));
+    out[32] |= (uint8_t)((info->framed & 1u) << 7);
+    return C3_BIGINFO_OK;
+}
+
+c3_biginfo_result_t C3_BIGINFO_IRAM c3_biginfo_encode_ad(const c3_biginfo_t *info,
+                                                         uint8_t out[35])
+{
+    if (info == NULL || out == NULL) return C3_BIGINFO_BAD_ARGUMENT;
+    c3_biginfo_result_t rc = c3_biginfo_encode(info, out + 2);
+    if (rc != C3_BIGINFO_OK) return rc;
+    out[0] = 0x22u; /* Length: 1 byte AD Type + 33 bytes BIGInfo */
+    out[1] = 0x2cu; /* AD Type: BIGInfo */
+    return C3_BIGINFO_OK;
+}
+
+bool C3_BIGINFO_IRAM c3_biginfo_compute_offset(uint32_t pa_tx_hs,
+                                               uint32_t *big_anchor_hs,
+                                               uint64_t *payload_count,
+                                               uint16_t iso_interval_units,
+                                               uint16_t *out_offset,
+                                               uint8_t *out_units)
+{
+    if (!big_anchor_hs || !payload_count || !out_offset || !out_units ||
+        iso_interval_units == 0u || iso_interval_units >= 4096u) {
+        return false;
+    }
+    const uint32_t pa = pa_tx_hs & C3_BIGINFO_HS_MASK;
+    uint32_t anchor = *big_anchor_hs & C3_BIGINFO_HS_MASK;
+    uint64_t pcnt = *payload_count & C3_BIGINFO_PCNT_MASK;
+    const uint32_t iso_step_hs = (uint32_t)iso_interval_units * 4u;
+
+    /* Advance past pa_tx_hs + 2 HS (625 us > 600 us Core Spec minimum offset). */
+    uint32_t delta_hs = (anchor - pa) & C3_BIGINFO_HS_MASK;
+    for (unsigned step = 0u; step < 1024u && (delta_hs >= 0x08000000u || delta_hs < 2u); ++step) {
+        anchor = (anchor + iso_step_hs) & C3_BIGINFO_HS_MASK;
+        pcnt = (pcnt + 1u) & C3_BIGINFO_PCNT_MASK;
+        delta_hs = (anchor - pa) & C3_BIGINFO_HS_MASK;
+    }
+    if (delta_hs >= 0x08000000u || delta_hs < 2u) {
+        return false;
+    }
+
+    uint64_t delta_us = ((uint64_t)delta_hs * 625u) / 2u;
+    if (delta_us < 491460u) {
+        *out_units = 0u;
+        *out_offset = (uint16_t)(delta_us / 30u);
+    } else if (delta_us < 4915200u) {
+        *out_units = 1u;
+        *out_offset = (uint16_t)(delta_us / 300u);
+    } else {
+        return false;
+    }
+
+    *big_anchor_hs = anchor;
+    *payload_count = pcnt;
+    return true;
 }

@@ -1,6 +1,6 @@
 #include "c3_bis_channel.h"
 #include <stddef.h>
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) && defined(__riscv)
 #include "esp_attr.h"
 #define C3_CHANNEL_IRAM IRAM_ATTR
 #else

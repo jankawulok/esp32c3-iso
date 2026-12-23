@@ -20,6 +20,21 @@ typedef enum {
 } c3_biginfo_result_t;
 c3_biginfo_result_t c3_biginfo_decode(const uint8_t *data, size_t length,
                                     c3_biginfo_t *info);
+/* Exact inverse of c3_biginfo_decode for unencrypted 33-byte BIGInfo and
+ * 35-byte AD structure ([0x22, 0x2C, <33 B>]). IRAM-safe on ESP32-C3. */
+c3_biginfo_result_t c3_biginfo_encode(const c3_biginfo_t *info,
+                                      uint8_t out[33]);
+c3_biginfo_result_t c3_biginfo_encode_ad(const c3_biginfo_t *info,
+                                         uint8_t out[35]);
+/* Advance big_anchor_hs/payload_count by iso_interval_units (1.25 ms = 4 HS)
+ * until the next BIG anchor is at least 2 HS (625 us) ahead of pa_tx_hs on the
+ * 28-bit half-slot ring, then encode Core Spec BIG_Offset and Offset_Units. */
+bool c3_biginfo_compute_offset(uint32_t pa_tx_hs,
+                               uint32_t *big_anchor_hs,
+                               uint64_t *payload_count,
+                               uint16_t iso_interval_units,
+                               uint16_t *out_offset,
+                               uint8_t *out_units);
 /* BIS1..31; number0 is BIG control. Does not validate the seed AA constraints. */
 bool c3_biginfo_radio_parameters(uint32_t seed, uint16_t base_crc, uint8_t number,
                                 uint32_t *access_address, uint32_t *crc_init);

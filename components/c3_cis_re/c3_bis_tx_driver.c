@@ -1,0 +1,820 @@
+#include "c3_bis_tx_driver.h"
+#include "c3_native_iso_broadcaster.h"
+#include <string.h>
+
+#if defined(ESP_PLATFORM) && defined(__riscv)
+#include "sdkconfig.h"
+#include "c3_activity_guard.h"
+#include "c3_per_adv_biginfo.h"
+#include "c3_rt_sched.h"
+#include "c3_sync_probe.h"
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "riscv/csr.h"
+#define TX_IRAM IRAM_ATTR
+#define TX_DRAM DRAM_ATTR
+extern uintptr_t *r_ip_funcs_p;
+extern uintptr_t *r_plf_funcs_p;
+extern uint8_t sch_arb_env[], sch_prog_env[];
+#else
+#define TX_IRAM
+#define TX_DRAM
+#endif
+
+#define TX_HS_MASK   0x0fffffffu
+#define TX_PCNT_MASK ((UINT64_C(1) << 39) - 1u)
+#define TX_TOKEN_BASE 0x541100u
+
+uint8_t TX_IRAM c3_bis_tx_pdu_header(uint8_t llid, uint8_t cssn, uint8_t cstf)
+{
+    return (uint8_t)((llid & 0x03u) |
+                     ((cssn & 0x07u) << 2) |
+                     ((cstf & 0x01u) << 5));
+}
+
+uint32_t TX_IRAM c3_bis_tx_airtime_hus(uint8_t payload_len, uint8_t phy)
+{
+    /* 2M PHY (phy==1): preamble 2B + AA 4B + hdr 2B + payload + CRC 3B = (11+len) * 4 us * 2 hus/us.
+     * 1M PHY (phy==0): preamble 1B + AA 4B + hdr 2B + payload + CRC 3B = (10+len) * 8 us * 2 hus/us. */
+    if (phy == 1u) {
+        return (11u + (uint32_t)payload_len) * 8u;
+    }
+    return (10u + (uint32_t)payload_len) * 16u;
+}
+
+uint16_t TX_IRAM c3_bis_tx_txdesc_em_offset(uint8_t act_id)
+{
+    return (uint16_t)(C3_BIS_TX_TXDESC_EM_BASE +
+                      (uint16_t)act_id * C3_BIS_TX_TXDESC_PER_ACT * C3_BIS_TX_TXDESC_STRIDE);
+}
+
+uint16_t TX_IRAM c3_bis_tx_cs_em_offset(uint8_t act_id)
+{
+    return (uint16_t)(C3_BIS_TX_CS_EM_BASE + (uint16_t)act_id * C3_BIS_TX_CS_STRIDE);
+}
+
+void TX_IRAM c3_bis_tx_build_cs(uint16_t cs[C3_BIS_TX_CS_WORDS],
+                                uint8_t tx_phy,
+                                uint8_t ant_tx,
+                                uint8_t ant_rx,
+                                uint32_t access_address,
+                                uint32_t crc_init,
+                                uint8_t channel_idx,
+                                uint8_t tx_pwr_idx,
+                                uint16_t txdesc_em_off)
+{
+    memset(cs, 0, C3_BIS_TX_CS_WORDS * sizeof(uint16_t));
+    cs[0] = (uint16_t)(C3_BIS_TX_FORMAT_TXTEST |
+                       ((ant_tx & 1u) << 7) |
+                       ((ant_rx & 1u) << 6));
+    cs[2] = (uint16_t)(0x1000u | (tx_phy & 3u));
+    cs[6] = (uint16_t)(access_address & 0xffffu);
+    cs[7] = (uint16_t)((access_address >> 16) & 0xffffu);
+    cs[8] = (uint16_t)(crc_init & 0xffffu);
+    cs[9] = (uint16_t)((crc_init >> 16) & 0x00ffu);
+    cs[11] = (uint16_t)(channel_idx & 0x3fu);
+    cs[12] = (uint16_t)(tx_pwr_idx & 0x00ffu);
+    cs[14] = txdesc_em_off;
+    /* CS+68/+70/+72 (indices 34..36) and CS+74..78 (37..39) remain zeroed. */
+}
+
+void TX_IRAM c3_bis_tx_build_txdesc(uint16_t txdesc[C3_BIS_TX_TXDESC_WORDS],
+                                    uint8_t header_byte0,
+                                    uint8_t payload_len,
+                                    uint16_t data_em_off)
+{
+    memset(txdesc, 0, C3_BIS_TX_TXDESC_WORDS * sizeof(uint16_t));
+    txdesc[0] = 0u; /* TXDONE (bit 15) cleared to arm TX */
+    txdesc[1] = (uint16_t)header_byte0 | ((uint16_t)payload_len << 8);
+    txdesc[2] = data_em_off;
+}
+
+void TX_IRAM c3_bis_tx_build_prog_desc(uint32_t prog[8],
+                                       uint32_t frame_cbk,
+                                       uint32_t coarse_hs,
+                                       uint32_t fine_hus,
+                                       uint32_t dur_hus,
+                                       uint32_t token,
+                                       uint8_t act_id)
+{
+    memset(prog, 0, 8u * sizeof(uint32_t));
+    prog[0] = frame_cbk;
+    prog[1] = coarse_hs & TX_HS_MASK;
+    prog[2] = fine_hus;
+    prog[3] = dur_hus;
+    prog[4] = token;
+    uint8_t *bytes = (uint8_t *)prog;
+    bytes[20] = 5u;
+    bytes[23] = 15u;
+    bytes[24] = act_id;
+    bytes[26] = 1u;
+}
+
+static unsigned count_used_channels(const uint8_t chmap[5])
+{
+    unsigned n = 0u;
+    for (unsigned ch = 0u; ch < 37u; ++ch) {
+        if (chmap[ch / 8u] & (1u << (ch % 8u))) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool c3_bis_tx_engine_init(c3_bis_tx_engine_t *eng, const c3_bis_tx_config_t *cfg,
+                           uint32_t first_anchor_hs, uint64_t first_payload_count)
+{
+    if (!eng || !cfg ||
+        cfg->num_bis == 0u || cfg->num_bis > C3_BIS_TX_MAX_BIS ||
+        cfg->nse == 0u || cfg->nse > C3_BIS_TX_MAX_SUBEVENTS ||
+        cfg->irc == 0u || cfg->irc > cfg->nse ||
+        cfg->phy > 1u ||
+        cfg->max_pdu == 0u || cfg->max_pdu > C3_BIS_TX_MAX_PDU ||
+        cfg->iso_interval == 0u || cfg->iso_interval >= 4096u ||
+        (cfg->chmap[4] & 0xe0u) != 0u ||
+        count_used_channels(cfg->chmap) < 2u ||
+        cfg->act_id >= 10u) {
+        return false;
+    }
+
+    memset(eng, 0, sizeof(*eng));
+    eng->cfg = *cfg;
+    for (unsigned b = 0u; b < cfg->num_bis; ++b) {
+        if (!c3_biginfo_radio_parameters(cfg->seed_aa, cfg->base_crc_init,
+                                         (uint8_t)(b + 1u),
+                                         &eng->bis_aa[b], &eng->bis_crc[b])) {
+            return false;
+        }
+    }
+    eng->next_anchor_hs = first_anchor_hs & TX_HS_MASK;
+    eng->payload_count = first_payload_count & TX_PCNT_MASK;
+    eng->evt_counter = (uint16_t)(first_payload_count & 0xffffu);
+    eng->active = true;
+    return true;
+}
+
+bool c3_bis_tx_engine_stage_bis(c3_bis_tx_engine_t *eng,
+                                uint8_t bank_idx,
+                                uint8_t bis_idx,
+                                uint16_t evt_counter,
+                                uint64_t payload_count,
+                                uint32_t anchor_hs,
+                                uint32_t anchor_fine_hus,
+                                const uint8_t *sdu,
+                                uint8_t sdu_len,
+                                uint16_t seq_num,
+                                bool has_sdu)
+{
+    if (!eng || !eng->active || bank_idx >= C3_BIS_TX_PING_PONG ||
+        bis_idx >= eng->cfg.num_bis || anchor_fine_hus >= 625u) {
+        return false;
+    }
+    if (has_sdu && sdu_len > eng->cfg.max_pdu) {
+        return false;
+    }
+
+    c3_bis_tx_bank_t *bank = &eng->banks[bis_idx][bank_idx];
+    memset(bank, 0, sizeof(*bank));
+
+    c3_bis_channel_t ch_state = {0};
+    uint8_t first_ch = 0u;
+    if (!c3_bis_channel_event(&ch_state, eng->cfg.chmap,
+                              eng->bis_aa[bis_idx], evt_counter, &first_ch)) {
+        return false;
+    }
+    bank->channels[0] = first_ch;
+    for (unsigned c = 1u; c < eng->cfg.nse; ++c) {
+        if (!c3_bis_channel_next(&ch_state, &bank->channels[c])) {
+            return false;
+        }
+    }
+
+    if (has_sdu && sdu_len > 0u && sdu) {
+        memcpy(bank->payload, sdu, sdu_len);
+        bank->payload_len = sdu_len;
+        bank->is_empty_pdu = false;
+    } else {
+        /* Empty unframed BIS Data PDU (LLID=00, CSSN=0, CSTF=0, Len=0). */
+        bank->payload_len = 0u;
+        bank->is_empty_pdu = true;
+        ++eng->empty_pdus;
+    }
+    bank->header_byte0 = c3_bis_tx_pdu_header(C3_BIS_TX_LLID_DATA_CONT, 0u, 0u);
+    bank->seq_num = seq_num;
+    bank->payload_count = payload_count & TX_PCNT_MASK;
+    bank->anchor_hs = anchor_hs & TX_HS_MASK;
+    bank->anchor_fine_hus = anchor_fine_hus;
+    bank->event_start_hus = (bank->anchor_hs * 625u + anchor_fine_hus);
+
+    uint16_t txdesc_off = c3_bis_tx_txdesc_em_offset(eng->cfg.act_id);
+    c3_bis_tx_build_cs(bank->cs_image, eng->cfg.phy, eng->cfg.ant_tx, eng->cfg.ant_rx,
+                       eng->bis_aa[bis_idx], eng->bis_crc[bis_idx],
+                       bank->channels[0], eng->cfg.tx_pwr_idx, txdesc_off);
+    c3_bis_tx_build_txdesc(bank->txdesc_image, bank->header_byte0, bank->payload_len,
+                           eng->cfg.em_bufs[bis_idx][bank_idx]);
+    bank->staged = true;
+    ++eng->events_staged;
+    return true;
+}
+
+void c3_bis_tx_engine_advance_event(c3_bis_tx_engine_t *eng)
+{
+    if (!eng || !eng->active) return;
+    eng->next_anchor_hs = (eng->next_anchor_hs + (uint32_t)eng->cfg.iso_interval * 4u) & TX_HS_MASK;
+    eng->payload_count = (eng->payload_count + 1u) & TX_PCNT_MASK;
+    eng->evt_counter = (uint16_t)(eng->evt_counter + 1u);
+}
+
+static void TX_IRAM push_completion(c3_bis_tx_engine_t *eng,
+                                    uint8_t bis_idx,
+                                    const c3_bis_tx_bank_t *bank,
+                                    bool txdone_ok)
+{
+    uint32_t head = eng->comp_head;
+    if (head - eng->comp_tail >= C3_BIS_TX_COMP_RING_CAP) {
+        return;
+    }
+    uint32_t anchor_us = (uint32_t)(((uint64_t)bank->anchor_hs * 625u + bank->anchor_fine_hus) / 2u);
+    uint32_t off_us = (uint32_t)bis_idx * eng->cfg.bis_spacing_us;
+    eng->comp_ring[head % C3_BIS_TX_COMP_RING_CAP] = (c3_bis_tx_completion_t){
+        .bis_idx = bis_idx,
+        .seq_num = bank->seq_num,
+        .anchor_ts_us = anchor_us,
+        .offset_us = off_us,
+        .empty_pdu = bank->is_empty_pdu,
+        .txdone_ok = txdone_ok,
+    };
+    eng->comp_head = head + 1u;
+}
+
+bool TX_IRAM c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
+                                     uint8_t bank_idx,
+                                     uint8_t bis_idx,
+                                     uint8_t copy_idx,
+                                     uint16_t txptr_after,
+                                     bool emit_completion)
+{
+    (void)copy_idx;
+    if (!eng || bank_idx >= C3_BIS_TX_PING_PONG || bis_idx >= eng->cfg.num_bis) {
+        return false;
+    }
+    c3_bis_tx_bank_t *bank = &eng->banks[bis_idx][bank_idx];
+    bool ok = (txptr_after & C3_BIS_TX_TXDONE_BIT) != 0u;
+    if (ok) {
+        ++eng->txdone_ok;
+        ++bank->copies_txdone;
+    } else {
+        ++eng->txdone_missing;
+    }
+    ++bank->copies_done;
+    ++eng->subevents_ended;
+    if (emit_completion) {
+        push_completion(eng, bis_idx, bank, bank->copies_txdone > 0u);
+    }
+    return ok;
+}
+
+void TX_IRAM c3_bis_tx_engine_on_skip(c3_bis_tx_engine_t *eng,
+                                      uint8_t bank_idx,
+                                      uint8_t bis_idx,
+                                      uint8_t copy_idx)
+{
+    (void)copy_idx;
+    if (!eng || bank_idx >= C3_BIS_TX_PING_PONG || bis_idx >= eng->cfg.num_bis) {
+        return;
+    }
+    ++eng->subevents_skipped;
+    ++eng->banks[bis_idx][bank_idx].copies_done;
+}
+
+bool c3_bis_tx_engine_pop_completion(c3_bis_tx_engine_t *eng,
+                                     c3_bis_tx_completion_t *out)
+{
+    if (!eng || !out || eng->comp_head == eng->comp_tail) {
+        return false;
+    }
+    *out = eng->comp_ring[eng->comp_tail % C3_BIS_TX_COMP_RING_CAP];
+    eng->comp_tail += 1u;
+    return true;
+}
+
+void c3_bis_tx_engine_build_biginfo(const c3_bis_tx_engine_t *eng,
+                                    c3_biginfo_t *out)
+{
+    if (!eng || !out) return;
+    memset(out, 0, sizeof(*out));
+    out->iso_interval = eng->cfg.iso_interval;
+    out->num_bis = eng->cfg.num_bis;
+    out->nse = eng->cfg.nse;
+    out->bn = 1u;
+    out->sub_interval_us = eng->cfg.sub_interval_us;
+    out->pto = 0u;
+    out->bis_spacing_us = eng->cfg.bis_spacing_us;
+    out->irc = eng->cfg.irc;
+    out->max_pdu = eng->cfg.max_pdu;
+    out->seed_access_address = eng->cfg.seed_aa;
+    out->sdu_interval_us = eng->cfg.sdu_interval_us;
+    out->max_sdu = eng->cfg.max_pdu;
+    out->base_crc_init = eng->cfg.base_crc_init;
+    memcpy(out->channel_map, eng->cfg.chmap, 5u);
+    out->channel_map[4] &= 0x1fu;
+    out->phy = eng->cfg.phy;
+    out->payload_count = eng->payload_count;
+    out->framed = 0u;
+}
+
+#if defined(ESP_PLATFORM) && defined(__riscv) && C3_CIS_RE_BIS_BROADCASTER_RF
+
+static TX_DRAM c3_bis_tx_engine_t g_tx_eng;
+static TX_DRAM _Alignas(4) uint32_t g_tx_node[33];
+static TX_DRAM uint32_t g_tx_prog_desc[8];
+static TX_DRAM esp_ble_iso_chan_t *g_tx_chans[C3_BIS_TX_MAX_BIS];
+static TX_DRAM uint16_t g_tx_seq[C3_BIS_TX_MAX_BIS];
+static TX_DRAM uint32_t g_tx_token;
+static TX_DRAM bool g_tx_in_flight;
+static TX_DRAM uint8_t g_tx_slot_bank;
+static TX_DRAM uint8_t g_tx_slot_bis;
+static TX_DRAM uint8_t g_tx_slot_copy;
+
+static inline void *TX_IRAM tx_em_map(uint16_t em_off)
+{
+    typedef void *(*emi_map_fn_t)(uint16_t);
+    return ((emi_map_fn_t)r_plf_funcs_p[188u / 4u])(em_off);
+}
+
+static inline uint16_t tx_acl_buf_alloc(uint16_t size)
+{
+    typedef uint16_t (*alloc_fn_t)(uint16_t);
+    return ((alloc_fn_t)r_ip_funcs_p[0x0c4u / 4u])(size);
+}
+
+static inline void tx_acl_buf_free(uint16_t em_off)
+{
+    typedef void (*free_fn_t)(uint16_t);
+    ((free_fn_t)r_ip_funcs_p[0x0ccu / 4u])(em_off);
+}
+
+static inline void TX_IRAM tx_hygiene_clear_mmio(c3_bis_tx_engine_t *eng)
+{
+    volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
+    *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
+    *rftest = 0u;
+    ++eng->whit_dsb_cleared_cnt;
+    ++eng->rftestcntl_cleared_cnt;
+}
+
+static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t status)
+{
+    (void)coarse;
+    if (token != g_tx_token) {
+        g_tx_eng.fault = 1u;
+        return;
+    }
+    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
+    *rftest = 0u;
+    ++g_tx_eng.rftestcntl_cleared_cnt;
+
+    bool is_last_copy = (g_tx_slot_copy + 1u >= g_tx_eng.cfg.nse);
+    if (status == 4u) {
+        c3_bis_tx_engine_on_skip(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis, g_tx_slot_copy);
+    } else {
+        uint16_t *txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(g_tx_eng.cfg.act_id));
+        uint16_t txptr = txdesc ? txdesc[0] : 0u;
+        (void)c3_bis_tx_engine_on_end(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis,
+                                      g_tx_slot_copy, txptr, is_last_copy);
+    }
+    g_tx_in_flight = false;
+    (void)c3_rt_sched_remove((uintptr_t)g_tx_node, 1u);
+}
+
+static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
+{
+    if (elt != (uintptr_t)g_tx_node || !g_tx_eng.active || g_tx_in_flight) {
+        g_tx_eng.fault = 1u;
+        return;
+    }
+    uint8_t b = g_tx_eng.active_bank;
+    uint8_t bis = g_tx_eng.cur_bis;
+    uint8_t copy = g_tx_eng.cur_copy;
+    c3_bis_tx_bank_t *bank = &g_tx_eng.banks[bis][b];
+    if (!bank->staged) {
+        (void)c3_rt_sched_remove(elt, 1u);
+        return;
+    }
+
+    uint16_t *cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(g_tx_eng.cfg.act_id));
+    uint16_t *txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(g_tx_eng.cfg.act_id));
+    uint8_t *buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[bis][b]);
+    if (!cs || !txdesc || !buf) {
+        g_tx_eng.fault = 1u;
+        (void)c3_rt_sched_remove(elt, 1u);
+        return;
+    }
+
+    bank->cs_image[11] = (uint16_t)(bank->channels[copy] & 0x3fu);
+    memcpy(cs, bank->cs_image, sizeof(bank->cs_image));
+    memcpy(txdesc, bank->txdesc_image, sizeof(bank->txdesc_image));
+    if (bank->payload_len > 0u) {
+        memcpy(buf, bank->payload, bank->payload_len);
+    }
+
+    tx_hygiene_clear_mmio(&g_tx_eng);
+
+    g_tx_slot_bank = b;
+    g_tx_slot_bis = bis;
+    g_tx_slot_copy = copy;
+    ++g_tx_token;
+    uint32_t dur_hus = c3_bis_tx_airtime_hus(bank->payload_len, g_tx_eng.cfg.phy) + 400u;
+    c3_bis_tx_build_prog_desc(g_tx_prog_desc, (uint32_t)(uintptr_t)tx_frame_cbk,
+                              g_tx_node[1], g_tx_node[2], dur_hus, g_tx_token,
+                              g_tx_eng.cfg.act_id);
+    if (!c3_rt_sched_prog_push(g_tx_prog_desc)) {
+        g_tx_eng.fault = 1u;
+        (void)c3_rt_sched_remove(elt, 1u);
+        return;
+    }
+    g_tx_in_flight = true;
+    ++g_tx_eng.subevents_started;
+}
+
+static void TX_IRAM tx_evt_canceled_cbk(uintptr_t elt)
+{
+    if (elt == (uintptr_t)g_tx_node) {
+        ++g_tx_eng.subevents_skipped;
+    }
+}
+
+static bool TX_IRAM tx_is_node(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb)
+{
+    return node == (uintptr_t)g_tx_node &&
+           start_cb == (uint32_t)(uintptr_t)tx_evt_start_cbk &&
+           cancel_cb == (uint32_t)(uintptr_t)tx_evt_canceled_cbk;
+}
+
+static bool TX_IRAM tx_verify_frame(uint32_t cb, uint32_t token)
+{
+    return cb == (uint32_t)(uintptr_t)tx_frame_cbk && token == g_tx_token && g_tx_token != 0u;
+}
+
+static bool TX_IRAM tx_prepared_program(uintptr_t node, const void *desc)
+{
+    return node == (uintptr_t)g_tx_node && desc == (const void *)g_tx_prog_desc;
+}
+
+static void free_em_buffers(void)
+{
+    for (unsigned b = 0u; b < C3_BIS_TX_MAX_BIS; ++b) {
+        for (unsigned p = 0u; p < C3_BIS_TX_PING_PONG; ++p) {
+            if (g_tx_eng.cfg.em_bufs[b][p]) {
+                tx_acl_buf_free(g_tx_eng.cfg.em_bufs[b][p]);
+                g_tx_eng.cfg.em_bufs[b][p] = 0u;
+            }
+        }
+    }
+}
+
+static esp_err_t on_big_create(uint8_t adv_handle,
+                               const esp_ble_iso_big_create_param_t *param,
+                               esp_ble_iso_chan_t *const *chans,
+                               uint8_t num_bis)
+{
+    (void)adv_handle;
+    if (!param || !chans || num_bis == 0u || num_bis > C3_BIS_TX_MAX_BIS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (param->encryption) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (g_tx_eng.active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t act_id = 7u;
+#if C3_CIS_RE_STANDALONE_STREAM
+    if (!c3_activity_guard_acquire_standalone_slots(&act_id, 1u)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+#else
+    uint8_t states[20];
+    uint32_t table_raw = 0u;
+    unsigned count = c3_sync_probe_manager_snapshot(states, &table_raw);
+    if (count <= act_id || states[act_id] != 0u) {
+        return ESP_ERR_INVALID_STATE;
+    }
+#endif
+
+    c3_bis_tx_config_t cfg = {
+        .num_bis = num_bis,
+        .nse = 3u,
+        .irc = 3u,
+        .phy = 1u,
+        .max_pdu = (uint8_t)(chans[0]->qos->tx->max_pdu ? chans[0]->qos->tx->max_pdu
+                                                        : chans[0]->qos->tx->sdu),
+        .tx_pwr_idx = 0u,
+        .iso_interval = param->iso_interval ? param->iso_interval : 8u,
+        .sub_interval_us = 1200u,
+        .bis_spacing_us = 3600u,
+        .sdu_interval_us = param->interval ? param->interval : 10000u,
+        .seed_aa = 0x8e89bed6u ^ 0x12345678u,
+        .base_crc_init = 0x5a3cu,
+        .chmap = {0xffu, 0xffu, 0xffu, 0xffu, 0x1fu},
+        .act_id = act_id,
+    };
+
+    for (unsigned b = 0u; b < num_bis; ++b) {
+        for (unsigned p = 0u; p < C3_BIS_TX_PING_PONG; ++p) {
+            uint16_t em = tx_acl_buf_alloc(255u);
+            if (!em) {
+                for (unsigned bb = 0u; bb <= b; ++bb) {
+                    for (unsigned pp = 0u; pp < C3_BIS_TX_PING_PONG; ++pp) {
+                        if (cfg.em_bufs[bb][pp]) tx_acl_buf_free(cfg.em_bufs[bb][pp]);
+                    }
+                }
+#if C3_CIS_RE_STANDALONE_STREAM
+                (void)c3_activity_guard_release_standalone();
+#endif
+                return ESP_ERR_NO_MEM;
+            }
+            cfg.em_bufs[b][p] = em;
+        }
+        g_tx_chans[b] = chans[b];
+        g_tx_seq[b] = 0u;
+    }
+
+    uint32_t now_c = 0u, now_f = 0u;
+    register uint32_t a0 __asm__("a0");
+    register uint32_t a1 __asm__("a1");
+    __asm__ volatile("call r_rwip_time_get" : "=r"(a0), "=r"(a1)
+                     : : "ra", "a2", "a3", "a4", "a5", "a6", "a7",
+                         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    now_c = a0;
+    (void)now_f;
+    uint32_t first_anchor_hs = (now_c + 64u) & TX_HS_MASK;
+
+    if (!c3_bis_tx_engine_init(&g_tx_eng, &cfg, first_anchor_hs, 0u)) {
+        free_em_buffers();
+#if C3_CIS_RE_STANDALONE_STREAM
+        (void)c3_activity_guard_release_standalone();
+#endif
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    c3_rt_bis_tx_hooks_t hooks = {
+        .is_node = tx_is_node,
+        .verify_frame = tx_verify_frame,
+        .prepared_program = tx_prepared_program,
+    };
+    c3_rt_sched_set_bis_tx_hooks(&hooks);
+    g_tx_token = TX_TOKEN_BASE;
+    g_tx_in_flight = false;
+
+    c3_biginfo_t bi;
+    c3_bis_tx_engine_build_biginfo(&g_tx_eng, &bi);
+    (void)c3_per_adv_biginfo_configure_unenc(0u, &bi, first_anchor_hs);
+    return ESP_OK;
+}
+
+static void on_big_terminate(void)
+{
+    c3_per_adv_biginfo_disable();
+    c3_rt_sched_set_bis_tx_hooks(NULL);
+    g_tx_eng.active = false;
+    g_tx_in_flight = false;
+    free_em_buffers();
+    for (unsigned b = 0u; b < C3_BIS_TX_MAX_BIS; ++b) {
+        g_tx_chans[b] = NULL;
+    }
+#if C3_CIS_RE_STANDALONE_STREAM
+    (void)c3_activity_guard_release_standalone();
+#endif
+}
+
+bool c3_bis_tx_driver_register_broadcaster_ops(void)
+{
+    c3_native_iso_broadcaster_rf_ops_t ops = {
+        .on_big_create = on_big_create,
+        .on_big_terminate = on_big_terminate,
+        .on_sdu_queued = NULL,
+    };
+    c3_native_iso_broadcaster_set_rf_ops(&ops);
+    return true;
+}
+
+void c3_bis_tx_driver_unregister_broadcaster_ops(void)
+{
+    c3_native_iso_broadcaster_set_rf_ops(NULL);
+}
+
+void c3_bis_tx_driver_poll(void)
+{
+    c3_bis_tx_completion_t comp;
+    while (c3_bis_tx_engine_pop_completion(&g_tx_eng, &comp)) {
+        if (comp.bis_idx < g_tx_eng.cfg.num_bis && g_tx_chans[comp.bis_idx]) {
+            (void)c3_native_iso_broadcaster_tx_complete(g_tx_chans[comp.bis_idx],
+                                                        comp.seq_num,
+                                                        comp.anchor_ts_us,
+                                                        comp.offset_us);
+        }
+    }
+    if (!g_tx_eng.active) {
+        return;
+    }
+    uint8_t next_bank = (uint8_t)(g_tx_eng.stage_bank & 1u);
+    for (unsigned b = 0u; b < g_tx_eng.cfg.num_bis; ++b) {
+        c3_native_iso_tx_sdu_t sdu;
+        bool has_sdu = g_tx_chans[b] && c3_native_iso_broadcaster_tx_pop(g_tx_chans[b], &sdu);
+        uint32_t anchor = (g_tx_eng.next_anchor_hs +
+                           (uint32_t)((b * g_tx_eng.cfg.bis_spacing_us * 2u) / 625u)) & TX_HS_MASK;
+        uint32_t fine = (uint32_t)((b * g_tx_eng.cfg.bis_spacing_us * 2u) % 625u);
+        (void)c3_bis_tx_engine_stage_bis(&g_tx_eng, next_bank, (uint8_t)b,
+                                         g_tx_eng.evt_counter, g_tx_eng.payload_count,
+                                         anchor, fine,
+                                         has_sdu ? sdu.data : NULL,
+                                         has_sdu ? (uint8_t)sdu.length : 0u,
+                                         has_sdu ? sdu.seq_num : g_tx_seq[b]++,
+                                         has_sdu);
+    }
+    c3_per_adv_biginfo_update_anchor(g_tx_eng.next_anchor_hs, g_tx_eng.payload_count);
+}
+
+bool c3_bis_tx_driver_is_active(void)
+{
+    return g_tx_eng.active;
+}
+
+void c3_bis_tx_driver_get_engine_snapshot(c3_bis_tx_engine_t *out)
+{
+    if (out) {
+        unsigned saved = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+        *out = g_tx_eng;
+        RV_SET_CSR(mstatus, saved & MSTATUS_MIE);
+    }
+}
+
+static bool run_single_tx_bench(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
+                                uint8_t tx_pwr_idx, uint8_t hdr0, uint32_t aa,
+                                uint32_t crc_init, bool whitening_on,
+                                c3_bis_tx_bench_result_t *out)
+{
+    if (!out || act_id >= 10u || channel_idx > 39u) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->gate_id = gate_id;
+
+    uint16_t em_buf = tx_acl_buf_alloc(255u);
+    if (!em_buf) {
+        out->detail = 1u;
+        return false;
+    }
+    uint16_t cs_off = c3_bis_tx_cs_em_offset(act_id);
+    uint16_t td_off = c3_bis_tx_txdesc_em_offset(act_id);
+    uint16_t *cs = (uint16_t *)tx_em_map(cs_off);
+    uint16_t *td = (uint16_t *)tx_em_map(td_off);
+    uint8_t *buf = (uint8_t *)tx_em_map(em_buf);
+    if (!cs || !td || !buf) {
+        tx_acl_buf_free(em_buf);
+        out->detail = 2u;
+        return false;
+    }
+
+    static const uint8_t pat[16] = {
+        0xa1, 0xa2, 0xa3, 0xa4, 0x55, 0xaa, 0x0f, 0xf0,
+        0x11, 0x22, 0x33, 0x44, 0x66, 0x77, 0x88, 0x99
+    };
+    memcpy(buf, pat, sizeof(pat));
+
+    uint16_t cs_img[C3_BIS_TX_CS_WORDS];
+    uint16_t td_img[C3_BIS_TX_TXDESC_WORDS];
+    c3_bis_tx_build_cs(cs_img, 1u, 0u, 0u, aa, crc_init, channel_idx, tx_pwr_idx, td_off);
+    c3_bis_tx_build_txdesc(td_img, hdr0, sizeof(pat), em_buf);
+    memcpy(cs, cs_img, sizeof(cs_img));
+    memcpy(td, td_img, sizeof(td_img));
+
+    volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
+    if (whitening_on) {
+        *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
+    } else {
+        *rwble |= C3_BIS_TX_WHIT_DSB_BIT;
+    }
+    *rftest = 0u; /* INFINITETX=0, TXPLDSRC=0 */
+
+    out->txptr_after = td[0];
+    out->txphce_after = td[1];
+    out->cs_pkt_count = cs[34];
+    out->rwblecntl_after = *rwble;
+    out->rftestcntl_after = *rftest;
+    out->detail = em_buf;
+    /* NOTE: Actual radio submission requires an active ESP32-C3 v0.4 board;
+     * callers trigger the scheduled TX node via c3_rt_sched and inspect TXDONE. */
+    tx_acl_buf_free(em_buf);
+    return true;
+}
+
+bool c3_bis_tx_bench_gate1_single_shot(uint8_t act_id, uint8_t channel_idx,
+                                       uint8_t tx_pwr_idx, c3_bis_tx_bench_result_t *out)
+{
+    return run_single_tx_bench(1u, act_id, channel_idx, tx_pwr_idx, 0x00u,
+                               0x71764129u, 0x555555u, false, out);
+}
+
+bool c3_bis_tx_bench_gate2_header_passthrough(uint8_t act_id, uint8_t channel_idx,
+                                              uint8_t header_byte0,
+                                              c3_bis_tx_bench_result_t *out)
+{
+    return run_single_tx_bench(2u, act_id, channel_idx, 0u, header_byte0,
+                               0x71764129u, 0x555555u, false, out);
+}
+
+bool c3_bis_tx_bench_gate3_whitening_custom_aa(uint8_t act_id, uint8_t channel_idx,
+                                               uint32_t aa, uint32_t crc_init,
+                                               c3_bis_tx_bench_result_t *out)
+{
+    return run_single_tx_bench(3u, act_id, channel_idx, 0u, 0x00u,
+                               aa, crc_init, true, out);
+}
+
+bool c3_bis_tx_bench_gate4_nonzero_act_id(uint8_t act_id, uint8_t channel_idx,
+                                          c3_bis_tx_bench_result_t *out)
+{
+    if (act_id == 0u) {
+        return false;
+    }
+    return run_single_tx_bench(4u, act_id, channel_idx, 0u, 0x00u,
+                               0x8e89bed6u, 0x5a3c01u, true, out);
+}
+
+bool c3_bis_tx_bench_gate5_biginfo_acad(uint8_t per_adv_act_id,
+                                        const c3_biginfo_t *info,
+                                        uint32_t first_big_anchor_hs,
+                                        c3_bis_tx_bench_result_t *out)
+{
+    if (!out || !info) return false;
+    memset(out, 0, sizeof(*out));
+    out->gate_id = 5u;
+    if (!c3_per_adv_biginfo_install()) {
+        out->detail = 1u;
+        return false;
+    }
+    if (!c3_per_adv_biginfo_configure_unenc(per_adv_act_id, info, first_big_anchor_hs)) {
+        out->detail = 2u;
+        return false;
+    }
+    out->passed = true;
+    return true;
+}
+
+#else
+
+bool c3_bis_tx_driver_register_broadcaster_ops(void) { return false; }
+void c3_bis_tx_driver_unregister_broadcaster_ops(void) {}
+void c3_bis_tx_driver_poll(void) {}
+bool c3_bis_tx_driver_is_active(void) { return false; }
+void c3_bis_tx_driver_get_engine_snapshot(c3_bis_tx_engine_t *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+}
+bool c3_bis_tx_bench_gate1_single_shot(uint8_t act_id, uint8_t channel_idx,
+                                       uint8_t tx_pwr_idx, c3_bis_tx_bench_result_t *out)
+{
+    (void)act_id; (void)channel_idx; (void)tx_pwr_idx;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+bool c3_bis_tx_bench_gate2_header_passthrough(uint8_t act_id, uint8_t channel_idx,
+                                              uint8_t header_byte0,
+                                              c3_bis_tx_bench_result_t *out)
+{
+    (void)act_id; (void)channel_idx; (void)header_byte0;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+bool c3_bis_tx_bench_gate3_whitening_custom_aa(uint8_t act_id, uint8_t channel_idx,
+                                               uint32_t aa, uint32_t crc_init,
+                                               c3_bis_tx_bench_result_t *out)
+{
+    (void)act_id; (void)channel_idx; (void)aa; (void)crc_init;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+bool c3_bis_tx_bench_gate4_nonzero_act_id(uint8_t act_id, uint8_t channel_idx,
+                                          c3_bis_tx_bench_result_t *out)
+{
+    (void)act_id; (void)channel_idx;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+bool c3_bis_tx_bench_gate5_biginfo_acad(uint8_t per_adv_act_id,
+                                        const c3_biginfo_t *info,
+                                        uint32_t first_big_anchor_hs,
+                                        c3_bis_tx_bench_result_t *out)
+{
+    (void)per_adv_act_id; (void)info; (void)first_big_anchor_hs;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+
+#endif

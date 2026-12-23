@@ -1857,3 +1857,13 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 if(C3_CIS_RE_CIS_ACL_CS_ACK)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_cis_acl_cs.c")
 endif()
+
+option(C3_CIS_RE_BIS_BROADCASTER_RF "Experimental ESP32-C3 BIS Broadcaster RF TX backend (FORMAT=28 + BIGInfo ACAD)" OFF)
+if(C3_CIS_RE_BIS_BROADCASTER_RF AND (NOT C3_CIS_RE_RT_SCHED OR NOT C3_CIS_RE_NATIVE_BACKEND))
+    message(FATAL_ERROR "C3_CIS_RE_BIS_BROADCASTER_RF requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_BIS_BROADCASTER_RF=$<BOOL:${C3_CIS_RE_BIS_BROADCASTER_RF}>)
+if(C3_CIS_RE_BIS_BROADCASTER_RF)
+    target_sources(${COMPONENT_LIB} PRIVATE "c3_per_adv_biginfo.c" "c3_bis_tx_driver.c")
+endif()

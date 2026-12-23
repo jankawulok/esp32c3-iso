@@ -32,6 +32,18 @@ static bool big_in_callback;
 static uint8_t active_adv_handle;
 static bool big_encrypted;
 static uint8_t active_bcode[ESP_BLE_ISO_BROADCAST_CODE_SIZE];
+static c3_native_iso_broadcaster_rf_ops_t g_rf_ops;
+
+void c3_native_iso_broadcaster_set_rf_ops(const c3_native_iso_broadcaster_rf_ops_t *ops)
+{
+    portENTER_CRITICAL(&bcast_lock);
+    if (ops) {
+        g_rf_ops = *ops;
+    } else {
+        memset(&g_rf_ops, 0, sizeof(g_rf_ops));
+    }
+    portEXIT_CRITICAL(&bcast_lock);
+}
 
 static bool in_task_ctx(void)
 {
@@ -279,8 +291,31 @@ esp_err_t esp_ble_iso_big_create(uint8_t adv_handle,
     active_adv_handle = adv_handle;
     big_active = true;
     big_in_callback = true;
+    c3_native_iso_broadcaster_rf_ops_t ops_copy = g_rf_ops;
     *out_big = &tx_big;
     portEXIT_CRITICAL(&bcast_lock);
+
+    if (ops_copy.on_big_create) {
+        esp_err_t rf_rc = ops_copy.on_big_create(adv_handle, param, chans, n);
+        if (rf_rc != ESP_OK) {
+            portENTER_CRITICAL(&bcast_lock);
+            for (unsigned i = 0u; i < n; ++i) {
+                if (chans[i]) {
+                    chans[i]->iso = NULL;
+                    chans[i]->state = BT_ISO_STATE_DISCONNECTED;
+                }
+                memset(&tx_slots[i], 0, sizeof(tx_slots[i]));
+            }
+            tx_big = (struct bt_iso_big){0};
+            big_active = false;
+            big_in_callback = false;
+            big_encrypted = false;
+            wipe_bytes(active_bcode, sizeof(active_bcode));
+            *out_big = NULL;
+            portEXIT_CRITICAL(&bcast_lock);
+            return rf_rc;
+        }
+    }
 
     for (unsigned i = 0u; i < n; ++i) {
         if (conn_cbs[i]) {
@@ -334,7 +369,12 @@ esp_err_t c3_native_iso_broadcaster_terminate(esp_ble_iso_big_t *big)
             ++count;
         }
     }
+    void (*term_cb)(void) = g_rf_ops.on_big_terminate;
     portEXIT_CRITICAL(&bcast_lock);
+
+    if (term_cb) {
+        term_cb();
+    }
 
     for (unsigned i = 0u; i < count; ++i) {
         if (disc_cbs[i]) {
@@ -474,7 +514,12 @@ esp_err_t c3_native_iso_broadcaster_send(esp_ble_iso_chan_t *chan,
         memcpy(slot->data, sdu, sdu_len);
     }
     ++s->tx_head;
+    uint8_t bis_idx = (uint8_t)(s - tx_slots);
+    void (*queued_cb)(uint8_t) = g_rf_ops.on_sdu_queued;
     portEXIT_CRITICAL(&bcast_lock);
+    if (queued_cb) {
+        queued_cb(bis_idx);
+    }
     return ESP_OK;
 }
 
@@ -583,5 +628,6 @@ void c3_native_iso_broadcaster_reset_all(void)
     active_adv_handle = 0u;
     big_encrypted = false;
     wipe_bytes(active_bcode, sizeof(active_bcode));
+    memset(&g_rf_ops, 0, sizeof(g_rf_ops));
     portEXIT_CRITICAL(&bcast_lock);
 }

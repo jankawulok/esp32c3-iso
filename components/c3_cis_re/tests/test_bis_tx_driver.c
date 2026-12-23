@@ -1,0 +1,196 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "freertos/task.h"
+#include "c3_bis_tx_driver.h"
+#include "c3_native_iso_broadcaster.h"
+
+static int s_owner = 1;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &s_owner; }
+int xPortInIsrContext(void) { return 0; }
+void vTaskDelay(TickType_t ticks) { (void)ticks; }
+int64_t esp_timer_get_time(void) { return 2000; }
+
+static c3_bis_tx_engine_t s_eng;
+static esp_ble_iso_chan_t *s_chans[2];
+static unsigned s_create_calls, s_term_calls, s_queue_calls;
+static bool s_fail_create;
+
+static esp_err_t mock_create(uint8_t adv_handle,
+                             const esp_ble_iso_big_create_param_t *param,
+                             esp_ble_iso_chan_t *const *chans,
+                             uint8_t num_bis)
+{
+    (void)adv_handle;
+    ++s_create_calls;
+    if (s_fail_create) {
+        return ESP_ERR_NO_MEM;
+    }
+    c3_bis_tx_config_t cfg = {
+        .num_bis = num_bis,
+        .nse = 3u,
+        .irc = 3u,
+        .phy = 1u,
+        .max_pdu = 120u,
+        .tx_pwr_idx = 5u,
+        .iso_interval = param->iso_interval ? param->iso_interval : 8u,
+        .sub_interval_us = 1200u,
+        .bis_spacing_us = 3600u,
+        .sdu_interval_us = 10000u,
+        .seed_aa = 0x13579bdfu,
+        .base_crc_init = 0x4321u,
+        .chmap = {0xffu, 0xffu, 0xffu, 0xffu, 0x1fu},
+        .act_id = 7u,
+        .em_bufs = {{0x9c00u, 0xa000u}, {0xa400u, 0xa800u}},
+    };
+    assert(c3_bis_tx_engine_init(&s_eng, &cfg, 1000u, 5u));
+    for (unsigned b = 0u; b < num_bis; ++b) {
+        s_chans[b] = chans[b];
+    }
+    return ESP_OK;
+}
+
+static void mock_terminate(void)
+{
+    ++s_term_calls;
+    s_eng.active = false;
+    s_chans[0] = s_chans[1] = NULL;
+}
+
+static void mock_queued(uint8_t bis_idx)
+{
+    (void)bis_idx;
+    ++s_queue_calls;
+}
+
+int main(void)
+{
+    /* 1. Header byte 0 encoding (incl. Gate #2 test vectors 0x05, 0x21, 0x3D). */
+    assert(c3_bis_tx_pdu_header(0x01u, 0x01u, 0x00u) == 0x05u);
+    assert(c3_bis_tx_pdu_header(0x01u, 0x00u, 0x01u) == 0x21u);
+    assert(c3_bis_tx_pdu_header(0x01u, 0x07u, 0x01u) == 0x3du);
+    assert(c3_bis_tx_airtime_hus(120u, 1u) == (11u + 120u) * 8u);
+    assert(c3_bis_tx_airtime_hus(120u, 0u) == (10u + 120u) * 16u);
+
+    /* 2. FORMAT=28 CS / TXDESC / sch_prog descriptor verification. */
+    uint16_t cs[C3_BIS_TX_CS_WORDS];
+    uint16_t td[C3_BIS_TX_TXDESC_WORDS];
+    uint32_t prog[8];
+    uint16_t td_off = c3_bis_tx_txdesc_em_offset(7u);
+    assert(td_off == 0x1400u + 7u * 9u * 14u);
+    assert(c3_bis_tx_cs_em_offset(7u) == 0x0400u + 7u * 90u);
+    c3_bis_tx_build_cs(cs, 1u, 1u, 0u, 0x8e89bed6u, 0x5a3c01u, 22u, 3u, td_off);
+    assert(cs[0] == (28u | (1u << 7)));
+    assert(cs[2] == 0x1001u);
+    assert(cs[6] == 0xbed6u && cs[7] == 0x8e89u);
+    assert(cs[8] == 0x3c01u && cs[9] == 0x005au);
+    assert(cs[11] == 22u && cs[12] == 3u && cs[14] == td_off);
+    c3_bis_tx_build_txdesc(td, 0x3du, 120u, 0x9c00u);
+    assert((td[0] & C3_BIS_TX_TXDONE_BIT) == 0u);
+    assert(td[1] == (0x3du | (120u << 8)));
+    assert(td[2] == 0x9c00u);
+    c3_bis_tx_build_prog_desc(prog, 0x40381234u, 1000u, 125u, 1448u, 0x541101u, 7u);
+    assert(prog[0] == 0x40381234u && prog[1] == 1000u && prog[2] == 125u);
+    assert(prog[3] == 1448u && prog[4] == 0x541101u);
+    assert(((uint8_t *)prog)[20] == 5u && ((uint8_t *)prog)[23] == 15u);
+    assert(((uint8_t *)prog)[24] == 7u && ((uint8_t *)prog)[26] == 1u);
+
+    /* 3. Broadcaster RF ops rollback on create failure. */
+    c3_native_iso_broadcaster_reset_all();
+    c3_native_iso_broadcaster_rf_ops_t ops = {
+        .on_big_create = mock_create,
+        .on_big_terminate = mock_terminate,
+        .on_sdu_queued = mock_queued,
+    };
+    c3_native_iso_broadcaster_set_rf_ops(&ops);
+
+    esp_ble_iso_ext_adv_info_t adv = {.adv_handle = 0u};
+    assert(esp_ble_iso_big_ext_adv_add(&adv) == ESP_OK);
+
+    esp_ble_iso_chan_io_qos_t tx_qos = {
+        .sdu = 120u, .phy = ESP_BLE_ISO_PHY_2M, .rtn = 2u, .max_pdu = 120u, .burst_number = 1u,
+    };
+    esp_ble_iso_chan_qos_t qos = {.tx = &tx_qos, .num_subevents = 3u};
+    esp_ble_iso_chan_ops_t chan_ops = {0};
+    esp_ble_iso_chan_t chans[2] = {
+        {.qos = &qos, .ops = &chan_ops},
+        {.qos = &qos, .ops = &chan_ops},
+    };
+    esp_ble_iso_chan_t *list[] = {&chans[0], &chans[1]};
+    esp_ble_iso_big_create_param_t param = {
+        .bis_channels = list, .num_bis = 2u, .interval = 10000u, .latency = 10u,
+        .packing = ESP_BLE_ISO_PACKING_SEQUENTIAL, .framing = ESP_BLE_ISO_FRAMING_UNFRAMED,
+        .encryption = false, .irc = 3u, .pto = 0u, .iso_interval = 8u,
+    };
+    esp_ble_iso_big_t *big = NULL;
+    s_fail_create = true;
+    assert(esp_ble_iso_big_create(0u, &param, &big) == ESP_ERR_NO_MEM);
+    assert(big == NULL && chans[0].state == BT_ISO_STATE_DISCONNECTED && chans[0].iso == NULL);
+
+    /* 4. Live wired 2-BIS create -> SDU ring -> ping-pong -> empty fallback -> TXDONE -> get_tx_sync -> terminate. */
+    s_fail_create = false;
+    assert(esp_ble_iso_big_create(0u, &param, &big) == ESP_OK && big != NULL);
+    assert(s_create_calls == 2u);
+    const esp_ble_iso_chan_path_t path = {
+        .pid = ESP_BLE_ISO_DATA_PATH_HCI,
+        .format = ESP_BLE_ISO_CODING_FORMAT_TRANSPARENT,
+    };
+    assert(esp_ble_iso_setup_data_path(&chans[0], ESP_BLE_ISO_DATA_PATH_DIR_INPUT, &path) == ESP_OK);
+    assert(esp_ble_iso_setup_data_path(&chans[1], ESP_BLE_ISO_DATA_PATH_DIR_INPUT, &path) == ESP_OK);
+
+    uint8_t sdu0[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    assert(esp_ble_iso_chan_send(&chans[0], sdu0, sizeof(sdu0), 77u) == ESP_OK);
+    assert(s_queue_calls == 1u);
+
+    /* Stage bank 0: BIS0 gets real SDU, BIS1 underruns -> empty PDU. */
+    c3_native_iso_tx_sdu_t popped;
+    assert(c3_native_iso_broadcaster_tx_pop(&chans[0], &popped));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 0u, s_eng.evt_counter, s_eng.payload_count,
+                                      1000u, 0u, popped.data, (uint8_t)popped.length,
+                                      popped.seq_num, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 1u, s_eng.evt_counter, s_eng.payload_count,
+                                      1011u, 325u, NULL, 0u, 0u, false));
+    assert(!s_eng.banks[0][0].is_empty_pdu && s_eng.banks[0][0].payload_len == 12u);
+    assert(s_eng.banks[1][0].is_empty_pdu && s_eng.banks[1][0].payload_len == 0u);
+    assert(s_eng.empty_pdus == 1u);
+    assert(s_eng.banks[0][0].channels[0] < 37u &&
+           s_eng.banks[0][0].channels[1] < 37u &&
+           s_eng.banks[0][0].channels[2] < 37u);
+
+    /* Stage bank 1 concurrently (ping-pong) without disturbing bank 0. */
+    c3_bis_tx_engine_advance_event(&s_eng);
+    assert(s_eng.next_anchor_hs == 1032u && s_eng.payload_count == 6u);
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 1u, 0u, s_eng.evt_counter, s_eng.payload_count,
+                                      1032u, 0u, NULL, 0u, 78u, false));
+    assert(s_eng.banks[0][0].payload_len == 12u);
+
+    /* Complete bank 0 BIS0 with TXDONE on copy 0, skipped copy 1, missing TXDONE copy 2. */
+    assert(c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 0u, C3_BIS_TX_TXDONE_BIT, false));
+    c3_bis_tx_engine_on_skip(&s_eng, 0u, 0u, 1u);
+    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 0x0000u, true));
+    assert(s_eng.txdone_ok == 1u && s_eng.txdone_missing == 1u && s_eng.subevents_skipped == 1u);
+
+    c3_bis_tx_completion_t comp;
+    assert(c3_bis_tx_engine_pop_completion(&s_eng, &comp));
+    assert(comp.bis_idx == 0u && comp.seq_num == 77u && comp.txdone_ok && !comp.empty_pdu);
+    assert(comp.anchor_ts_us == (1000u * 625u) / 2u && comp.offset_us == 0u);
+    assert(c3_native_iso_broadcaster_tx_complete(&chans[0], comp.seq_num,
+                                                 comp.anchor_ts_us, comp.offset_us) == ESP_OK);
+
+    esp_ble_iso_tx_info_t sync_info;
+    assert(esp_ble_iso_chan_get_tx_sync(&chans[0], &sync_info) == ESP_OK);
+    assert(sync_info.seq_num == 77u && sync_info.ts == comp.anchor_ts_us && sync_info.offset == 0u);
+
+    /* BIGInfo snapshot matches engine config. */
+    c3_biginfo_t bi;
+    c3_bis_tx_engine_build_biginfo(&s_eng, &bi);
+    assert(bi.num_bis == 2u && bi.nse == 3u && bi.irc == 3u && bi.bn == 1u && bi.phy == 1u);
+    assert(bi.iso_interval == 8u && bi.payload_count == 6u);
+
+    assert(esp_ble_iso_big_terminate(big) == ESP_OK);
+    assert(s_term_calls == 1u && !s_eng.active);
+
+    c3_native_iso_broadcaster_reset_all();
+    puts("bis_tx_driver: PASS");
+    return 0;
+}

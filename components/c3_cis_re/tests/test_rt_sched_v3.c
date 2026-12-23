@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Native prefix fields used by the flat arbiter, with naturally aligned storage. */
-static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], sync_elt[9], unknown[9];
+static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], per_adv[9], sync_elt[9], unknown[9];
 static uint32_t arb[5], prog[65], em[64];
 static uint8_t *const queue = (uint8_t *)prog;
 static c3_rt_family_t family(uintptr_t node)
@@ -14,6 +14,7 @@ static c3_rt_family_t family(uintptr_t node)
     if (node == (uintptr_t)scan) return C3_RT_SCAN;
     if (node == (uintptr_t)adv) return C3_RT_ADV;
     if (node == (uintptr_t)aux) return C3_RT_AUX;
+    if (node == (uintptr_t)per_adv) return C3_RT_PER_ADV;
     if (node == (uintptr_t)sync_elt) return C3_RT_SYNC;
     return C3_RT_UNKNOWN;
 }
@@ -64,6 +65,7 @@ static void reset_hw(c3_rt_sched_test_io_t *io)
     memset(scan, 0, sizeof scan);
     memset(adv, 0, sizeof adv);
     memset(aux, 0, sizeof aux);
+    memset(per_adv, 0, sizeof per_adv);
     memset(sync_elt, 0, sizeof sync_elt);
     io->now_coarse = 100u;
     io->now_fine = 0u;
@@ -94,6 +96,52 @@ static unsigned s_foreign_idle_calls;
 static void on_foreign_idle_cb(void)
 {
     ++s_foreign_idle_calls;
+}
+
+static bool mock_tx_is_node(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb)
+{
+    return node == (uintptr_t)bis3 && start_cb == 0xaaaau && cancel_cb == 0xbbbbu;
+}
+
+static void test_per_adv_and_bis_tx(c3_rt_sched_test_io_t *io)
+{
+    reset_hw(io);
+    /* Register broadcaster BIS TX hook on bis3 node. */
+    c3_rt_bis_tx_hooks_t hooks = {.is_node = mock_tx_is_node};
+    c3_rt_sched_set_bis_tx_hooks(&hooks);
+
+    /* Opportunistic PER_ADV yields/shifts behind BIS TX with RT_BIS_NATIVE_GUARD_HUS (1400 hus). */
+    bis3[1] = 110u;
+    bis3[4] = 1500u;
+    bis3[5] = 250u << 16;
+    bis3[6] = 0xaaaau;
+    bis3[8] = 0xbbbbu;
+    per_adv[1] = 112u;
+    per_adv[4] = 1250u;
+    per_adv[5] = (200u << 16) | (1u << 14);
+    assert(c3_rt_sched_insert((uintptr_t)bis3) == 0u);
+    assert(c3_rt_sched_insert((uintptr_t)per_adv) == 0u);
+    /* BIS3 ends at 110*625 + 1500 + 1400 = 71650 -> ceil(71650/625) = 115. */
+    assert(per_adv[1] == 115u);
+
+    /* Waiting PER_ADV overlapping an incoming BIS TX is displaced cleanly. */
+    assert(c3_rt_sched_remove((uintptr_t)bis3, 0u) == 0u);
+    bis3[1] = 115u;
+    bis3[4] = 1250u;
+    assert(c3_rt_sched_insert((uintptr_t)bis3) == 0u);
+    assert(arb[3] == c3_rt_sched_test_track(per_adv));
+    c3_rt_sched_test_arb_sw_isr();
+
+    /* Push & retire BIS TX program through retained_mask, verifying clean empty state. */
+    uint32_t d_tx[8] = {0x4444u, 115u, 0u, 1250u, 99u, 0u, 0u, 0u};
+    io->now_coarse = 113u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_tx));
+    assert(c3_rt_sched_remove((uintptr_t)bis3, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(queue[258] == 0u && !c3_rt_sched_state()->fault);
+    c3_rt_sched_set_bis_tx_hooks(NULL);
 }
 
 static void test_foreign_idle_callback(c3_rt_sched_test_io_t *io)
@@ -822,6 +870,7 @@ int main(void)
     assert(c3_rt_sched_standalone_cutoff(118u * 625u, true, 1400u, &cut));
     assert(cut.valid && cut.has_cutoff && cut.acl_nondef_blocked && !cut.acl_deferred);
 
+    test_per_adv_and_bis_tx(&io);
     test_foreign_idle_callback(&io);
     puts("rt_sched_v3: PASS");
 }

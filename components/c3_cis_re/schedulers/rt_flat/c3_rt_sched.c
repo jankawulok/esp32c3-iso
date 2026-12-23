@@ -89,11 +89,12 @@ static inline uintptr_t rt_ptr(uint32_t u)
 #define RT_BIS_OPP_GUARD_HUS 2600u
 
 #if C3_SCHED_V3
+static RT_DRAM c3_rt_bis_tx_hooks_t g_bis_tx_hooks;
 #if defined(ESP_PLATFORM)
 #include "c3_acl_controller_noop.h"
 #include "c3_acl_controller_rx.h"
 _Static_assert(CONFIG_ESP32C3_REV_MIN_FULL >= 3, "V3 requires the pinned ECO3 controller");
-extern uintptr_t lld_adv_env[], lld_con_env[], lld_sync_env[];
+extern uintptr_t lld_adv_env[], lld_con_env[], lld_sync_env[], lld_per_adv_env[];
 extern uint8_t *lld_scan_env;
 
 extern void r_lld_adv_evt_canceled_cbk_hack(void), r_lld_con_evt_start_cbk_eco(void);
@@ -104,11 +105,14 @@ static bool rt_v3_baseline(const uint32_t *table)
 {
     if (!esp_ptr_in_dram(table + 632) || lld_scan_env) return false;
     for (unsigned i = 0; i < CONFIG_BT_CTRL_BLE_MAX_ACT_EFF; ++i) {
-        if (lld_adv_env[i] || lld_con_env[i] || lld_sync_env[i]) return false;
+        if (lld_adv_env[i] || lld_con_env[i] || lld_sync_env[i] || lld_per_adv_env[i]) return false;
     }
     return table[0x1a8 / 4] == 0x4000101cu &&
         table[0x1a4 / 4] == (uintptr_t)r_lld_adv_evt_canceled_cbk_hack &&
         table[0x1b4 / 4] == 0x40001028u &&
+        table[0x2e0 / 4] == 0x400011d0u &&
+        table[0x2e4 / 4] == 0x400011d4u &&
+        table[0x2ec / 4] == 0x400011dcu &&
         table[0x348 / 4] == (uintptr_t)r_lld_con_evt_start_cbk_eco &&
         table[0x33c / 4] == (uintptr_t)r_lld_con_evt_canceled_cbk_eco &&
         table[0x358 / 4] == (uintptr_t)r_lld_con_frm_cbk &&
@@ -129,6 +133,7 @@ static bool RT_IRAM rt_dram(uintptr_t node, size_t bytes)
 static bool RT_IRAM rt_frame_valid(uint32_t cb, uint32_t token)
 {
     if (c3_acl_controller_rx_verify_frame(cb, token)) return true;
+    if (g_bis_tx_hooks.verify_frame && g_bis_tx_hooks.verify_frame(cb, token)) return true;
     if (cb == g_rt_sched.table[0x3f0 / 4]) {
         return token < 2 && rt_dram((uintptr_t)lld_scan_env, 8) &&
             rt_dram(((const uintptr_t *)lld_scan_env)[token], 36);
@@ -136,6 +141,7 @@ static bool RT_IRAM rt_frame_valid(uint32_t cb, uint32_t token)
     if (token >= CONFIG_BT_CTRL_BLE_MAX_ACT_EFF) return false;
     if (cb == g_rt_sched.table[0x358 / 4]) return rt_dram(lld_con_env[token], 36);
     if (cb == g_rt_sched.table[0x1b4 / 4]) return rt_dram(lld_adv_env[token], 36);
+    if (cb == g_rt_sched.table[0x2ec / 4]) return rt_dram(lld_per_adv_env[token], 36);
     return cb == g_rt_sched.table[0x148 / 4] && rt_dram(lld_sync_env[token], 36);
 }
 
@@ -153,6 +159,7 @@ static c3_rt_family_t RT_IRAM rt_family(uintptr_t node)
         uintptr_t adv = lld_adv_env[i];
         if (node == adv && rt_callbacks(node, 0x1a8, 0x1a4)) return C3_RT_ADV;
         if (adv && node == adv + 52u && rt_callbacks(node, 0x18c, 0x188)) return C3_RT_AUX;
+        if (node == lld_per_adv_env[i] && rt_callbacks(node, 0x2e4, 0x2e0)) return C3_RT_PER_ADV;
         if (node == lld_con_env[i] && rt_callbacks(node, 0x348, 0x33c)) return C3_RT_ACL;
         if (node == lld_sync_env[i] && rt_callbacks(node, 0x144, 0x140)) return C3_RT_SYNC;
     }
@@ -162,11 +169,17 @@ static c3_rt_family_t RT_IRAM rt_family(uintptr_t node)
         return C3_RT_SCAN;
     if (c3_acl_controller_noop_is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
         return C3_RT_BIS;
+    if (g_bis_tx_hooks.is_node &&
+        g_bis_tx_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
+        return C3_RT_BIS;
     return C3_RT_UNKNOWN;
 }
 #else
 static c3_rt_family_t rt_family(uintptr_t node)
 {
+    if (g_bis_tx_hooks.is_node &&
+        g_bis_tx_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
+        return C3_RT_BIS;
     return g_test_io->family(node);
 }
 #endif
@@ -440,7 +453,7 @@ static inline __attribute__((always_inline)) uint8_t rt_acl_defer_limit(void)
 #if C3_SCHED_V3
 static bool RT_IRAM rt_opportunistic(c3_rt_family_t f)
 {
-    return f == C3_RT_ADV || f == C3_RT_AUX || f == C3_RT_SCAN;
+    return f == C3_RT_ADV || f == C3_RT_AUX || f == C3_RT_PER_ADV || f == C3_RT_SCAN;
 }
 
 static uint32_t RT_IRAM rt_tier_action_fam(uint32_t rel, c3_rt_family_t family,
@@ -1190,7 +1203,9 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
 #if defined(ESP_PLATFORM)
     const uint32_t *words = descriptor;
     if (!rt_dram((uintptr_t)descriptor, 32) ||
-        !(c3_acl_controller_rx_prepared_program(node, descriptor) || rt_frame_valid(words[0], words[4])) ||
+        !(c3_acl_controller_rx_prepared_program(node, descriptor) ||
+          (g_bis_tx_hooks.prepared_program && g_bis_tx_hooks.prepared_program(node, descriptor)) ||
+          rt_frame_valid(words[0], words[4])) ||
         words[1] > RT_COARSE_MASK || words[2] >= 625) {
         g_rt_sched.fault = 1u;
         return false;
@@ -1542,6 +1557,21 @@ void RT_IRAM c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb)
     unsigned saved = rt_lock();
     g_rt_sched.on_foreign_idle = cb;
     rt_unlock(saved);
+}
+
+void RT_IRAM c3_rt_sched_set_bis_tx_hooks(const c3_rt_bis_tx_hooks_t *hooks)
+{
+#if C3_SCHED_V3
+    unsigned saved = rt_lock();
+    if (hooks) {
+        g_bis_tx_hooks = *hooks;
+    } else {
+        memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
+    }
+    rt_unlock(saved);
+#else
+    (void)hooks;
+#endif
 }
 
 bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)
@@ -1905,6 +1935,9 @@ bool c3_rt_sched_retire(c3_rt_sched_stats_t *out)
         *(uintptr_t *volatile *)&r_ip_funcs_p = (uintptr_t *)g_rt_sched.stock_table;
         __asm__ volatile("fence rw, rw" ::: "memory");
         g_rt_sched.active = 0u;
+#if C3_SCHED_V3
+        memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
+#endif
     }
 
     esp_cpu_intr_enable(irq8);
@@ -1950,6 +1983,7 @@ void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
 {
     memset(&g_rt_sched, 0, sizeof g_rt_sched);
 #if C3_SCHED_V3
+    memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
     retained_mask = finishing_mask = bis_programs = 0;
     bis_prog_node = 0u;
     start_dispatch_depth = 0u;
