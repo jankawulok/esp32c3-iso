@@ -1,5 +1,29 @@
 # Packaging validation
 
+## BIS player — per-burst attribution, `on_foreign_idle` wake & `defer=6` bench (2026-12-23)
+
+- **Bench & image**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1301`, MAC `3c:84:27:af:3d:e8`), `examples/bis_player` built with `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON` (`c3_bis_player.bin` `0x97890` B / `41%` free, ELF SHA-256 `48a81e2ed1a9740ab1e9fc7b7bee38bcb71dc9edd738ea05cb22ab9fb891727f`, artifacts outside Git), 4 × 12 s macOS CoreBluetooth `bleak` connects (`2 s` gap).
+- **Unit note**: `AIR` and `PLC_BURST air=` values are in half-microseconds (`1 hus = 0.5 µs`): `21,544 hus = 10.77 ms`, `10,284–19,281 hus = 5.14–9.64 ms`.
+- **Measured comparison** (same board, same 4 × 12 s bench):
+
+| Metric | `879e633` baseline | Pass 1 (`2M+DLE+thresh=10+defer 1/2→4`) | Pass 2 (`2M+DLE+thresh=10+defer 4→6`) | Attributed baseline (`879e633` + tags) | `on_foreign_idle` + `defer=6` |
+| --- | --- | --- | --- | --- | --- |
+| Connects succeeded | `4/4` | `3/4` (#4 scan timeout) | `4/4` | `3/4` (#4 scan timeout) | **`4/4`** (`reason=531`) |
+| `fault` / `hw_u` / `sw_u` / `eof_late` / `drop` / `restarts` | `0/0 / 0 / 0 / 0 / 0 / 0` | `0/0 / 0 / 0 / 0 / 0 / 0` | `0/0 / 0 / 0 / 0 / 0 / 0` | `0/0 / 0 / 0 / 0 / 0 / 0` | **`0/0 / 0 / 0 / 0 / 0 / 0`** |
+| `frames=3000` `PLC` | `4/9` (`13`) | `8/11` (`19`) | `5/9` (`14`) | `5/5` (`10`) | **`5/4` (`9`)** |
+| `frames=6000` `PLC` | `7/13` (`20`) | `19/20` (`39`) | `8/13` (`21`) | `9/10` (`19`) | **`8/8` (`16`, `99.73%`)** |
+| Handshake `PLC_BURST`s per connect | `2/3/3/5` (`13`) | `14/8/9/—` (`31`) | `6/4/2/3` (`15`) | `2/3/2/2` (`9`) | **`2/2/2/2` (`8`)** |
+| `late` / `miss_all` at Connect #3 | — | — | — | `2/1` / `2/0` | **`0/0` / `0/0`** (`1/0` at #4) |
+| `rt_max` (`ins/start/end` µs) | `16 / — / —` | `16 / 50 / 67` | `16 / 50 / 94` | `18 / 50 / 94` | **`20 / 50 / 94`** (`17/49/47` on #1) |
+
+- **Pass 1/2 conclusion**: Lowering handshake `acl_defer_max` (`4→1/2`, `6→4`) starved BIS during `itvl=9` (`astreak` `59 → 257`, handshake bursts `13 → 31`). `phy=2/2` was already negotiated by macOS CoreBluetooth without explicit app requests, so Pass 1/2 knobs (`DLE 64/620`, `2M PHY` request, `thresh=10`) were reverted.
+- **Root-cause attribution**: All 8 connect-time bursts in the attributed baseline had `rf=0/0`, `late=0/0`, `prog=3..10`, `acl=2..3` (`CONNECT_IND` holding air `10,284–19,281 hus` while declaring `2,658–2,862 hus`, followed by `as=2..6`). Post-connect/idle `both=1` bursts had `rf=1/2`, `late=1/0`, `plan=3f`, `acl=0` (external RF fades/interference).
+- **Audits & gates**:
+  - `check_scheduler_rt_closure.py` (`rt_prog_end_isr`, `rt_prog_skip_isr`, `c3_acl_controller_noop_notify_radio_idle_isr`, `rt_arb_insert`, `rt_arb_event_start_isr`, `c3_rt_sched_standalone_cutoff`): PASS (`direct_code_placement_pass: true`, `failures: []`, `30` ELF functions / `8,908` B).
+  - `audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`: PASS (`Direct scheduler transfers {'app': 0, 'rom': 39}`).
+  - `check_examples_build.py`: PASS (`9/9` ESP32-C3 targets built cleanly).
+  - `check_receiver_host.py`: PASS (`Receiver host gate: PASS (radio not tested)`, incl. new `test_foreign_idle_callback()`).
+
 ## BIS player — BLE connect & hardware I2S/GDMA dropout bench (2026-12-10)
 
 - **Bench & target**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem1101`, BT MAC `3c:84:27:af:3d:e8`), `examples/bis_player` built with `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON` (`c3_bis_player.bin` `0x96ca0` B -> `0x97390` B with `AIR` telemetry, directional guard, and `c0_pair`; artifacts outside Git), nRF52840 2-BIS 48 kHz / 10 ms / 120-byte stereo source (`BIG_sync=7038us`, `pres=30000us`), macOS CoreBluetooth `bleak` central (4 repeated connect/subscribe/log-stress/disconnect cycles).

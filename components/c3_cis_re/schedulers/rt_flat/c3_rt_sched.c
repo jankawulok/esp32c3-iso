@@ -1398,7 +1398,14 @@ static void RT_IRAM rt_prog_end_isr(void)
     uint32_t cyc = esp_cpu_get_cycle_count() - t0;
     if (cyc > g_rt_sched.end_cycles_max) g_rt_sched.end_cycles_max = cyc;
 #endif
+    c3_rt_radio_idle_fn_t idle_cb = NULL;
+#if C3_SCHED_V3
+    if (!g_rt_sched.fault && !n && !had_bis_prog && !ARB_CURR) {
+        idle_cb = g_rt_sched.on_foreign_idle;
+    }
+#endif
     rt_unlock(saved);
+    if (idle_cb) idle_cb();
 }
 
 static void RT_IRAM rt_prog_skip_isr(void)
@@ -1503,7 +1510,14 @@ static void RT_IRAM rt_prog_skip_isr(void)
         }
     }
 #endif
+    c3_rt_radio_idle_fn_t idle_cb = NULL;
+#if C3_SCHED_V3
+    if (skipped_count && !g_rt_sched.fault && !PROG_COUNT && !had_bis_prog && !ARB_CURR) {
+        idle_cb = g_rt_sched.on_foreign_idle;
+    }
+#endif
     rt_unlock(saved);
+    if (idle_cb) idle_cb();
 }
 
 const c3_rt_sched_t *RT_IRAM c3_rt_sched_state(void)
@@ -1521,6 +1535,13 @@ void RT_IRAM c3_rt_sched_set_acl_defer_max(uint8_t max_skips)
     if (max_skips < 1u) max_skips = 1u;
     if (max_skips > 8u) max_skips = 8u;
     g_rt_sched.acl_defer_max = max_skips;
+}
+
+void RT_IRAM c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb)
+{
+    unsigned saved = rt_lock();
+    g_rt_sched.on_foreign_idle = cb;
+    rt_unlock(saved);
 }
 
 bool RT_IRAM c3_rt_sched_node_is_deferrable_acl(uintptr_t elt)

@@ -9,6 +9,7 @@
 #endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "c3_acl_controller_noop.h"
 #include "c3_acl_controller_rx.h"
 #include "c3_acl_epoch.h"
 #include "c3_rt_sched.h"
@@ -44,6 +45,11 @@ bool mixed_sched_activate(void)
         return false;
     }
     const bool installed = c3_rt_sched_activate(mixed_rt_finish_begin, mixed_rt_finish_end);
+#if C3_CIS_RE_STANDALONE_STREAM
+    if (installed) {
+        c3_rt_sched_set_foreign_idle_cb(c3_acl_controller_noop_notify_radio_idle_isr);
+    }
+#endif
     live_window_active = installed;
     const c3_rt_sched_t *st = c3_rt_sched_state();
 #if C3_SCHED_V3
@@ -65,6 +71,9 @@ bool mixed_sched_retire(void)
         return false;
     }
     c3_rt_sched_stats_t stats = {0};
+#if C3_CIS_RE_STANDALONE_STREAM
+    c3_rt_sched_set_foreign_idle_cb(NULL);
+#endif
     const bool retired = c3_rt_sched_retire(&stats);
     live_window_active = false;
     const bool pass = retired && !stats.fault && stats.inserts > 0u && stats.ends > 0u;

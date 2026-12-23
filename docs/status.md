@@ -1,5 +1,18 @@
 # Status and remaining work
 
+## BIS player — `on_foreign_idle` wake, `defer=6`, and `PLC_BURST` attribution (2026-12-23)
+
+- **Status: further reduced, NOT completely eliminated yet** — across `4/4` BLE console connects (`reason=531`, `fault=0/0`, `hw_u=0`, `sw_u=0`, `eof_late=0`, `drop=0`, `restarts=0`), `frames=6000` dropped to **`PLC=8/8` (`16` total, `99.73%` clean)** with `late=0/0` and `miss_all=0/0` through 3 connects (`1/0` at #4, `6935` frames) and live `rt_max` watermarks of `20 / 50 / 94 µs` (`insert/start/end`).
+- **Implemented**:
+  - **IRAM foreign-idle wakeup**: Added `c3_rt_sched_set_foreign_idle_cb()` in [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c) and `c3_acl_controller_noop_notify_radio_idle_isr()` in [`c3_acl_controller_noop.c`](../components/c3_cis_re/c3_acl_controller_noop.c), wired in [`mixed_sched_activator.c`](../examples/bis_player/main/mixed_sched_activator.c), so clearing a foreign ACL/ADV program wakes `stream_owner` immediately instead of waiting up to 1 ms for the next tick. Covered by `test_foreign_idle_callback()` in [`test_rt_sched_v3.c`](../components/c3_cis_re/tests/test_rt_sched_v3.c).
+  - **Immediate handshake deferral (`conn_itvl <= 16`)**: Promoted `acl_defer_max` from `4` to `6` immediately in `BLE_GAP_EVENT_CONNECT` (keeping `conn_itvl == 0` at `4` for `CONNECT_IND`) and removed the delayed `conn_ticks == 4` promotion in [`main.c`](../examples/bis_player/main/main.c).
+  - **Telemetry & per-`PLC_BURST` attribution**: Added `rt_max=<ins>/<start>/<end>us` + `phy=X/Y` reporting in [`main.c`](../examples/bis_player/main/main.c) (macOS CoreBluetooth negotiates `phy=2/2` on its own) and per-burst delta tags (`rf`, `late`, `prog`, `wc`, `ac`, `as`, `fail`, `plan`, `acl`, `adv`, `sk`, `air`) in [`controller_stream_audio.c`](../examples/bis_player/main/controller_stream_audio.c).
+- **Unit correction (`hus` = `0.5 µs`)**: Earlier notes conflated `hus` with `µs`. Actual `CONNECT_IND` `NODE_DUR` is `21,544 hus = 10.77 ms`, and observed `acl_air` during initial connect is `10,284–19,281 hus = 5.14–9.64 ms` (while `node`/`desc` on the `CONNECT_IND` event only declared `2,658–2,694 hus = 1.33 ms`).
+- **What remains open**:
+  1. Every connect still produces a deterministic 2-frame (`len=1`) handshake signature: Frame A on `CONNECT_IND` (`prog=4..11`, `rf=0/0`, `air=10,284..11,402 hus`), and Frame B during `itvl=9` (`as=3..6`, `fail=2..5`, `prog=7..8`).
+  2. Occasional idle/steady-state `rf=1/2 late=1/0` `both=1` bursts (`plan=3f`, `acl=0`) from external 2.4 GHz RF fades/interference.
+  - [Validation details](validation.md#bis-player--per-burst-attribution-on_foreign_idle-wake--defer6-bench-2026-12-23)
+
 ## `rt_flat` (V3) consolidation & BAP/BASS hardening (2026-12-23)
 
 - **Scheduler direction**: `schedulers/global_mode_b` (`c3_sched_*`) is retained as a **frozen reference implementation only**; `schedulers/rt_flat` (`c3_rt_sched.c`, V3) is the active target scheduler for `auracast_speaker`, `bis_player`, and concurrent ACL+BIS/CIS integration.

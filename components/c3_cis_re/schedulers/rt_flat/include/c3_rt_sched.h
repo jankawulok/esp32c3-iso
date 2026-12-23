@@ -4,6 +4,7 @@
 
 typedef unsigned (*c3_rt_finish_begin_fn_t)(void);
 typedef void (*c3_rt_finish_end_fn_t)(unsigned ticket);
+typedef void (*c3_rt_radio_idle_fn_t)(void);
 
 typedef enum {
     C3_RT_UNKNOWN, C3_RT_ADV, C3_RT_AUX, C3_RT_SCAN, C3_RT_SYNC, C3_RT_ACL, C3_RT_BIS,
@@ -35,6 +36,7 @@ typedef struct {
     uint8_t acl_defer_max;
     c3_rt_finish_begin_fn_t finish_begin;
     c3_rt_finish_end_fn_t finish_end;
+    c3_rt_radio_idle_fn_t on_foreign_idle;
 } c3_rt_sched_t;
 
 typedef struct {
@@ -100,6 +102,7 @@ bool c3_rt_sched_prog_skip(void);
 bool c3_rt_sched_reconcile(void);
 bool c3_rt_sched_acl_defer_allowed(void);
 void c3_rt_sched_set_acl_defer_max(uint8_t max_skips);
+void c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb);
 bool c3_rt_sched_node_is_deferrable_acl(uintptr_t elt);
 
 #if !defined(ESP_PLATFORM)

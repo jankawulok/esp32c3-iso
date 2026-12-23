@@ -22,6 +22,7 @@ bool c3_acl_controller_stream_reset_for_next(void);
 #if C3_CIS_RE_STANDALONE_STREAM
 void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model, bool allow_acl_defer);
 bool c3_acl_controller_noop_lease_ready(void);
+void c3_acl_controller_noop_notify_radio_idle_isr(void);
 #endif
 bool c3_acl_controller_noop_is_own_node(uintptr_t node);
 bool c3_acl_controller_noop_is_node(uintptr_t node, uint32_t start_cbk, uint32_t cancel_cbk);

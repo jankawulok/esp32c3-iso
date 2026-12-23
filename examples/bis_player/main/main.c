@@ -649,7 +649,7 @@ update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
     if (conn_itvl == 0u) {
         c3_rt_sched_set_acl_defer_max(4u);
     } else if (conn_itvl <= 16u) {
-        c3_rt_sched_set_acl_defer_max(4u);
+        c3_rt_sched_set_acl_defer_max(6u);
     } else if (conn_itvl <= 48u) {
         c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
     } else {
@@ -743,15 +743,20 @@ drain_gap_logs(void)
 #if C3_CIS_RE_RT_SCHED
         c3_rt_sched_air_diag_t ad;
         c3_rt_sched_get_air_diag(&ad, true);
+        const c3_rt_sched_t *rt = c3_rt_sched_state();
         ESP_LOGW(TAG, "AIR kind=%u acl_ins=%" PRIu32 " node=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
                  " desc=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
                  " acl_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")"
-                 " bis_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")",
+                 " bis_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")"
+                 " rt=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "us",
                  (unsigned)e->kind, ad.acl_ins_count,
                  ad.acl_node_dur_min_hus, ad.acl_node_dur_max_hus, ad.acl_node_dur_last_hus,
                  ad.acl_desc_dur_min_hus, ad.acl_desc_dur_max_hus, ad.acl_desc_dur_last_hus,
                  ad.acl_air_min_hus, ad.acl_air_max_hus, ad.acl_air_last_hus, ad.acl_ends,
-                 ad.bis_air_min_hus, ad.bis_air_max_hus, ad.bis_air_last_hus, ad.bis_ends);
+                 ad.bis_air_min_hus, ad.bis_air_max_hus, ad.bis_air_last_hus, ad.bis_ends,
+                 rt->insert_cycles_max / 160u,
+                 rt->start_cycles_max / 160u,
+                 rt->end_cycles_max / 160u);
 #endif
         ++t;
         atomic_store_explicit(&s_gap_log_tail, t, memory_order_release);
@@ -1216,19 +1221,23 @@ static void console_status_cb(void)
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     c3_acl_controller_rx_get_stats(&ev, rgood, rmiss, cgood);
 #endif
-    uint32_t rt_ins = 0u, rt_max_us = 0u;
+    uint32_t rt_ins = 0u, rt_max_us = 0u, rt_start_us = 0u, rt_end_us = 0u;
 #if C3_CIS_RE_RT_SCHED
     const c3_rt_sched_t *rt = c3_rt_sched_state();
     rt_ins = rt->inserts;
     rt_max_us = rt->insert_cycles_max / 160u;
+    rt_start_us = rt->start_cycles_max / 160u;
+    rt_end_us = rt->end_cycles_max / 160u;
 #endif
     uint16_t acl_itvl = 0u;
+    uint8_t tx_phy = 0u, rx_phy = 0u;
     uint16_t h = connection_handle;
     if (h != BLE_HS_CONN_HANDLE_NONE) {
         struct ble_gap_conn_desc desc;
         if (ble_gap_conn_find(h, &desc) == 0) {
             acl_itvl = desc.conn_itvl;
         }
+        (void)ble_gap_read_le_phy(h, &tx_phy, &rx_phy);
     }
     uint32_t i2s_u = 0u, i2s_hw_u = 0u;
     uint32_t eof_min = 0u, eof_max = 0u, eof_late = 0u, zdrop[2] = {0};
@@ -1270,10 +1279,11 @@ static void console_status_cb(void)
 #endif
     ble_console_printf(
         "[STAT] rx_ev=%" PRIu32 " good=%" PRIu32 "/%" PRIu32 " miss=%" PRIu32 "/%" PRIu32
-        " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32 " rt_max=%" PRIu32
-        "us acl_itvl=%u\n",
+        " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32 " rt_ins=%" PRIu32
+        " rt_max=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "us acl_itvl=%u phy=%u/%u\n",
         ev, rgood[0], rgood[1], rmiss[0], rmiss[1], cgood[0], cgood[1], cgood[2],
-        rt_ins, rt_max_us, (unsigned)acl_itvl);
+        rt_ins, rt_max_us, rt_start_us, rt_end_us, (unsigned)acl_itvl,
+        (unsigned)tx_phy, (unsigned)rx_phy);
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     uint32_t ndiag[6] = {0}, rdiag[6] = {0};
     c3_acl_controller_noop_get_diag(ndiag);
@@ -1459,7 +1469,7 @@ static void controller_source_task(void *arg)
 #if C3_CIS_RE_ACL_BIS_REPLACEMENT_ROUTES
         bool clean=false;
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
-        unsigned upd_wait = 0u, upd_tries = 0u, conn_ticks = 0u;
+        unsigned upd_wait = 0u, upd_tries = 0u;
 #if C3_CIS_RE_LEAN_BUILD
         unsigned drain_wait = 0u;
 #endif
@@ -1473,19 +1483,7 @@ static void controller_source_task(void *arg)
             if (h == BLE_HS_CONN_HANDLE_NONE) {
                 upd_wait = 0u;
                 upd_tries = 0u;
-                conn_ticks = 0u;
             } else {
-                if (conn_ticks < 100u) {
-                    ++conn_ticks;
-                }
-#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_STANDALONE_STREAM
-                if (conn_ticks == 4u) {
-                    struct ble_gap_conn_desc est_desc;
-                    if (ble_gap_conn_find(h, &est_desc) == 0 && est_desc.conn_itvl <= 16u) {
-                        c3_rt_sched_set_acl_defer_max(6u);
-                    }
-                }
-#endif
                 if (upd_tries < (C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u)) {
                     struct ble_gap_conn_desc desc;
                     bool itvl_ok = false;

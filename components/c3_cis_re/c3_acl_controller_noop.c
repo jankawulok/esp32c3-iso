@@ -338,6 +338,20 @@ bool c3_acl_controller_noop_lease_ready(void)
     return atomic_load_explicit(&lease_state,memory_order_acquire)==1u &&
         !atomic_load_explicit(&fault,memory_order_acquire);
 }
+void IRAM_ATTR c3_acl_controller_noop_notify_radio_idle_isr(void)
+{
+    if (!stream_owner ||
+        atomic_load_explicit(&lease_state, memory_order_acquire) != 1u ||
+        atomic_load_explicit(&batch_claimed, memory_order_acquire) ||
+        atomic_load_explicit(&fault, memory_order_acquire)) {
+        return;
+    }
+    BaseType_t wake = pdFALSE;
+    vTaskNotifyGiveFromISR(stream_owner, &wake);
+    if (wake) {
+        portYIELD_FROM_ISR();
+    }
+}
 static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,unsigned planned,
     bool allow_acl_defer,final_admission_t *trace)
 {

@@ -1,12 +1,17 @@
 #include "controller_stream_audio.h"
 #if C3_SAMPLE_CONTROLLER_AUDIO
 #include "controller_audio_pair.h"
+#include "c3_acl_controller_noop.h"
+#include "c3_acl_controller_preflight.h"
 #include "c3_acl_controller_rx.h"
 #include "c3_bis_plan.h"
 #include "c3_bis_timing.h"
 #include "c3_bt_probe.h"
 #include "c3_lc3_stereo.h"
 #include "c3_bis_pcm_output.h"
+#if C3_CIS_RE_RT_SCHED
+#include "c3_rt_sched.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
@@ -32,15 +37,68 @@ static bool used;
 static atomic_uint stat_frames,stat_valid[2],stat_plc[2],stat_stale,stat_future,stat_dropped,stat_errors,stat_avg_dec,stat_max_dec;
 #define PLC_BURST_SLOTS 16u
 typedef struct {
+    uint32_t rmiss[2],late[2];
+    uint32_t prog,wclose,aclose,astreak,fail;
+    uint32_t acl_acc,adv_acc,skips,cancels;
+    uint32_t acl_ends,acl_air_last,acl_node_last;
+    uint8_t planned;
+} plc_diag_snap_t;
+typedef struct {
     uint32_t start_ms,end_ms,start_frame;
     uint16_t len,ch0,ch1,both_lost,max_dec_us;
     uint32_t hw_u,sw_u;
+    uint16_t d_rmiss0,d_rmiss1,d_late0,d_late1;
+    uint16_t d_prog,d_wclose,d_aclose,d_astreak,d_fail;
+    uint16_t d_acl_acc,d_adv_acc,d_skips;
+    uint32_t acl_air_last,acl_node_last;
+    uint8_t planned;
 } plc_burst_t;
 static plc_burst_t plc_bursts[PLC_BURST_SLOTS];
 static atomic_uint plc_burst_head,plc_burst_tail,stat_plc_streak_max;
+static uint16_t sat_delta16(uint32_t cur,uint32_t prev)
+{
+    uint32_t d=cur-prev;
+    return (uint16_t)(d>65535u?65535u:d);
+}
+static void capture_diag_snap(plc_diag_snap_t *s)
+{
+    memset(s,0,sizeof(*s));
+    uint32_t pdiag[9]={0};
+    c3_acl_controller_preflight_get_standalone_diag(pdiag);
+    s->prog=pdiag[0];
+    s->wclose=pdiag[2];
+    s->aclose=pdiag[4];
+    s->astreak=pdiag[6];
+    s->fail=pdiag[7];
+#if C3_CIS_RE_ACL_CONTROLLER_STREAM
+    uint32_t rmiss[2]={0},rdiag[6]={0},ndiag[6]={0};
+    c3_acl_controller_rx_get_stats(NULL,NULL,rmiss,NULL);
+    c3_acl_controller_rx_get_diag(rdiag);
+    c3_acl_controller_noop_get_diag(ndiag);
+    s->rmiss[0]=rmiss[0];
+    s->rmiss[1]=rmiss[1];
+    s->late[0]=rdiag[2];
+    s->late[1]=rdiag[3];
+    s->planned=(uint8_t)((ndiag[1]>>16)&0xffu);
+#endif
+#if C3_CIS_RE_RT_SCHED
+    const c3_rt_sched_t *rt=c3_rt_sched_state();
+    s->skips=rt->skips;
+    s->cancels=rt->cancels;
+#if C3_SCHED_V3
+    s->acl_acc=rt->accepted[C3_RT_ACL];
+    s->adv_acc=rt->accepted[C3_RT_ADV];
+#endif
+    c3_rt_sched_air_diag_t ad;
+    c3_rt_sched_get_air_diag(&ad,false);
+    s->acl_ends=ad.acl_ends;
+    s->acl_air_last=ad.acl_air_last_hus;
+    s->acl_node_last=ad.acl_node_dur_last_hus;
+#endif
+}
 static void push_plc_burst(uint32_t start_ms,uint32_t end_ms,uint32_t start_frame,
                            uint16_t len,uint16_t ch0,uint16_t ch1,uint16_t both_lost,
-                           uint16_t max_dec_us)
+                           uint16_t max_dec_us,const plc_diag_snap_t *before)
 {
     unsigned prev_max=atomic_load_explicit(&stat_plc_streak_max,memory_order_relaxed);
     if(len>prev_max)atomic_store_explicit(&stat_plc_streak_max,len,memory_order_relaxed);
@@ -49,10 +107,27 @@ static void push_plc_burst(uint32_t start_ms,uint32_t end_ms,uint32_t start_fram
     if(h-t>=PLC_BURST_SLOTS)return;
     uint32_t sw_u=0u;
     c3_bis_pcm_output_get_health(&sw_u,NULL,NULL,NULL);
+    plc_diag_snap_t cur;
+    capture_diag_snap(&cur);
     plc_bursts[h%PLC_BURST_SLOTS]=(plc_burst_t){
         .start_ms=start_ms,.end_ms=end_ms,.start_frame=start_frame,
         .len=len,.ch0=ch0,.ch1=ch1,.both_lost=both_lost,.max_dec_us=max_dec_us,
         .hw_u=c3_bis_pcm_output_get_hw_underruns(),.sw_u=sw_u,
+        .d_rmiss0=sat_delta16(cur.rmiss[0],before->rmiss[0]),
+        .d_rmiss1=sat_delta16(cur.rmiss[1],before->rmiss[1]),
+        .d_late0=sat_delta16(cur.late[0],before->late[0]),
+        .d_late1=sat_delta16(cur.late[1],before->late[1]),
+        .d_prog=sat_delta16(cur.prog,before->prog),
+        .d_wclose=sat_delta16(cur.wclose,before->wclose),
+        .d_aclose=sat_delta16(cur.aclose,before->aclose),
+        .d_astreak=sat_delta16(cur.astreak,before->astreak),
+        .d_fail=sat_delta16(cur.fail,before->fail),
+        .d_acl_acc=sat_delta16(cur.acl_acc,before->acl_acc),
+        .d_adv_acc=sat_delta16(cur.adv_acc,before->adv_acc),
+        .d_skips=sat_delta16(cur.skips,before->skips),
+        .acl_air_last=cur.acl_air_last,
+        .acl_node_last=cur.acl_node_last,
+        .planned=cur.planned,
     };
     atomic_store_explicit(&plc_burst_head,h+1u,memory_order_release);
 }
@@ -117,6 +192,8 @@ static void worker(void *arg)
     bool have_offered=false,cached_valid=false,start_gate_open=false;
     uint32_t streak_start_ms=0,streak_end_ms=0,streak_start_frame=0;
     uint16_t streak_len=0,streak_ch0=0,streak_ch1=0,streak_both=0,streak_max_dec=0;
+    plc_diag_snap_t clean_snap={0};
+    capture_diag_snap(&clean_snap);
     for(;;) {
         int64_t now=esp_timer_get_time();
         bool clean=false;
@@ -241,9 +318,10 @@ static void worker(void *arg)
                     ++both;
                     if(streak_len>0u) {
                         push_plc_burst(streak_start_ms,streak_end_ms,streak_start_frame,
-                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec);
+                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec,&clean_snap);
                         streak_len=streak_ch0=streak_ch1=streak_both=streak_max_dec=0u;
                     }
+                    capture_diag_snap(&clean_snap);
                 } else {
                     uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000);
                     if(streak_len==0u) {
@@ -258,8 +336,9 @@ static void worker(void *arg)
                     if(us>streak_max_dec)streak_max_dec=(uint16_t)(us>65535u?65535u:us);
                     if(streak_len>=100u) {
                         push_plc_burst(streak_start_ms,streak_end_ms,streak_start_frame,
-                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec);
+                            streak_len,streak_ch0,streak_ch1,streak_both,streak_max_dec,&clean_snap);
                         streak_len=streak_ch0=streak_ch1=streak_both=streak_max_dec=0u;
+                        capture_diag_snap(&clean_snap);
                     }
                 }
                 ++frames;
@@ -343,9 +422,14 @@ void controller_stream_audio_poll_health(void)
     while(bt!=bh) {
         const plc_burst_t *b=&plc_bursts[bt%PLC_BURST_SLOTS];
         ESP_LOGW("acl_stereo_audio",
-            "PLC_BURST t=%" PRIu32 "..%" PRIu32 "ms f=%" PRIu32 " len=%u ch=%u/%u both=%u dec=%uus hw_u=%" PRIu32 " sw_u=%" PRIu32,
+            "PLC_BURST t=%" PRIu32 "..%" PRIu32 "ms f=%" PRIu32 " len=%u ch=%u/%u both=%u dec=%uus hw_u=%" PRIu32 " sw_u=%" PRIu32
+            " rf=%u/%u late=%u/%u prog=%u wc=%u ac=%u as=%u fail=%u plan=%02x acl=%u adv=%u sk=%u air=%" PRIu32 "/%" PRIu32,
             b->start_ms,b->end_ms,b->start_frame,(unsigned)b->len,(unsigned)b->ch0,
-            (unsigned)b->ch1,(unsigned)b->both_lost,(unsigned)b->max_dec_us,b->hw_u,b->sw_u);
+            (unsigned)b->ch1,(unsigned)b->both_lost,(unsigned)b->max_dec_us,b->hw_u,b->sw_u,
+            (unsigned)b->d_rmiss0,(unsigned)b->d_rmiss1,(unsigned)b->d_late0,(unsigned)b->d_late1,
+            (unsigned)b->d_prog,(unsigned)b->d_wclose,(unsigned)b->d_aclose,(unsigned)b->d_astreak,
+            (unsigned)b->d_fail,(unsigned)b->planned,(unsigned)b->d_acl_acc,(unsigned)b->d_adv_acc,
+            (unsigned)b->d_skips,b->acl_air_last,b->acl_node_last);
         atomic_store_explicit(&plc_burst_tail,++bt,memory_order_release);
     }
     static uint32_t last_checked_frames,last_warn_frames,last_plc[2];

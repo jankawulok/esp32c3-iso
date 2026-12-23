@@ -90,6 +90,77 @@ static void on_cancel_reenter(uintptr_t cbk, uintptr_t elt)
     }
 }
 
+static unsigned s_foreign_idle_calls;
+static void on_foreign_idle_cb(void)
+{
+    ++s_foreign_idle_calls;
+}
+
+static void test_foreign_idle_callback(c3_rt_sched_test_io_t *io)
+{
+    uint32_t d_acl[8] = {0x1111u, 112u, 0u, 625u, 1u, 0u, 0u, 0u};
+    uint32_t d_bis[8] = {0x2222u, 120u, 0u, 625u, 2u, 0u, 0u, 0u};
+    uint32_t d_acl2[8] = {0x3333u, 114u, 0u, 625u, 3u, 0u, 0u, 0u};
+
+    /* Foreign ACL prog_end when queue becomes empty and !ARB_CURR fires callback. */
+    reset_hw(io);
+    s_foreign_idle_calls = 0u;
+    c3_rt_sched_set_foreign_idle_cb(on_foreign_idle_cb);
+    acl[1] = 112u; acl[4] = 625u; acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    io->now_coarse = 110u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(s_foreign_idle_calls == 1u);
+
+    /* Foreign ACL prog_skip when queue becomes empty and !ARB_CURR fires callback. */
+    reset_hw(io);
+    s_foreign_idle_calls = 0u;
+    c3_rt_sched_set_foreign_idle_cb(on_foreign_idle_cb);
+    acl[1] = 112u; acl[4] = 625u; acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    io->now_coarse = 110u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(s_foreign_idle_calls == 1u);
+
+    /* BIS prog_end must NOT invoke on_foreign_idle. */
+    reset_hw(io);
+    s_foreign_idle_calls = 0u;
+    c3_rt_sched_set_foreign_idle_cb(on_foreign_idle_cb);
+    bis[1] = 120u; bis[4] = 625u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    io->now_coarse = 118u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_bis));
+    assert(c3_rt_sched_remove((uintptr_t)bis, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(s_foreign_idle_calls == 0u);
+
+    /* Foreign ACL prog_end while another program remains queued (PROG_COUNT > 0) must NOT fire. */
+    reset_hw(io);
+    s_foreign_idle_calls = 0u;
+    c3_rt_sched_set_foreign_idle_cb(on_foreign_idle_cb);
+    acl[1] = 112u; acl[4] = 625u; acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    io->now_coarse = 110u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_prog_push(d_acl2));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(queue[258] == 1u);
+    assert(s_foreign_idle_calls == 0u);
+}
+
 int main(void)
 {
     c3_rt_sched_test_io_t io = {
@@ -751,5 +822,6 @@ int main(void)
     assert(c3_rt_sched_standalone_cutoff(118u * 625u, true, 1400u, &cut));
     assert(cut.valid && cut.has_cutoff && cut.acl_nondef_blocked && !cut.acl_deferred);
 
+    test_foreign_idle_callback(&io);
     puts("rt_sched_v3: PASS");
 }
