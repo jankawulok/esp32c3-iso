@@ -2,7 +2,7 @@
 
 > **Purpose:** Complete static reverse-engineering findings for building an ESP32-C3 BIS Broadcaster (Auracast Sender) — covering raw baseband TX via `lld_test` (`CS.FORMAT = 28`) and periodic advertising `AUX_SYNC_IND` extended-header / ACAD construction (`lld_per_adv`) for live `BIGInfo` injection.
 >
-> Companion architecture, EMI, MMIO, and descriptor reference: [c3_ble_controller_handbook.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/c3_ble_controller_handbook.md).
+> Companion architecture, EMI, MMIO, and descriptor reference: [c3_ble_controller_handbook.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/c3_ble_controller_handbook.md). CEVA RW-BLE cross-reference guideline & applied audit: [ceva_rwble_reference_guideline.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_reference_guideline.md) and [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md).
 >
 > **Pinned to:** ESP-IDF v6.1 (`fff9895c82d744c7237be8847347bdd1b07c6643`), ESP32-C3 ECO3 rev 0.3+/0.4, `esp32c3_rev3_rom.elf` (SHA-256 `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`), `libbtdm_app.a` (SHA-256 `2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`). Read-only static analysis; no runtime firmware changes or RF TX tests performed in this pass.
 
@@ -47,7 +47,17 @@ Allocated via `MOD+0x120` (`r_ke_malloc(44, 0)`) and stored at `0x3fcdffa4`.
    - Stores EM offset in `env+36` and `TXDESC[0]+4` (`0x1400 + 4`, `TXDATAPTR`).
 2. **Enter test mode MMIO (`0x4002a480..0x4002a4ae`):**
    - `0x60031000` (`RWBLECNTL`): sets bit 14 (`0x4000`, `WHIT_DSB = 1` — disables whitening).
-   - `0x600310d0` (`RFTESTCNTL`): clears bit 11, sets bit 11 (`0x0800`, `INFINITETX = 1`).
+   - `0x600310d0` (`RFTESTCNTL`): clears bit 11, sets bit 11 (`0x0800`, **`TXPKTCNTEN = 1`** — enables TX packet counter in `CS+68`; **corrected by live C3 v0.4 silicon test on 2026-12-23, NOT `INFINITETX`**).
+   - **Silicon-confirmed `RFTESTCNTL` (`0x600310d0`) register map (ESP32-C3 ECO3 v0.4, readback mask `0x8b00f9ff`):**
+     - `[8:0]` `TXLENGTH` (RW, **CONFIRMED**): 9-bit TX payload length (`0..511 B`) when `TXLENGTHSRC = 1` (`RW_TX_ON` measured exact `(11 + len) * 4 + 100` µs on 2M PHY: `0 -> 144 µs`, `200 -> 945 µs`, `400 -> 1,744 µs`, `511 -> 2,188 µs`).
+     - `[11]` `TXPKTCNTEN` (RW, **CONFIRMED**): enables `CS[0]+68` TX counter (`cs68=7` vs `0` in 5 ms).
+     - `[12]` `TXPLDSRC` (RW, **CONFIRMED**): `0` = EM buffer (`TXDATAPTR`), `1` = HW PRBS.
+     - `[13]` `PRBSTYPE` (RW, **CONFIRMED**): `0` = PRBS9, `1` = PRBS15.
+     - `[14]` `TXLENGTHSRC` (RW, **CONFIRMED**): `0` = 8-bit `TXDESC` length, `1` = 9-bit `RFTESTCNTL.TXLENGTH`. *(Observed quirk: `TXLENGTHSRC=1` with `TXLENGTH ∈ {200, 400, 511}` emitted exactly 1 packet `cs68=1` and stopped, whereas `TXLENGTH=0` repeated every `625 µs`; `ENDEVTINT` still required `RFTEST_ABORT`. See [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md) for the `625 µs` slot-pacing hypothesis and BIS Broadcaster implication.)*
+     - `[15]` `INFINITETX` (RW, **CONFIRMED**): `1` = uninterrupted continuous TX burst (`RW_TX_ON` HIGH `4,186 µs` in 5 ms window and `9,186 µs` in 10 ms window with zero gaps, works with `TXPLDSRC=0/1` and `TXLENGTHSRC=0/1`).
+     - `[25:24]` *(present in `0xffffffff -> 0x8b00f9ff` readback; **HYPOTHESIS (from onsemi RSL15 `BB_RFTESTCNTL`)**: `PERCOUNT_MODE[1:0]` — untested on C3)*.
+     - `[27]` `RXPKTCNTEN` (RW, **CONFIRMED**): enables `CS[0]+74` RX counter (`rxint=16/cs74=16` vs `rxint=16/cs74=0`).
+     - `[31]` `INFINITERX` (RW, **CONFIRMED**): changes `FORMAT=29` RX termination to single continuous capture (`rxint=1/rxdesc=1` over 200 ms vs `rxint=16/rxdesc=16` when `0`).
 3. **Zero TX counters (`0x4002a4b2..0x4002a4dc`):**
    - Zeroes `CS[0]+68`, `CS[0]+70`, `CS[0]+72`.
 4. **Payload source selection (`0x4002a4e0..0x4002a728`):**
@@ -216,7 +226,7 @@ ESP32-C3 can reuse **stock NimBLE / ESP-IDF Extended + Periodic Advertising** (`
 | `lld_per_adv_env` (96 B) & `EM 0x2000 + act_id * 75` | **CONFIRMED** | ROM `0x400221fc..0x40023d70` |
 | `r_lld_per_adv_evt_start_chm_upd` (`IP+0x798`) unpatched & runs every event before `sch_prog_push` | **CONFIRMED** | `arch_main.o` + ROM `0x40022d88` |
 | `TXAEHEADER` 63 B cap & `TXADVLEN` update contract | **CONFIRMED** | ROM `0x40022b0c..0x40022bb6` |
-| `FORMAT = 28` single-packet termination with `INFINITETX = 0` | **UNKNOWN** | Bench Gate #1 |
+| `FORMAT = 28` single-packet termination with `INFINITETX = 0` | **CONFIRMED** (does NOT auto-stop) | On C3 v0.4 (`2026-12-23`), `TXLENGTHSRC=0` repeats every `625 µs` regardless of `bit 11` (`cs68=7` vs `0`), `txint=0`, and `txdone=0` (`txptr=0x0000`). Requires timed `RFTEST_ABORT` (`0x60031000 \|= 0x04000000`). *(Note: `TXLENGTHSRC=1` with `TXLENGTH ∈ {200, 400, 511}` stopped after 1 packet `cs68=1`, still requiring `RFTEST_ABORT` for `ENDEVTINT`.)* |
 | `FORMAT = 28` header byte 0 bits `[7:4]` (`CSSN`/`CSTF`) unmodified on air | **UNKNOWN** | Bench Gate #2 |
 | `FORMAT = 28` whitening works with `WHIT_DSB = 0` and custom AA/CRCInit | **UNKNOWN** | Bench Gate #3 |
 | `FORMAT = 28` supports non-zero `act_id` + `TXDESC[act_id * 9]` | **UNKNOWN** | Bench Gate #4 |
@@ -224,7 +234,7 @@ ESP32-C3 can reuse **stock NimBLE / ESP-IDF Extended + Periodic Advertising** (`
 
 ### Minimal Silicon Bench Gate (Next Hardware Step)
 
-1. **Single-shot `FORMAT=28` TX:** Verify `INFINITETX=0`, `TXPLDSRC=0` sends exactly one packet, asserts `TXDONE` (`TXDESC+0` bit 15), increments `CS+68`, and fires `ENDEVTINT` cleanly without `RFTEST_ABORT`.
+1. **Single-shot `FORMAT=28` TX (Gate #1 — updated after 2026-12-23 silicon test):** Because `bit 11` is `TXPKTCNTEN` (not `INFINITETX`), `TXINT` does **not** fire (`txint=0`), `TXDONE` stays `0`, and `TXLENGTHSRC=0` repeats every `625 µs` until `RFTEST_ABORT`, **single-shot BIS TX must terminate explicitly via a timed `RFTEST_ABORT` (`0x60031000 |= 0x04000000`)** immediately after packet airtime (or test whether `TXLENGTHSRC=1, TXLENGTH=payload_len` cleanly guarantees 1-packet emission for BIS PDU lengths `<=251 B` before `RFTEST_ABORT`).
 2. **Header passthrough:** Capture on a second C3 (or nRF/MT7925 sniffer) to confirm `TXDESC+2[7:0]` bits `[7:0]` (`LLID`, `CSSN`, `CSTF`) appear verbatim on air.
 3. **Whitening & custom AA/CRCInit:** Verify `WHIT_DSB=0` with a non-DTM AA/CRCInit on 2M PHY passes CRC on the receiver.
 4. **Non-zero `act_id`:** Confirm `CS[act_id]` + `TXDESC[act_id * 9]` coexists with an active advertising/ACL slot without touching `CS[0]`/`TXDESC[0]`.

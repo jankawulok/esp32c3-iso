@@ -90,7 +90,7 @@ Sources: `r_lld_test_start` (`0x4002a0ec`), `r_lld_test_evt_start_cbk` (`0x40029
 
 - **`r_lld_test_start` TX payload path** (`0x4002a43e..0x4002a728`):
   1. Allocates a 255-byte EM buffer via `IP+0xc4` (`r_ble_util_buf_acl_tx_alloc(255)`, pool `EM 0x9C00 + i*0x400`), storing the EM offset in `TXDESC[0]+4` (`TXDATAPTR`).
-  2. Sets `RFTESTCNTL` (`0x600310d0`) bit 11 (`0x0800`, `INFINITETX = 1`).
+  2. Sets `RFTESTCNTL` (`0x600310d0`) bit 11 (`0x0800`, **`TXPKTCNTEN = 1`** — enables `CS+68` TX counter; corrected by 2026-12-23 C3 v0.4 silicon test, NOT `INFINITETX`).
   3. Tests `(1 << payload_type)`:
      - `payload_type ∈ {0, 3}` (mask `0x09`, PRBS9/PRBS15): sets `RFTESTCNTL[12] = 1` (`TXPLDSRC = 1`, HW PRBS generator) and `RFTESTCNTL[13] = payload_type & 1` (`PRBSTYPE`).
      - `payload_type ∈ {1, 2, 4, 5, 6, 7}` (mask `0xF6`, fixed byte patterns): `memcpy`s `data_len` bytes to `mapper(em_buf)` and **clears `RFTESTCNTL[12] = 0` (`TXPLDSRC = 0`, `0x4002a6fc..0x4002a70a`)** — hardware reads and transmits arbitrary payload bytes directly from `TXDATAPTR` in EM.
@@ -109,7 +109,7 @@ Sources: `r_lld_test_start` (`0x4002a0ec`), `r_lld_test_evt_start_cbk` (`0x40029
 
 ### 2.1 Continuous RX Survives CRC Errors (CONFIRMED)
 
-- `r_lld_test_start` RX sets `CS+0[4:0] = 29`, `CS+26 = 0x8026`, `CS+40 = 255`, `CS+42 = 0`, and `RFTESTCNTL[27] = 1` (`0x08000000`, `INFINITERX`, `0x4002a1ca..0x4002a1e0`).
+- `r_lld_test_start` RX sets `CS+0[4:0] = 29`, `CS+26 = 0x8026`, `CS+40 = 255`, `CS+42 = 0`, and `RFTESTCNTL[27] = 1` (`0x08000000`, **`RXPKTCNTEN`**, `0x4002a1ca..0x4002a1e0` — corrected by 2026-12-23 C3 v0.4 silicon test; `INFINITERX` is **bit 31** `0x80000000`).
 - `r_lld_test_frm_cbk` (`0x4000131c -> 0x4002a090..0x4002a0ea`):
   - `status == 2` (`RXINT`) dispatches to `r_lld_test_rx_isr` (`0x40001328 -> 0x40029f16..0x40029f4a`), which simply loops `while (r_lld_rxdesc_check(0)) { r_lld_rxdesc_free(); }`. It never checks `d[1]` error bits and never stops the event.
   - `status == 0/1` dispatches to `r_lld_test_frm_isr_hack` (`lld_test.o`) → `r_lld_test_frm_isr` (`0x40029f68..0x4002a08e`), which terminates **only** when `env->state == 2` (set by `r_lld_test_stop_hack` via `RWBLECNTL |= 0x04000000` `RFTEST_ABORT`); otherwise it increments priority and re-inserts into `sch_arb`.
@@ -140,12 +140,13 @@ Cross-verified across `r_lld_rxdesc_check` (`0x4002022c`), `r_lld_rxdesc_free` (
 - Software path (**CONFIRMED**): `r_lld_rxdesc_check` does not filter or wipe on `d[1] & 0x0008`; `r_lld_rxdesc_free` unconditionally frees `d[9]` and zeroes it. Note that [c3_dtm_probe.c](file:///Volumes/Projects/esp32c3-iso/components/c3_cis_re/c3_dtm_probe.c#L366-L374) intentionally skipped copying when `error_flags_raw != 0u`.
 - Hardware DMA retention (**LIKELY**, verify in Bench Step #2): RW-BLE streams payload bytes into `EM[d[9]]` prior to evaluating the trailing 3-byte CRC24, so payload bytes should remain intact when `d[1] & 0x0008` is set.
 
-### 2.3 Hard 255-Byte Silicon Ceiling (CONFIRMED)
+### 2.3 `RFTESTCNTL` (`0x600310d0`) Extended TX Lengths & `INFINITETX` (UPDATED 2026-12-23 — Silicon Verified!)
 
-A full audit of all 50 ROM functions plus `lld_test.o`, `lld_adv.o`, `sch_prog.o`, `bt_rw_v9.o`, `rwble.o`, and `libbtbb.a` accessing `0x60031000..0x60031530` found **no** CS bit or MMIO register that disables BLE length-field termination or enables raw unframed streaming:
-- `RFTESTCNTL` (`0x600310d0`) exposes only `INFINITETX[11]`, `TXPLDSRC[12]`, `PRBSTYPE[13]`, and `INFINITERX[27]`.
-- `CS+40` (`RXMAXBUF`) is capped at `255`; `TXPHCE[15:8]` and `RXPH[15:8]` are 8-bit length fields.
-- Backing EM pools are sized `256 B` (`EM ACL TX BUFFER`) and `272 B` (`EM DATA RX BUFFER`, 5-byte prefix → 267 B usable).
+Live ESP32-C3 rev v0.4 testing (`RFTESTCNTL` readback mask `0x8b00f9ff`) **corrected** the earlier static assumption that `FORMAT=28` is strictly capped at 255 B:
+- `RFTESTCNTL` implements **all** CEVA test-mode fields: `TXLENGTH[8:0]`, `TXPKTCNTEN[11]`, `TXPLDSRC[12]`, `PRBSTYPE[13]`, `TXLENGTHSRC[14]`, `INFINITETX[15]`, `RXPKTCNTEN[27]`, and `INFINITERX[31]` (plus unknown RW bits `[25:24]`).
+- **9-bit `TXLENGTH` (`TXLENGTHSRC=1`, `INFINITETX=0`) CONFIRMED:** `RW_TX_ON` matched `(11 + len) * 4 + 100` µs on 2M PHY to the microsecond (`0 -> 144 µs`, `200 -> 945 µs`, `400 -> 1,744 µs` from a 1652 B ADV TX EM buffer, `511 -> 2,188 µs`). This alone supports up to **`511 B` (~63 B 802.15.4 PSDU)** in a single `FORMAT=28` TX packet.
+- **Uninterrupted `INFINITETX` (`bit 15 = 1`) CONFIRMED:** Single gapless `RW_TX_ON` pulse of **`4,186 µs`** (5 ms abort) and **`9,186 µs`** (10 ms abort) with both `TXPLDSRC=0` (EM buffer) and `TXPLDSRC=1` (PRBS9). Dynamic EM ping-pong re-fetch (Task 2C) remains **UNKNOWN** pending a second ESP32-C3 / SDR capture.
+- **RX ceiling unchanged (CONFIRMED):** `CS+40` (`RXMAXBUF`) is capped at `255`, `RXPH[15:8]` is 8-bit, and `EM DATA RX BUFFER` holds `267 B` usable (`272 B` block minus 5 B prefix).
 
 ### 2.4 SFD Access-Address Alignment Trick for Standard 802.15.4 RX (CONFIRMED Mathematically)
 
@@ -212,8 +213,8 @@ All 8 even channels align exactly to the BLE 2 MHz grid with zero PHY modificati
 
 | Capability | Verdict | Ceiling / Constraint | Primary Primitive |
 |---|---|---|---|
-| Arbitrary-payload unwhitened 2M **TX** | **CONDITIONAL GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **25 B PSDU** with 4 B preamble (`48 + 25×8 = 248 ≤ 255 B`); ≤ **27 B PSDU** with 2 B preamble; 5 B ACK = `88 B` fits easily. Full 127 B MTU (`1064 B`) impossible. | `CS.FORMAT = 28`, `CS+4 = 0x1001`, `CS+22[5:0] = 22`, `RWBLECNTL[14] = 1`, `RFTESTCNTL[12] = 0` (`TXPLDSRC = 0`), `TXDESC+4 = EM buf` |
-| Continuous single-channel 2M **RX** surviving CRC errors | **CONDITIONAL GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **29–30 B PSDU** via SFD AA-alignment trick (`BLE_len = 247` or `252 B`). Hard 255 B PDU silicon cap. | `c3_rx_record_re_dtm_plan()` (`FORMAT = 29`, `CS+4 = 0x1004`, `CS+22[5:0] = 22`, `CS+40 = 255`, `RFTESTCNTL[27] = 1`, `RWBLECNTL[14] = 1`) + `c3_rt_sched` / `c3_dtm_probe` without `error_flags_raw == 0` gate |
+| Arbitrary-payload unwhitened 2M **TX** | **CONDITIONAL GO** (up to `511 B` single pkt; `INFINITETX` continuous **CONFIRMED**) | **`TXLENGTHSRC=1, TXLENGTH=511`** (`2,188 µs`, ~63 B PSDU) **CONFIRMED** from 1652 B ADV TX EM buffer; `INFINITETX=1` (`bit 15`) gives gapless 4.2–9.2 ms TX (**2C dynamic EM ping-pong re-fetch pending 2nd board**) | `CS.FORMAT = 28`, `CS+4 = 0x1001`, `CS+22[5:0] = 22`, `RWBLECNTL[14] = 1`, `RFTESTCNTL[12] = 0`, `RFTESTCNTL[14]=1` / `[15]=1` |
+| Continuous single-channel 2M **RX** surviving CRC errors | **CONDITIONAL GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **29–30 B PSDU** via SFD AA-alignment trick (`BLE_len = 247` or `252 B`). Hard 255 B RX PDU silicon cap. | `c3_rx_record_re_dtm_plan()` (`FORMAT = 29`, `CS+4 = 0x1004`, `CS+22[5:0] = 22`, `CS+40 = 255`, `RFTESTCNTL[27] = 1` [`RXPKTCNTEN`], `RWBLECNTL[14] = 1`) + `c3_rt_sched` / `c3_dtm_probe` without `error_flags_raw == 0` gate |
 | Even channels (`12..26`) | **GO** | Exact 2 MHz grid match (`CS+22[5:0] = 3, 8, 12, 17, 22, 27, 32, 39`) | Standard `CS+22[5:0]` |
 | Odd channels (`11..25`) | **DEFER (LIKELY global shift)** | +1 MHz RFPLL SDM shift breaks concurrent BLE | `phy_rfpll.o:correct_rfpll_offset` |
 | Packet-less CCA / ED | **LIKELY** | Trigger sequence unverified | `0x600110b8` / `0x60031360` |

@@ -57,7 +57,11 @@ Scanning all `r_lld_*_start` constructors and `MOD+480` (`r_bt_rma_get_ant_by_ac
 
 ### 1.2 `TXDESC` Chaining & `INFINITETX` Audit
 
-- **DTM TX (`FORMAT=28`, **CONFIRMED**):** `r_lld_test_start` (`0x4002a572..0x4002a59c`) populates only `TXDESC[0]` (`EM 0x1400`), clears bit 15 (`&= 0x7fff`, `TXDONE=0`), and points `CS[0]+28` to `0x1400`. Setting `INFINITETX` (`RFTESTCNTL[11]`) retransmits complete framed DTM packets (`preamble + AA + 2 B header + <=255 B payload + 3 B CRC24`) separated by a mandatory inter-packet gap (`>=625 µs` slot / `T_IFS`); it does **not** splice multiple descriptors seamlessly into a single RF burst.
+- **DTM TX (`FORMAT=28`, UPDATED 2026-12-23 — Silicon Verified on C3 v0.4!):**
+  - Earlier static RE mislabeled `RFTESTCNTL[11]` as `INFINITETX`. Live ESP32-C3 v0.4 probing (`readback mask = 0x8b00f9ff`) **CONFIRMED** that **`[11]` is `TXPKTCNTEN`**, **`[14]` is `TXLENGTHSRC`**, **`[8:0]` is 9-bit `TXLENGTH` (`0..511 B`)**, and **`[15]` is the real `INFINITETX`**.
+  - **Probe 2A (`TXLENGTHSRC=1, INFINITETX=0`, **CONFIRMED**):** Direct `RW_TX_ON` edge timing matched `(11 + len) * 4 + 100` µs on 2M PHY (`0 -> 144 µs`, `200 -> 945 µs`, `400 -> 1,744 µs` using a 1652 B ADV TX EM buffer, `511 -> 2,188 µs`).
+  - **Probe 2B (`INFINITETX=1`, **CONFIRMED**):** Produced a single uninterrupted gapless `RW_TX_ON` pulse of **`4,186 µs`** (5 ms abort) and **`9,186 µs`** (10 ms abort) with both `TXPLDSRC=0` (EM buffer) and `TXPLDSRC=1` (PRBS9).
+  - **Probe 2C (dynamic EM ping-pong re-fetch, **UNKNOWN**):** `DATA_IDX (106)` produced `0` edges during TX on single-board loopback; over-the-air verification on a **second ESP32-C3** is required to prove whether hardware re-reads `EM[TXDATAPTR]` dynamically on pass 1+.
 - **Extended Advertising chain (**CONFIRMED**):** `r_lld_adv_ext_chain_none_construct` (`0x40015044..0x400150fc`) chains `TXDESC+0[14:0]` across `AUX_ADV_IND` / `AUX_CHAIN_IND`, but each PDU is separated by `AuxPtr` offsets (`>=300 µs`, `T_MAFS`) and framed independently with preamble, AA, header, and CRC24.
 - **ACL connection TX (**CONFIRMED**):** `r_lld_con_tx_prog_new_packet` (`0x4001a8e2..0x4001ac00`) chains ACL `TXDESC` entries across bidirectional exchanges separated by `T_IFS` (150 µs), never contiguously.
 
@@ -134,7 +138,7 @@ DAC TX playback hardware **is present on ESP32-C3** (**CONFIRMED**), but it is c
 ### 3.2 Track B2 — RW-BLE `DIAGCNTL`/`DIAGSTAT`, BT-BB & GPIO Matrix Routing
 
 #### RW-BLE Diagnostic Port (**CONFIRMED**)
-- **`0x60031050` = `BLE_DIAGCNTL`** (`libbtdm_app.a:r_lld_core_init` `0x70..0x130`, `ble_debug_controller_snap` `0x364..0x386`, ROM `r_rwble_isr` `0x4002e76e..0x4002e79a`): 4 × 8-bit bank selectors with bit 7 enable (`0x80808080`), e.g. `0x83828180` (banks `0x00/01/02/03`) and `0x838295a8` (banks `0x28/15/02/03`).
+- **`0x60031050` = `BLE_DIAGCNTL`** (`libbtdm_app.a:r_lld_core_init` `0x70..0x130`, `arch_main.o` `.L194` `0x36..0x48` writing **`0x87828180`**, `ble_debug_controller_snap` `0x364..0x386`, ROM `r_rwble_isr` `0x4002e76e..0x4002e79a`): 4 × 8-bit bank selectors with bit 7 enable (`0x80808080`), e.g. `0x87828180` (banks `0x00/01/02/07`), `0x83828180` (banks `0x00/01/02/03`), and `0x838295a8` (banks `0x28/15/02/03`). Public onsemi RSL10/RSL15 manuals omit the proprietary CEVA `0x00..0x3F` bank-to-signal table, so empirical C3 v0.4 sweeping is required; see [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md).
 - **`0x60031054` = `BLE_DIAGSTAT`**: live 32-bit CPU-polled snapshot register. Has no FIFO and no DMA request line.
 
 #### BT-BB MMIO (`0x60011000..0x60011fff`, **CONFIRMED**)
@@ -187,10 +191,10 @@ From `soc/gpio_sig_map.h` (lines 142–163), **22 BT/BLE baseband signals** (`10
 
 | Approach | Short Frames (≤25–30 B PSDU, 5 B ACKs) | Full 127 B PSDU RX | Full 127 B PSDU TX | Verdict & Notes |
 | --- | --- | --- | --- | --- |
-| **RW-BLE packetizer** (`FORMAT=28/29`, `WHIT_DSB=1`) | **CONDITIONAL GO** (≤25–27 B TX, ≤29–30 B RX) | **CONFIRMED NO-GO** | **CONFIRMED NO-GO** | Hard 8-bit PDU ceiling (`255 B`), mandatory preamble/AA/hdr/CRC24 and inter-packet gaps. |
+| **RW-BLE packetizer** (`FORMAT=28/29`, `WHIT_DSB=1`) | **CONDITIONAL GO** (`TXLENGTH <= 511 B` TX, ≤29–30 B RX) | **CONFIRMED NO-GO** (8-bit `RXPH[15:8]` = 255 B) | **CONFIRMED GO** up to `511 B` (`2,188 µs`, ~63 B PSDU); **`INFINITETX=1` (`bit 15`) gapless 4.2–9.2 ms CONFIRMED** — 127 B EM ping-pong **UNKNOWN** (needs 2nd C3 for OTA Probe 2C) | Silicon-verified `2026-12-23`: `RFTESTCNTL` mask `0x8b00f9ff` unlocks 9-bit `TXLENGTH` (`[14]/[8:0]`) and continuous `INFINITETX` (`[15]`) on C3 v0.4. |
 | **Post-demodulator stream tap** (`DATA_IDX`/`CLK_GPIO_IDX` or `BLE_DIAGCNTL` → `GPIO_LC_DIAG0..2` → SPI2/I2S GDMA) | **EXPLORATORY / UNKNOWN** | **EXPLORATORY / UNKNOWN** *(best & only realistic 127 B RX path)* | **CONFIRMED NO-GO** (output-only tap) | 250 KB/s fits comfortably in GDMA DRAM (64 KB = 256 ms). Blocked only by pre-sync gating, clock rate, and AFC hold unknowns. |
 | **Full raw I/Q RX (`adctrig`) + DAC TX (`dactrig`) SDR** | **NO-GO at 80 MS/s** (single bank) | **NO-GO at 80 MS/s** | **NO-GO at 80 MS/s** | Single exclusively-muxed 64 KB SRAM bank (`0x3fcb0000`) = `204.8 µs` at 80 MS/s (<5% of 4,256 µs). `<=3.85 MS/s` divider in `0x60033d90` is **UNKNOWN**. |
-| **Hybrid (C3-only)** (GPIO-diag/SPI2-GDMA RX + `FORMAT=28` TX) | **VIABLE IF** Probe 1 succeeds | **VIABLE IF** Probe 1 succeeds | **NO-GO** (>25–27 B PSDU) | Asymmetric only: unbounded RX + short TX (≤25 B / 5 B ACKs). Full bidirectional 127 B 802.15.4 (Thread/Zigbee/6LoWPAN) is **NO-GO on ESP32-C3** — use ESP32-C6 / ESP32-H2. |
+| **Hybrid (C3-only)** (GPIO-diag/SPI2-GDMA RX + `FORMAT=28` `INFINITETX` TX) | **VIABLE IF** Probe 1 succeeds | **VIABLE IF** Probe 1 succeeds | **EXPLORATORY / LIKELY** *(pending OTA Probe 2C EM re-fetch)* | If both Probe 1 (RX GPIO/GDMA) and Probe 2C (TX `INFINITETX` dynamic EM re-fetch) pass, **full bidirectional 127 B IEEE 802.15.4 becomes feasible on ESP32-C3**! Otherwise use ESP32-C6 / ESP32-H2. |
 
 ### Minimal Silicon Bench Verification Gate
 

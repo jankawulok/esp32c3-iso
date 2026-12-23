@@ -1,5 +1,15 @@
 # Packaging validation
 
+## `RFTESTCNTL` (`0x600310d0`) silicon verification (2026-12-23)
+
+- **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:ea`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `prog_delay=3`). Standalone probe built in `/tmp/c3_rftestcntl_probe` (deleted after capture; zero tracked C/Kconfig files modified), ELF SHA-256 `1e5b0761001c3837d487a6e28c9a2f72718eb2a4f9962deecd61185e06dc362a`.
+- **Task 1A — Readback mask**: `reset=0x00000000`, `rwblecntl=0x0010070f`, all tested fields (`0x1ff`, `0x800`, `0x1000`, `0x2000`, `0x4000`, `0x8000`, `0x08000000`, `0x80000000`) read back verbatim; `write=0xffffffff -> readback=0x8b00f9ff`.
+- **Task 1B — `FORMAT=28` `bit 11` (`TXPKTCNTEN`) vs single-shot**: Over 5 ms (`RW_TX_ON` GPIO edge capture, `1 µs` resolution, `err=0`, `txint=0`, `txptr=0x0000`, `txdone=0`, `abrt=1`), both `0x00000800` (`cs68=7`) and `0x00000000` (`cs68=0`) emitted `273 µs` HIGH pulses repeating every `625 µs` until `RFTEST_ABORT`. `bit 11` exclusively gates `CS+68`; `FORMAT=28` with `TXLENGTHSRC=0` does **not** auto-stop.
+- **Task 1C — `FORMAT=29` `bit 27` (`RXPKTCNTEN`) vs `bit 31` (`INFINITERX`)** (ch 37, 1M PHY, 200 ms ambient): `0x08000000 -> rxint=16, rxdesc=16, cs74=16`; `0x00000000 -> rxint=16, rxdesc=16, cs74=0`; `0x88000000 -> rxint=1, rxdesc=1, cs74=1`; `0x80000000 -> rxint=1, rxdesc=1, cs74=0`.
+- **Task 2A — 9-bit `TXLENGTH` (`TXLENGTHSRC=1`, `INFINITETX=0`)**: Exact `(11 + len) * 4 + 100` µs on 2M PHY (`TXDESC=32 B`): `TXLENGTH=0 -> 144 µs` (`cs68=7`, `625 µs` repeat); baseline `32 B -> 272 µs` (`cs68=7`); `200 -> 945 µs` (`cs68=1`); baseline `255 B -> 1,165 µs` (`cs68=3`); `400` (1652 B ADV TX EM buffer `0x2400`) `-> 1,744 µs` (`cs68=1`); `400` PRBS9 `-> 1,744 µs` (`cs68=1`); `511 -> 2,188 µs` (`cs68=1`).
+- **Task 2B — Gapless `INFINITETX=1` (`bit 15`)**: Single uninterrupted `RW_TX_ON` pulse across every variant: `5 ms` abort -> `4,186 µs` (`em240`, `txlen0`, `desc32`, `desc32_b11_0`) / `4,185 µs` (`prbs9`, `nocnt`); `10 ms` abort -> `9,186 µs` (`em240`, exact `+5,000 µs`).
+- **Task 2C — Dynamic EM ping-pong re-fetch**: Single-board `DATA_IDX (106)` loopback captured `0` edges during TX; over-the-air verification on a **second ESP32-C3** remains pending.
+
 ## BIS Broadcaster RF foundation (`FORMAT=28` + `BIGInfo` ACAD) (2026-12-23)
 
 - **Host & API gates**:
