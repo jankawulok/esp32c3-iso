@@ -1,5 +1,11 @@
 # Status and remaining work
 
+## `c3_bis_tx_driver` `FORMAT=2` Migration & `BLE_DIAGSTAT bank=0x3f` RF Probe (2026-12-24)
+
+- **Committed baseline**: `73bd200` (12 verified IEEE 802.15.4 + RE files).
+- **`FORMAT=2` migration complete** ([`c3_bis_tx_driver.h`](../components/c3_cis_re/include/c3_bis_tx_driver.h), [`c3_bis_tx_driver.c`](../components/c3_cis_re/c3_bis_tx_driver.c), [`test_bis_tx_driver.c`](../components/c3_cis_re/tests/test_bis_tx_driver.c)): switched BIS TX to `FORMAT=2` (`cs[2]=0x0005` for 2M, `cs[13]=0x0010`, `RFTESTCNTL=0`, `C3_BIS_TX_ABORT_MARGIN_US=400` watchdog only, `ok = (frame_status != 4u && !abort_fired)`). All **6/6** verification gates PASS. Next: C3-to-C3 Auracast OTA soak.
+- **`bank=0x3f` (`0x60031054`) 3-bit decode CLOSED NO-GO for `127 B` RX**: `bits[5:0]` is a 6-bit `±1`-stepping, `mod 64`-wrapping baseband monitor (drifted `+2` LSBs between runs: `57.1..57.5` → `59.1..60.5`, swinging only `±1..1.5` LSBs at `250 kHz` on `PAT_0F`), not a hard-sliced 2 Mbps bitstream. `F25`/`F127` Mode B decode failed (`no_sfd best=18..27`, `F127 squelch timeout`), and `GPIO_LC_DIAG0..2` stayed stuck (`e=[0,0,0], h=[4096,0,4096]`). [Validation details](validation.md#ble_diagstat-bank0x3f-3-bit-waveform-decode--f25f127-mode-b-test-2026-12-24).
+
 ## Alternative Long-Frame (>25 B / 127 B) IEEE 802.15.4 TX Paths & `FORMAT=28` Closure (2026-12-24)
 
 - **Status: TWO unbounded 127 B TX paths CONFIRMED GO on ESP32-C3 v0.4; `FORMAT=28` definitively closed NO-GO** (two-board OTA, `13401` TX -> `13201` RX, temporary `/tmp/c3_longtx_re` probes, zero tracked C changes):

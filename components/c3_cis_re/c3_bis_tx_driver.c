@@ -70,8 +70,9 @@ uint32_t TX_IRAM c3_bis_tx_airtime_hus(uint8_t payload_len, uint8_t phy)
 
 uint32_t TX_IRAM c3_bis_tx_abort_budget_us(uint8_t payload_len, uint8_t phy)
 {
-    /* FORMAT=28 with TXLENGTHSRC=0 repeats every 625 us unless terminated by
-     * RFTEST_ABORT. Budget airtime plus calibrated TX-start/abort margin. */
+    /* FORMAT=2 auto-terminates after TX + short RX window without RFTEST_ABORT.
+     * Keep a safety-net watchdog well above T_IFS + RXWIN while fitting inside
+     * the 1600 us sub_interval_us. */
     uint32_t air_us = c3_bis_tx_airtime_hus(payload_len, phy) / 2u;
     return air_us + C3_BIS_TX_ABORT_MARGIN_US;
 }
@@ -98,18 +99,20 @@ void TX_IRAM c3_bis_tx_build_cs(uint16_t cs[C3_BIS_TX_CS_WORDS],
                                 uint16_t txdesc_em_off)
 {
     memset(cs, 0, C3_BIS_TX_CS_WORDS * sizeof(uint16_t));
-    cs[0] = (uint16_t)(C3_BIS_TX_FORMAT_TXTEST |
+    /* C3 v0.4 silicon proved FORMAT=28 always emits HW DTM patterns; FORMAT=2
+     * transmits arbitrary EM[TXDATAPTR] payloads and auto-ends cleanly. */
+    cs[0] = (uint16_t)(C3_BIS_TX_FORMAT_CONN_MST |
                        ((ant_tx & 1u) << 7) |
                        ((ant_rx & 1u) << 6));
-    cs[2] = (uint16_t)(0x1000u | (tx_phy & 3u));
+    cs[2] = (uint16_t)((tx_phy & 3u) | ((tx_phy & 3u) << 2)); /* 0x0005 for 2M TX+RX */
     cs[6] = (uint16_t)(access_address & 0xffffu);
     cs[7] = (uint16_t)((access_address >> 16) & 0xffffu);
     cs[8] = (uint16_t)(crc_init & 0xffffu);
     cs[9] = (uint16_t)((crc_init >> 16) & 0x00ffu);
     cs[11] = (uint16_t)(channel_idx & 0x3fu);
     cs[12] = (uint16_t)(tx_pwr_idx & 0x00ffu);
+    cs[13] = C3_BIS_TX_RXWINSZDEF_SHORT;
     cs[14] = txdesc_em_off;
-    /* CS+68/+70/+72 (indices 34..36) and CS+74..78 (37..39) remain zeroed. */
 }
 
 void TX_IRAM c3_bis_tx_build_txdesc(uint16_t txdesc[C3_BIS_TX_TXDESC_WORDS],
@@ -350,8 +353,8 @@ bool TX_IRAM c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
                                      uint8_t bank_idx,
                                      uint8_t bis_idx,
                                      uint8_t copy_idx,
-                                     uint16_t cs_pkt_count,
-                                     uint32_t rftest_tx_stat,
+                                     uint32_t frame_status,
+                                     bool abort_fired,
                                      bool emit_completion)
 {
     (void)copy_idx;
@@ -359,18 +362,14 @@ bool TX_IRAM c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
         return false;
     }
     c3_bis_tx_bank_t *bank = &eng->banks[bis_idx][bank_idx];
-    eng->last_cs_pkt_count = cs_pkt_count;
-    eng->last_rftest_tx_stat = rftest_tx_stat;
-    /* Silicon-confirmed FORMAT=28 single-shot completion criterion:
-     * CS[act_id]+68 == 1 and RFTESTTXSTAT (0x600310d4) == 1 (TXDONE stays 0). */
-    bool ok = (cs_pkt_count == 1u && rftest_tx_stat == 1u);
+    /* FORMAT=2 auto-terminates without RFTEST_ABORT; clean end has status != 4
+     * and watchdog abort not tripped. */
+    bool ok = (frame_status != 4u && !abort_fired);
     if (ok) {
         ++eng->pkt_ok;
         ++bank->copies_pkt_ok;
-    } else if (cs_pkt_count == 0u) {
-        ++eng->pkt_missing;
     } else {
-        ++eng->pkt_overrun;
+        ++eng->pkt_missing;
     }
     ++bank->copies_done;
     ++eng->subevents_ended;
@@ -443,6 +442,7 @@ static TX_DRAM volatile bool g_tx_in_flight;
 static TX_DRAM uint8_t g_tx_slot_bank;
 static TX_DRAM uint8_t g_tx_slot_bis;
 static TX_DRAM uint8_t g_tx_slot_copy;
+static TX_DRAM volatile bool g_tx_slot_abort_fired;
 static TX_DRAM uint8_t g_tx_slot_act_id;
 static TX_DRAM gptimer_handle_t g_tx_timer;
 static TX_DRAM TaskHandle_t g_tx_task;
@@ -580,8 +580,8 @@ static inline void TX_IRAM tx_hygiene_arm_mmio(bool whitening_on)
     } else {
         *rwble |= C3_BIS_TX_WHIT_DSB_BIT;
     }
-    /* TXPKTCNTEN=1 (bit 11), TXPLDSRC=0, TXLENGTHSRC=0, INFINITETX=0. */
-    *rftest = C3_BIS_TX_RFTEST_TXPKTCNTEN;
+    /* FORMAT=2 does not use RFTESTCNTL.TXPKTCNTEN; keep test register cleared. */
+    *rftest = 0u;
 }
 
 static inline void TX_IRAM tx_hygiene_clear_mmio(c3_bis_tx_engine_t *eng)
@@ -605,6 +605,7 @@ static bool TX_IRAM tx_abort_deadline_isr(gptimer_handle_t t,
         if ((before & C3_BIS_TX_RFTEST_ABORT_BIT) == 0u) {
             *rwble = before | C3_BIS_TX_RFTEST_ABORT_BIT;
             ++g_tx_eng.abort_writes;
+            g_tx_slot_abort_fired = true;
             g_tx_bench_abort_fired = true;
         }
     }
@@ -685,12 +686,15 @@ static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t statu
         uint8_t sb = g_tx_slot_bank;
         uint8_t sbis = g_tx_slot_bis;
         uint8_t scopy = g_tx_slot_copy;
+        bool abort_fired = g_tx_slot_abort_fired;
         bool is_last_copy = (scopy + 1u >= g_tx_eng.cfg.nse);
+        g_tx_eng.last_cs_pkt_count = cs_pkt_count;
+        g_tx_eng.last_rftest_tx_stat = rftest_tx_stat;
         if (status == 4u) {
             c3_bis_tx_engine_on_skip(&g_tx_eng, sb, sbis, scopy);
         } else {
             (void)c3_bis_tx_engine_on_end(&g_tx_eng, sb, sbis, scopy,
-                                          cs_pkt_count, rftest_tx_stat, is_last_copy);
+                                          status, abort_fired, is_last_copy);
         }
         g_tx_in_flight = false;
         (void)c3_rt_sched_remove((uintptr_t)g_tx_nodes[sb][sbis][scopy], 1u);
@@ -792,6 +796,7 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
     }
 
     g_tx_slot_act_id = act_id;
+    g_tx_slot_abort_fired = false;
     tx_hygiene_arm_mmio(whitening_on);
     if (g_tx_bench_active) {
         g_tx_bench_rwble_armed = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
@@ -1297,9 +1302,7 @@ bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel
     out->rftestcntl_after = g_tx_bench_rftest_after;
     out->detail = em_buf;
     out->passed = out->end_evt_fired &&
-                  out->abort_fired &&
-                  out->cs_pkt_count == 1u &&
-                  out->rftest_tx_stat == 1u &&
+                  !out->abort_fired &&
                   out->rftestcntl_after == 0u &&
                   (out->rwblecntl_after & C3_BIS_TX_WHIT_DSB_BIT) == 0u;
     return out->passed;

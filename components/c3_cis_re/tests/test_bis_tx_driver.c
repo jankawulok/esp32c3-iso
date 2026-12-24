@@ -79,7 +79,7 @@ int main(void)
     assert(c3_bis_tx_abort_budget_us(16u, 0u) == 208u + C3_BIS_TX_ABORT_MARGIN_US);
     assert(c3_bis_tx_abort_budget_us(100u, 0u) == 880u + C3_BIS_TX_ABORT_MARGIN_US);
 
-    /* 2. FORMAT=28 CS / TXDESC / sch_prog descriptor verification. */
+    /* 2. FORMAT=2 CS / TXDESC / sch_prog descriptor verification. */
     uint16_t cs[C3_BIS_TX_CS_WORDS];
     uint16_t td[C3_BIS_TX_TXDESC_WORDS];
     uint32_t prog[8];
@@ -87,11 +87,11 @@ int main(void)
     assert(td_off == 0x1400u + 7u * 9u * 14u);
     assert(c3_bis_tx_cs_em_offset(7u) == 0x0400u + 7u * 90u);
     c3_bis_tx_build_cs(cs, 1u, 1u, 0u, 0x8e89bed6u, 0x5a3c01u, 22u, 3u, td_off);
-    assert(cs[0] == (28u | (1u << 7)));
-    assert(cs[2] == 0x1001u);
+    assert(cs[0] == (2u | (1u << 7)));
+    assert(cs[2] == 0x0005u);
     assert(cs[6] == 0xbed6u && cs[7] == 0x8e89u);
     assert(cs[8] == 0x3c01u && cs[9] == 0x005au);
-    assert(cs[11] == 22u && cs[12] == 3u && cs[14] == td_off);
+    assert(cs[11] == 22u && cs[12] == 3u && cs[13] == 0x0010u && cs[14] == td_off);
     c3_bis_tx_build_txdesc(td, 0x3du, 120u, 0x9c00u);
     assert((td[0] & C3_BIS_TX_TXDONE_BIT) == 0u);
     assert(td[1] == (0x3du | (120u << 8)));
@@ -171,15 +171,13 @@ int main(void)
                                       1032u, 0u, NULL, 0u, 78u, false));
     assert(s_eng.banks[0][0].payload_len == 12u);
 
-    /* Complete bank 0 BIS0: pass (1/1), skip, missing (0/0), overrun (2/2), mismatch (1/0). */
-    assert(c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 0u, 1u, 1u, false));
+    /* Complete bank 0 BIS0: clean end (0, false), skip, watchdog abort (0, true), skip status (4, false). */
+    assert(c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 0u, 0u, false, false));
     c3_bis_tx_engine_on_skip(&s_eng, 0u, 0u, 1u);
-    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 0u, 0u, false));
-    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 2u, 2u, false));
-    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 1u, 0u, true));
-    assert(s_eng.pkt_ok == 1u && s_eng.pkt_missing == 1u &&
-           s_eng.pkt_overrun == 2u && s_eng.subevents_skipped == 1u);
-    assert(s_eng.last_cs_pkt_count == 1u && s_eng.last_rftest_tx_stat == 0u);
+    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 0u, true, false));
+    assert(!c3_bis_tx_engine_on_end(&s_eng, 0u, 0u, 2u, 4u, false, true));
+    assert(s_eng.pkt_ok == 1u && s_eng.pkt_missing == 2u &&
+           s_eng.pkt_overrun == 0u && s_eng.subevents_skipped == 1u);
 
     c3_bis_tx_completion_t comp;
     assert(c3_bis_tx_engine_pop_completion(&s_eng, &comp));

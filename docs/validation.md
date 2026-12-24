@@ -1,5 +1,32 @@
 # Packaging validation
 
+## `BLE_DIAGSTAT bank=0x3f` 3-Bit Waveform Decode & `F25`/`F127` Mode B Test (2026-12-24)
+
+- **Hardware**: Board 2 `/dev/cu.usbmodem13401` (TX ELF `cdc261fcb2060417ba631e67e6a5b38695540ec3fc6acca0fd9788c601e475a4`) -> Board 1 `/dev/cu.usbmodem13201` (RX Run 1 ELF `7d1e214efbc0f468541e84df0fc306ffd772dbc684d24375ed11999e0adba72b`, RX Run 2 ELF `122512feb89851441b13e23d2ea6d9590959cc9e41f7549cb9e325cb76698339`). Temp dir `/tmp/c3_diag3f_decode/` deleted after capture; zero tracked C changes.
+- **Calibration (`4096` samples @ `6.666 MHz`, `hi38` = `(v & 0x38) == 0x38`)**:
+  - **Run 1 (`7d1e214e...`)**: `IDLE` `hi38=0` `h=[698,193,536,594,306,673,632,464]`; `PAT_00` `hi38=4096` `h=[39,3469,588,0,0,0,0,0]`; `PAT_FF` `hi38=3839` `h=[48,2071,1756,22,54,49,54,42]`; `PAT_0F` `hi38=4077` `h=[946,1885,1242,4,0,0,0,19]`; `PAT_55` `hi38=4096` `h=[35,2326,1735,0,0,0,0,0]`.
+  - **Run 2 (`122512fe...`)**: `IDLE` `hi38=0` `h=[502,568,575,642,504,511,474,320]`; `PAT_00` `hi38=4096` `h=[0,0,8,3533,555,0,0,0]`; `PAT_FF` `hi38=4096` `h=[0,0,0,2,2103,1991,0,0]`; `PAT_0F` `hi38=4096` `h=[0,0,86,1591,1817,602,0,0]`; `PAT_55` `hi38=4096` `h=[0,0,25,612,2353,1081,25,0]`.
+  - **Finding**: `bits[5:0]` is a 6-bit `±1`-stepping, `mod 64`-wrapping baseband monitor (`0↔7` wraps smoothly; Run 1 → Run 2 shifted `+2` LSBs from `57.1..57.5` to `59.1..60.5`), swinging only `±1..1.5` LSBs at `250 kHz` on `PAT_0F` (`r=0.46`, `27`-sample / `4.05 µs` period).
+- **Live NCO `F25` / `F127` Mode B decode**:
+  - Run 1 (`m=0..3` `v>=4`, `v<4`, `0..2`, `5..7`): `F25` `no_sfd best=24..27`, `F127` `no_sfd best=19..25` (`spc=3.333`).
+  - Run 2 (`m=0..5` `v-1`, `1-v`, `v>=2`, `v==0`, `±dv` with `run>=16`): `TRIG F25 t=6896ms` (`hi38=315/12000`, `h=[2560,1313,1201,1236,800,1164,2140,1586]`), `F25` `no_sfd best=18..23`; `F127` `squelch timeout`.
+- **Verdict**: `bank=0x3f` is **CONFIRMED NO-GO** as a clean post-demodulator 2 Mbps RX bitstream tap for `127 B` IEEE 802.15.4 RX.
+
+## `c3_bis_tx_driver` `FORMAT=2` Migration & `BLE_DIAGSTAT bank=0x3f` Two-Board Probe (2026-12-24)
+
+- **Baseline commit**: `73bd200` (`i154: post-review fixes, FORMAT=2 TX, Gate A2, FORMAT=28 closure & NCO 127B MSK proof`).
+- **`c3_bis_tx_driver.{h,c}` + `test_bis_tx_driver.c` migrated `FORMAT=28` → `FORMAT=2`**:
+  - `cs[0] = 2 | (ant_tx<<7) | (ant_rx<<6)`, `cs[2] = (phy&3) | ((phy&3)<<2)` (`0x0005` for 2M), `cs[13] = 0x0010` (short RX window, auto-terminates without `RFTEST_ABORT`), `RFTESTCNTL = 0`, `C3_BIS_TX_ABORT_MARGIN_US = 400` (watchdog only), `c3_bis_tx_engine_on_end()` updated to `(frame_status, abort_fired, emit_completion)` with `ok = (frame_status != 4u && !abort_fired)`.
+  - **Verification gates (6/6 PASS)**: `check_receiver_host.py` PASS; `check_iso_api.py` PASS (`21/21`); `check_ieee802154_api.py` PASS (`51/18/69`); `check_examples_build.py` PASS (`9/9`, `i154_bench_default` `0x645b0` B / `61%` free); `audit_scheduler_direct_calls.py` PASS (`{'app': 2, 'rom': 39}`); `check_scheduler_rt_closure.py` (9 `rt_flat` roots on `c3_rx_diag.elf` `8a9f31a0...`) PASS (`direct_code_placement_pass: true`, `32` funcs / `10,000` B, `failures: []`).
+- **Two-board `BLE_DIAGSTAT bank=0x3f` & `GPIO_LC_DIAG0..2` probe** (`/dev/cu.usbmodem13401` TX ELF `07b4adc7b7e8d21d75e61de6b54614bf9023a3bebe0bd8bc917abc60a9b652d6` -> `/dev/cu.usbmodem13201` RX ELF `8a9f31a01c74f364636219b0d48c5a116d7e6586e41f1f90a77d0dec4507acf4`, `4096` samples @ `6.666 MHz`, `98,311` cyc, `fault=0`):
+  - `IDLE_REGS`: `r50=0, r58=0, r5c=0 (rw=0xffffffff), r60=0 (rw=0x00000000)`. `LOOP_SANITY rw_rx_on_hi=4096/4096`.
+  - `IDLE`: `or=0xbf and=0x80 ones=[2018,1992,1895,3341,4009,65,0,4096] edges=[1848,1365,774,354,54,36,0,0]`.
+  - `PAT_00` (`0x00` `-500 kHz` CW, `hdr=0x05`): `or=0xbf and=0xb0 ones=[2173,2573,1111,4013,4096,4096,0,4096] edges=[1133,517,315,50,0,0,0,0]`.
+  - `PAT_FF` (`0xFF` `+500 kHz` CW, `hdr=0x04`): `or=0xbf and=0xb8 ones=[1230,785,3500,4096,4096,4096,0,4096] edges=[669,312,214,0,0,0,0,0]`.
+  - `PAT_0F` (`0x0F` `250 kHz` sq wave, `hdr=0x01`): `or=0xbf and=0xb8 ones=[1805,2214,1882,4096,4096,4096,0,4096] edges=[727,375,375,0,0,0,0,0]`; `TRACE bit=0` repeating **`27`-sample (`4.05 µs` = `246.9 kHz` ≈ `250 kHz`)** period (`(1,10),(0,2),(1,4),(0,11)`).
+  - `PAT_55` (`0x55` `1 MHz` alt `01`, `hdr=0x02`): `or=0xff and=0x80 ones=[2024,1104,745,1080,1079,4061,2989,4096] edges=[595,312,106,5,3,4,3,0]`.
+  - `LC_DIAG`: all 8 `(BLE_DIAGCNTL ∈ {0x84848484, 0xbfbfbfbf}, BLE_DIAGCNTL2 ∈ {0, 0x80808080, 0x84848484, 0xbfbfbfbf})` pairs stayed stuck at **`e=[0,0,0], h=[4096,0,4096], r5c=0x00000000`**.
+
 ## Alternative Long-Frame (>25 B / 127 B) IEEE 802.15.4 TX Paths & `FORMAT=28` Closure (2026-12-24)
 
 - **Hardware**: Board 2 `/dev/cu.usbmodem13401` (TX, ESP32-C3 v0.4, MAC `8c:d0:b2:a9:52:34`) -> Board 1 `/dev/cu.usbmodem13201` (RX, ESP32-C3 v0.4, MAC `3c:84:27:af:3d:e8`), controller `[51d9dfd]`, ESP-IDF `v6.1-dirty`. Temporary probe apps built in `/tmp/c3_longtx_re/` (deleted after capture); no tracked C files modified.

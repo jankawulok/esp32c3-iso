@@ -6,11 +6,16 @@
 #include <stdint.h>
 
 /*
- * ESP32-C3 ECO3 BIS Broadcaster RF TX Driver (FORMAT=28 TXTEST primitive)
+ * ESP32-C3 ECO3 BIS Broadcaster RF TX Driver (FORMAT=2 MASTER_CONNECT primitive)
  * and Phase 1 Silicon Bench Gate Harness.
  *
- * Verified against esp32c3_rev3_rom.elf (r_lld_test_start 0x4002a43e..0x4002a848)
- * and docs/reverse_engineering/bis_tx_and_per_adv_re.md.
+ * Verified against live ESP32-C3 ECO3 v0.4 two-board OTA (2026-12-24):
+ *   - FORMAT=28 (TXTEST) always emits hardware DTM patterns (never EM[TXDATAPTR]).
+ *   - FORMAT=2 transmits arbitrary EM payloads verbatim, auto-terminates without
+ *     RFTEST_ABORT (short RX window CS+26 = 0x0010), uses RFTESTCNTL = 0, and
+ *     controls whitening via global RWBLECNTL[14] (WHIT_DSB = 0 for whitened BIS).
+ *   - Note: hardware clears TXDESC+2[3:2] (SN/NESN) while passing bits [5:4] and
+ *     [1:0] (LLID, CSTF, CSSN[2]) verbatim.
  *
  * Strict runtime discipline:
  *   - Plain C, fixed static pools/rings, zero heap allocation.
@@ -26,7 +31,9 @@
 
 #define C3_BIS_TX_CS_WORDS          45u
 #define C3_BIS_TX_TXDESC_WORDS      7u
+#define C3_BIS_TX_FORMAT_CONN_MST   2u
 #define C3_BIS_TX_FORMAT_TXTEST     28u
+#define C3_BIS_TX_RXWINSZDEF_SHORT  0x0010u
 
 #define C3_BIS_TX_CS_EM_BASE        0x0400u
 #define C3_BIS_TX_CS_STRIDE         90u
@@ -42,7 +49,7 @@
 #define C3_BIS_TX_RFTEST_TXPKTCNTEN (1u << 11)
 #define C3_BIS_TX_RFTEST_TXLENGTHSRC (1u << 14)
 #define C3_BIS_TX_RFTEST_INFINITETX (1u << 15)
-#define C3_BIS_TX_ABORT_MARGIN_US   45u
+#define C3_BIS_TX_ABORT_MARGIN_US   400u
 
 #define C3_BIS_TX_TXDONE_BIT        0x8000u
 #define C3_BIS_TX_DEFAULT_PRIO      250u
@@ -239,8 +246,8 @@ bool c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
                              uint8_t bank_idx,
                              uint8_t bis_idx,
                              uint8_t copy_idx,
-                             uint16_t cs_pkt_count,
-                             uint32_t rftest_tx_stat,
+                             uint32_t frame_status,
+                             bool abort_fired,
                              bool emit_completion);
 
 void c3_bis_tx_engine_on_skip(c3_bis_tx_engine_t *eng,

@@ -56,7 +56,7 @@ Sweeping `0x60031050 = 0x80808080 | (bank * 0x01010101)` returned **41/64 active
 
 | Bank | RX `or`/`and`/`tog` & Edges (`500 µs`) | TX `or`/`and`/`tog` & Edges (`250 µs`) | Observation (**CONFIRMED** behavior; signal names **UNKNOWN**) |
 | --- | --- | --- | --- |
-| **`0x3f`** | `bf/80/3f`, `e=[320,308,276,254,76,76,0,0]` (`smp=709`) | `9b/9b/00` (static) | **RX-only high-rate 6-bit toggling bus pre-sync** — top candidate for raw RX demodulator/correlator/AGC probe |
+| **`0x3f`** | `bf/80/3f`, `e=[320,308,276,254,76,76,0,0]` (`smp=709`) | `9b/9b/00` (static) | **CONFIRMED 6-bit (`0..63`) `±1`-stepping `mod 64` baseband monitor (NOT a hard-sliced 2 Mbps RX bitstream; `2026-12-24`):** Two-board `6.666 MHz` capture (`tx_3f cdc261fc...` -> `rx_3f 7d1e214e...` / `122512fe...`): Run 1 `PAT_00`/`PAT_FF`/`PAT_0F`/`PAT_55` `h` centered at `57.13`/`57.46`/`56..58`/`57.42`; Run 2 shifted `+2` counts to `59.13`/`60.49`/`58..61`/`60.11` (`IDLE` uniform `0..63`). `PAT_0F` (`250 kHz`) swung `±1..1.5` LSBs at `27`-sample (`4.05 µs` = `246.9 kHz`) period, `step deltas = ±1` only. `F25`/`F127` NCO Mode B decode failed (`no_sfd`, best `18..27` err). `GPIO_LC_DIAG0..2` stuck `h=[4096,0,4096], e=[0,0,0]`. |
 | **`0x04`** | `6f/00/6f`, `e=[375,499,251,126,0,124,126,0]` (`smp=563`) | `6f/00/6f`, `e=[183,248,131,66,0,54,56,0]` (`smp=285`) | Exact binary-divider ratios (`~1 MHz / 500 kHz / 250 kHz`) in both RX & TX |
 | **`0x07`** | `08/00/08`, `e[3]=250` | `18/00/18`, `e[3]=126, e[4]=2` | Periodic toggle in RX & TX |
 | **`0x08` / `0x34`** | `0a/02/08`, `e[3]=356` | `0a/02/08`, `e[3]=178` | Identical clock/strobe toggle in RX & TX |
