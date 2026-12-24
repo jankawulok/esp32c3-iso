@@ -194,19 +194,61 @@ From `soc/gpio_sig_map.h` (lines 142–163), **22 BT/BLE baseband signals** (`10
 
 ---
 
-## 4. Final Architectural Go / No-Go Matrix (127 B IEEE 802.15.4 = 1,064 B / 4.256 ms)
+## 4. Alternative Long-Frame (>25 B / 127 B) TX Paths & `FORMAT=28` Closure (2026-12-24)
 
-| Approach | Short Frames (≤25–30 B PSDU, 5 B ACKs) | Full 127 B PSDU RX | Full 127 B PSDU TX | Verdict & Notes |
-| --- | --- | --- | --- | --- |
-| **RW-BLE packetizer** (`FORMAT=28/29`, `WHIT_DSB=1`) | **CONDITIONAL GO** (`TXLENGTH <= 511 B` TX, ≤29–30 B RX) | **CONFIRMED NO-GO** (8-bit `RXPH[15:8]` = 255 B) | **CONFIRMED GO** up to `511 B` (`2,188 µs`, ~63 B PSDU); **`INFINITETX=1` (`bit 15`) gapless 4.2–9.2 ms CONFIRMED** — 127 B EM ping-pong **UNKNOWN** (needs 2nd C3 for OTA Probe 2C) | Silicon-verified `2026-12-23`: `RFTESTCNTL` mask `0x8b00f9ff` unlocks 9-bit `TXLENGTH` (`[14]/[8:0]`) and continuous `INFINITETX` (`[15]`) on C3 v0.4. |
-| **Post-demodulator stream tap** (`DATA_IDX`/`CLK_GPIO_IDX` or `BLE_DIAGCNTL` → `GPIO_LC_DIAG0..2` → SPI2/I2S GDMA) | **EXPLORATORY / UNKNOWN** | **EXPLORATORY / UNKNOWN** *(best & only realistic 127 B RX path)* | **CONFIRMED NO-GO** (output-only tap) | 250 KB/s fits comfortably in GDMA DRAM (64 KB = 256 ms). Blocked only by pre-sync gating, clock rate, and AFC hold unknowns. |
-| **Full raw I/Q RX (`adctrig`) + DAC TX (`dactrig`) SDR** | **NO-GO at 80 MS/s** (single bank) | **NO-GO at 80 MS/s** | **NO-GO at 80 MS/s** | Single exclusively-muxed 64 KB SRAM bank (`0x3fcb0000`) = `204.8 µs` at 80 MS/s (<5% of 4,256 µs). `<=3.85 MS/s` divider in `0x60033d90` is **UNKNOWN**. |
-| **Hybrid (C3-only)** (GPIO-diag/SPI2-GDMA RX + `FORMAT=28` `INFINITETX` TX) | **VIABLE IF** Probe 1 succeeds | **VIABLE IF** Probe 1 succeeds | **EXPLORATORY / LIKELY** *(pending OTA Probe 2C EM re-fetch)* | If both Probe 1 (RX GPIO/GDMA) and Probe 2C (TX `INFINITETX` dynamic EM re-fetch) pass, **full bidirectional 127 B IEEE 802.15.4 becomes feasible on ESP32-C3**! Otherwise use ESP32-C6 / ESP32-H2. |
+Two-board live verification on ESP32-C3 ECO3 rev `v0.4` (`/dev/cu.usbmodem13401` TX -> `/dev/cu.usbmodem13201` RX, controller `[51d9dfd]`) closed `FORMAT=28`, unlocked `>255 B` TX via `FORMAT=2 + RFTESTCNTL`, and proved direct phase-continuous NCO MSK TX for full `127 B` frames and odd-channel synthesis.
 
-### Minimal Silicon Bench Verification Gate
+### 4.1 Task 1B — Definitive `FORMAT=28` (`TXTEST`) `act_id=0` `TXDESC+2[3:0]` Sweep (**CONFIRMED NO-GO**)
 
-1. **Probe 1 (~1 hour, highest value — 127 B RX feasibility):** During `FORMAT=29` (`INFINITERX=1`, `WHIT_DSB=1`, 2M PHY, logical ch 22 / 2450 MHz), route `DATA_IDX (106)`, `DATA_EN_IDX (105)`, and `CLK_GPIO_IDX (121)` (and then `GPIO_LC_DIAG0..2` while sweeping `BLE_DIAGCNTL` `0x60031050` banks `0x00..0xff`) into SPI2 slave GDMA via `FUN_IE=1` internal loopback. Confirm:
-   - pre-sync activity (chips toggle before any BLE sync-word match),
-   - exact `CLK_GPIO_IDX` frequency (expect 2 MHz / 16 MHz / etc.), and
-   - clean recovery of a transmitted 802.15.4-like unwhitened chip stream over >=4.3 ms without AFC/CFO drift.
-2. **Probe 2 (optional — DAC TX rate divider check):** Test whether writing non-default divider values to `0x60033d90` (or associated RF clock dividers) lowers the `dactrig` (`0x60033d64`) sample rate to `<=3.85 MS/s` while keeping RF carrier/PLL lock and acceptable image rejection.
+- ELFs: TX `30a1500d4e81bdd5a0bec3b602f1f65023326acd5ae498699312358f3f06a0ce`, RX `50c1921b37cfbc21bd5ec28100332c217b352a65d56f14cc93e47d35cf1a0e59`.
+- Setup: `act_id=0`, `CS[0]+0=28`, `CS+4=0x1001` (2M), `CS+22[5:0]=22` (2450 MHz), `AA=0x71764129`, `CRCInit=0x555555`, `WHIT_DSB=1`, `RFTESTCNTL=0x00000800` (`TXPKTCNTEN=1, TXPLDSRC=0`), `EM[0x9c00] = {0xDE,0xAD,0xBE,0xEF,0x11..0x80}` (32 B).
+- **Result (16/16 nibbles):** Every shot emitted `5` pulses at `273 µs` (`tot=1365 µs`, `cs68=5, d4=5, td0=0x0000, ab=1`) and hardware DTM patterns — **never `EM[TXDATAPTR]`**: `0x00` = PRBS9, `0x01` = `0x0F`, `0x02` = `0x55`, `0x03` = PRBS15, `0x04` = `0xFF`, `0x05` = `0x00`, `0x06` = `0xF0`, `0x07..0x0F` = `0xAA`.
+
+### 4.2 Task 1A & Step 1C — `FORMAT=2` + `RFTESTCNTL` (`TXLENGTHSRC` / `INFINITETX` Ping-Pong) (**CONFIRMED GO**)
+
+- Task 1A (`adv_buf=0x2400`, `400 B` filled `0x11 + (i & 0xff)`, TX `30a1500d...` -> RX `50c1921b...`):
+  - `1A_BASE_248` (`rft=0x00000000, tdlen=248`): 1 pulse, `hi0=1137 µs`, auto-end (`ab=0`), RX `len=248` (`11121314...`, note `tail=7ffe6038f8ffffff`, `st=0x0048`).
+  - `1A_TXLEN_32` (`rft=0x00004990, TXLENGTH=400, tdlen=32`): 1 pulse, **`hi0=1745 µs`** (`(11+400)*4+101`), RX `len=32` (`1112...30`, `st=0x0048`).
+  - `1A_TXLEN_255` (`rft=0x00004990, TXLENGTH=400, tdlen=255`): 1 pulse, **`hi0=1745 µs`**, RX `len=255` (`1112...08090a0b0c0d0e0f`, `st=0x0048`).
+  - `1A_INFTX_240` (`rft=0x0000c0f0, INFINITETX=1, TXLENGTH=240, abort=3000 µs`): 1 uninterrupted pulse, **`hi0=3105 µs`** (`ab=1`).
+- Step 1C (TX `8e56d71f8b1957cb7d022a2f15dc762545d4f8e1fd38287e38ae746f116541d9` -> RX `2ded25f70e248e9febeeec60f60bb1a68ae239ff6c90c2aff7aca381bf06b757`, `TARGET_AA=0x5A3CC3A5`):
+  - `1C_LEN511` (`rft=0x000049ff, TXLENGTH=511, tdlen=255`, embedded `AA` at offset `260`): `hi0=2189 µs`, RX did **not** trigger — confirming the EM fetcher wraps at `td_len` (`<=255 B`) while `TXLENGTH` sets RF duration.
+  - `1C_PINGPONG` (`rft=0x0000c0f0, INFINITETX=1, TXLENGTH=240, tdlen=32`, `adv_buf[0..39]` overwritten `ow_us=512 µs` after `RW_TX_ON` rose): `hi0=3106 µs`, RX captured `len=32, rssi=-78, hdr=0x02, st=0x0048, h=d0d1d2d3d4d5d6d7d8d9dadbdcdddedf, tail=aaaaa5c33c5a0220` — **CONFIRMED dynamic EM re-fetch on Pass 1+**, wrapping cleanly at `td_len` (`24 B` `D0..E7` + `8 B` wrapped `0xAA,0xAA,A5,C3,3C,5A,02,20`).
+
+### 4.3 Task 2A/2B — Digital TX Tone NCO Direct MSK Modulation (**CONFIRMED GO**)
+
+- **Static RE (`libphy.a:phy_reg.o`, `librftest.a:rf_test.o:bt_tx_tone`):** Pure direct APB MMIO under `0x60006000` (zero I2C writes during modulation):
+  - Bring-up: `set_chan_freq_sw_start(((ch_k + 1) << 1) & 0xfe, 0, phy_param[0xf3])`, `0x60006110 = (r & 0xfffff0ff) | 0x00030e00`, `start_tx_tone_step(1, 0, att + 80, 0, 0, 0)` (clears `0x60006000[26]`, sets `0x600061e4[10]` & `0x60006040[18]`, writes `(-(att+80)) & 0xff` into `0x60006040[17:10]`).
+  - Frequency step: `0x60006040[29] == 1` (12-bit fine mode, **CONFIRMED** on C3 v0.4): `0x60006050[1:0] = step & 3`, `0x60006040[9:0] = (step >> 2) & 0x3ff`; `start_tx_tone` uses `(freq * 128) / 5` (`25.6 LSB/MHz` = **`160 MHz / 4096 = 39.0625 kHz/LSB`**).
+- **Live Silicon OTA (TX `501a88626791b0457b40c9130afe891b817a65cae6871ea6320753d6306152de` -> RX Run 1 `95b26c255145c75e740cf8361ba5be6fe8ec63140bebdc73eaddf5b46ed8c596`, Run 2 `9d0eaf8e3ef2b27a240165bd1427ce9123242af1170f7ec3cb23f8660f9b7c9d`):**
+  - Registers: `INIT` `reg00=0x0e828040 reg40=0x2003a020 reg50=0x00000000 reg110=0x01000050 reg1e4=0x0000013c cal=0x00`; `TONE_ON` `fine=1 reg40=0x2006c000 reg50=0x00000000 reg110=0x01030e50 reg1e4=0x0000053c`; `RESTORED` matched `INIT` bit-for-bit (`st=0, fault=0`).
+  - **Test 1 (25 B PSDU, 248 B = 1,984 bits, 80 cyc/bit, 2450 MHz):** `T1_13_POS` (`±13 = ±507.8 kHz`, `cyc=158,728` vs exp `158,720`, `+0.005%`): **`ok=1 psdu=25 cerr=0 lqi=255 rssi=-29..-30 dBm 'HELLO_NCO80215'`**. `T1_13_INEG` (`-13/+13, NEG_DF`): `cerr=0/1, lqi=255`. `T1_13_ATT40` (`att=40`): `cerr=0/1, lqi=255, rssi=-32..-33 dBm`. `T1_26` (`±1.016 MHz`): degraded (`cerr=53..336`). `T1_03` (`±117 kHz`): `len=170, ok=0`. Proves **phase-continuous** stepping and exact `39.0625 kHz/LSB` scale.
+  - **Test 2 (127 B PSDU, 1,064 B = 8,512 bits = 4,256 µs):** `T2_13_POS`: `cyc=680,968` (exp `680,960`, `+0.001%`), RX locked `len=247, rssi=-29 dBm`, **`cerr=0` across all 48 opening symbols** (inline snippet used `k_parity=1`, XORing decoded nibbles by `0x8`: `phr=247 (0xF7) ^ 0x88 = 127`). `T2_26_POS`: `cerr=52/78`.
+  - **Test 3 (`+2.0 MHz` NCO offset, RFPLL fixed at 2450 MHz -> 2452 MHz / BLE ch 23):** `T3_51p13_POS` (`64/38` = `+2.5/+1.5 MHz`) and `T3_51m13_NEG` (`38/64`): RX on `CH23` decoded **6/6 packets**, **`cerr=0/1, lqi=255, rssi=-30 dBm 'HELLO_NCO80215'`**, proving all 16 IEEE 802.15.4 channels (`11..26`, including odd channels via `+1 MHz` offset) can be synthesized without RFPLL retune.
+
+### 4.4 Task 3 — `dactrig` (`0x60033d64`) / `0x60033d90` Divider Audit
+
+- Scanning `libphy.a`, `librftest.a`, and `libbtdm_app.a` confirms `0x60033d90` is written **only once** (`0x000c2040` in `librftest.a:mac_common.o:mac_init`), and `0x60033d64` is touched only in `dactrig` (single 64 KB SRAM bank `0x3fcb0000`, no `<=4 MS/s` divider exposed). No silicon `dactrig` test needed because both `FORMAT=2` ping-pong and NCO direct MSK passed.
+
+---
+
+## 5. Final Architectural Go / No-Go Matrix (127 B IEEE 802.15.4 = 1,064 B / 4.256 ms)
+
+> **2026-12-24 Updated Silicon Resolution:**
+> - **`FORMAT=28` (`TXTEST`) arbitrary payload TX is CONFIRMED NO-GO** (`16/16` nibbles on `act_id=0` emit HW DTM patterns, never `EM[TXDATAPTR]`).
+> - **`FORMAT=2` + `INFINITETX=1` (`RFTESTCNTL=0xc0f0`) dynamic EM ping-pong is CONFIRMED GO** (re-fetches `EM[TXDATAPTR]` live on Pass 1+, wrapping at `td_len <= 255 B` — enables unbounded / `127 B` hardware 2M GFSK TX).
+> - **NCO direct MSK (`0x60006040`/`0x60006050`, `±13` = `±507.8 kHz`, 80 cyc/bit) is CONFIRMED GO** for `25 B` (`cerr=0, lqi=255`), `127 B` (`4,256 µs`, `cyc=+0.001%`, opening `cerr=0`), **and odd-channel synthesis** (`+2.0 MHz` -> `2452 MHz` `CH23` `6/6` `cerr=0/1, lqi=255`).
+> - **`FORMAT=29` (`INFINITERX=0`) `CRC_ERR` EM retention is CONFIRMED** (`<=30 B` PSDU RX); `127 B` RX remains exploratory via `BLE_DIAGSTAT bank=0x3f`.
+
+| Approach | Short Frames (≤25 B TX / ≤30 B RX PSDU) | Full 127 B PSDU RX | Full 127 B PSDU TX | Odd Channels (`11..25`) | Verdict & Notes |
+| --- | --- | --- | --- | --- | --- |
+| **RW-BLE `FORMAT=2` (`RFTESTCNTL=0`) + `FORMAT=29` (`INFINITERX=0`)** | **CONFIRMED GO** (`11/12` OTA `5/18/20/25 B`) | **CONFIRMED NO-GO** (8-bit `RXPH[15:8]` = 255 B) | **Single-shot NO-GO** (`td_len <= 255 B`) | **NO-GO** (even only) | Current `c3_i154_radio.c` default; auto-terminates without `RFTEST_ABORT`. |
+| **RW-BLE `FORMAT=2` + `INFINITETX=1` EM ping-pong** | **CONFIRMED GO** | — | **CONFIRMED GO** (dynamic re-fetch proven at `ow_us=512 µs`, wraps at `td_len <= 255 B`) | **NO-GO** (even only) | Hardware GFSK 2M TX; low CPU overhead; needs `~480 µs` half-buffer refill ISR for 127 B. |
+| **FE NCO direct MSK (`0x60006040`/`0x60006050`)** | **CONFIRMED GO** (`cerr=0, lqi=255`) | **NO-GO** (TX-only) | **CONFIRMED GO** (`4,256 µs`, `cyc=+0.001%`, opening `cerr=0`) | **CONFIRMED GO** (`+2.0 MHz` -> `2452 MHz` `6/6` `cerr=0/1`) | Requires `MIE=0` tight `80 cyc/bit` `IRAM_ATTR` loop during burst; clean teardown to `INIT`. |
+| **Post-demodulator stream tap (`BLE_DIAGCNTL` → `GPIO_LC_DIAG0..2` → GDMA)** | **EXPLORATORY / UNKNOWN** | **EXPLORATORY / UNKNOWN** *(only remaining 127 B RX path)* | **NO-GO** (RX-only) | — | `GPIO_LC_DIAG0..2` stayed `0`; `BLE_DIAGSTAT bank=0x3f` toggles pre-sync on 2M RX. |
+| **Full raw I/Q (`adctrig` / `dactrig`) SDR** | **NO-GO at 80 MS/s** | **NO-GO at 80 MS/s** | **NO-GO at 80 MS/s** | — | Single 64 KB SRAM bank (`0x3fcb0000`) = `204.8 µs`; no divider exposed in `0x60033d90`. |
+
+### Remaining Silicon Steps
+
+1. **RX (>30 B / 127 B):** Characterize `BLE_DIAGSTAT bank=0x3f` and `GPIO_LC_DIAG0..2` gating to evaluate unbounded RX.
+2. **TX integration (optional):** Choose between `FORMAT=2` + `INFINITETX=1` ping-pong (hardware GFSK, low CPU) vs. FE NCO direct MSK (enables odd IEEE 802.15.4 channels `11..25` via `±1 MHz` offset) and verify against an external IEEE 802.15.4 radio (locks absolute `+df`/`-df` polarity).

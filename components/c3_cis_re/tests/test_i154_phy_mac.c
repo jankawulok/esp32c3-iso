@@ -227,7 +227,7 @@ static void test_mac_filter_pending_and_pool(void)
     assert(c3_i154_mac_clear_pending(&mac, ext, false) == 0);
     assert(!c3_i154_mac_match_pending_ext(&mac, ext));
 
-    /* RX pool exhaustion & release. */
+    /* RX pool exhaustion, atomic release, double-release, invalid ptr & full reuse. */
     uint8_t *slots[C3_I154_RX_POOL_SLOTS];
     for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
         slots[i] = c3_i154_mac_rx_alloc(&mac);
@@ -236,10 +236,21 @@ static void test_mac_filter_pending_and_pool(void)
     assert(c3_i154_mac_rx_alloc(&mac) == NULL);
     assert(c3_i154_mac_rx_in_use_count(&mac) == C3_I154_RX_POOL_SLOTS);
     assert(!c3_i154_mac_rx_release(&mac, f_short));
+    assert(!c3_i154_mac_rx_release(&mac, NULL));
     assert(c3_i154_mac_rx_release(&mac, slots[3]));
     assert(!c3_i154_mac_rx_release(&mac, slots[3]));
     assert(c3_i154_mac_rx_in_use_count(&mac) == C3_I154_RX_POOL_SLOTS - 1u);
     assert(c3_i154_mac_rx_alloc(&mac) == slots[3]);
+    /* Release all 8 slots, reject double-release on every slot, then reallocate all 8. */
+    for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
+        assert(c3_i154_mac_rx_release(&mac, slots[i]));
+        assert(!c3_i154_mac_rx_release(&mac, slots[i]));
+    }
+    assert(c3_i154_mac_rx_in_use_count(&mac) == 0u);
+    for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
+        assert(c3_i154_mac_rx_alloc(&mac) == slots[i]);
+    }
+    assert(c3_i154_mac_rx_in_use_count(&mac) == C3_I154_RX_POOL_SLOTS);
 }
 
 int main(void)

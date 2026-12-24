@@ -1,5 +1,44 @@
 # Packaging validation
 
+## Alternative Long-Frame (>25 B / 127 B) IEEE 802.15.4 TX Paths & `FORMAT=28` Closure (2026-12-24)
+
+- **Hardware**: Board 2 `/dev/cu.usbmodem13401` (TX, ESP32-C3 v0.4, MAC `8c:d0:b2:a9:52:34`) -> Board 1 `/dev/cu.usbmodem13201` (RX, ESP32-C3 v0.4, MAC `3c:84:27:af:3d:e8`), controller `[51d9dfd]`, ESP-IDF `v6.1-dirty`. Temporary probe apps built in `/tmp/c3_longtx_re/` (deleted after capture); no tracked C files modified.
+- **Task 1B — Definitive `FORMAT=28` (`TXTEST`) `act_id=0`, `TXDESC+2[3:0] = 0x00..0x0F` closure** (TX ELF `30a1500d4e81bdd5a0bec3b602f1f65023326acd5ae498699312358f3f06a0ce`, RX ELF `50c1921b37cfbc21bd5ec28100332c217b352a65d56f14cc93e47d35cf1a0e59`, `RFTESTCNTL=0x00000800`, `EM[0x9c00]=0xDEADBEEF...`):
+  - **16/16 nibbles emitted hardware DTM patterns** (`5` pulses × `273 µs = 1365 µs`, `cs68=5, d4=5, td0=0x0000, ab=1`): `0x00=PRBS9`, `0x01=0x0F`, `0x02=0x55`, `0x03=PRBS15`, `0x04=0xFF`, `0x05=0x00`, `0x06=0xF0`, `0x07..0x0F=0xAA`. **CONFIRMED NO-GO** for arbitrary EM payloads (`c3_bis_tx_driver.c` must migrate to `FORMAT=2`).
+- **Task 1A & Step 1C — `FORMAT=2` + `RFTESTCNTL` (`TXLENGTHSRC` / `INFINITETX` dynamic EM ping-pong)**:
+  - Task 1A (`adv_buf=0x2400`, TX `30a1500d...` -> RX `50c1921b...`): `1A_BASE_248` (`rft=0`): `hi0=1137 µs, ab=0`, RX `len=248`; `1A_TXLEN_32`/`255` (`rft=0x4990, TXLENGTH=400`): **`hi0=1745 µs`** (RX `len=32` / `len=255` ending `08090a0b0c0d0e0f`); `1A_INFTX_240` (`rft=0xc0f0, 3 ms abort`): **`hi0=3105 µs`** single gapless pulse.
+  - Step 1C (TX `8e56d71f8b1957cb7d022a2f15dc762545d4f8e1fd38287e38ae746f116541d9` -> RX `2ded25f70e248e9febeeec60f60bb1a68ae239ff6c90c2aff7aca381bf06b757`, `TARGET_AA=0x5A3CC3A5`): `1C_LEN511` (`rft=0x49ff, tdlen=255`, embed at `260`): `hi0=2189 µs`, RX `0` hits (EM fetch wraps at `td_len`); `1C_PINGPONG` (`rft=0xc0f0, tdlen=32`, overwritten **`ow_us=512 µs`** post-`RW_TX_ON` rise): `hi0=3106 µs`, RX captured `len=32, rssi=-78, hdr=0x02, st=0x0048, h=d0d1..df, tail=aaaaa5c33c5a0220` — **CONFIRMED dynamic EM re-fetch on Pass 1+** wrapping at `td_len <= 255 B` (enables unbounded / `127 B` hardware GFSK 2M TX).
+- **Task 2A/2B — FE NCO Direct MSK Modulation (`0x60006040`/`0x60006050`)**:
+  - ELFs: TX `501a88626791b0457b40c9130afe891b817a65cae6871ea6320753d6306152de`, RX Run 1 `95b26c255145c75e740cf8361ba5be6fe8ec63140bebdc73eaddf5b46ed8c596`, RX Run 2 `9d0eaf8e3ef2b27a240165bd1427ce9123242af1170f7ec3cb23f8660f9b7c9d`.
+  - `INIT` `reg00=0x0e828040 reg40=0x2003a020 reg50=0x00000000 reg110=0x01000050 reg1e4=0x0000013c cal=0x00`; `TONE_ON` `fine=1 reg40=0x2006c000 reg50=0x00000000 reg110=0x01030e50 reg1e4=0x0000053c`; `RESTORED` bit-for-bit identical (`st=0, fault=0`).
+  - **Test 1 (25 B PSDU, 2450 MHz, 80 cyc/bit)**: `T1_13_POS` (`±13 = ±507.8 kHz`, `1 LSB = 39.0625 kHz`, `cyc=158,728` vs exp `158,720`): **`ok=1 psdu=25 cerr=0 lqi=255 rssi=-29..-30 dBm 'HELLO_NCO80215'`**. `T1_13_INEG`: `cerr=0/1, lqi=255`. `T1_13_ATT40`: `cerr=0/1, lqi=255, rssi=-32..-33 dBm`. `T1_26`: `cerr=53..336`. `T1_03`: `len=170, ok=0`.
+  - **Test 2 (127 B PSDU, 1,064 B / 8,512 bits / 4,256 µs)**: `T2_13_POS` `cyc=680,968` (exp `680,960`, `+0.001%`), RX `len=247, rssi=-29 dBm`, opening `cerr=0` (`phr=247 (0xF7) ^ 0x88 = 127` due to `k_parity=1` in inline snippet).
+  - **Test 3 (`+2.0 MHz` NCO offset, RFPLL fixed at 2450 MHz -> 2452 MHz / BLE ch 23)**: `RX CH23` decoded **6/6 packets** (`T3_51p13_POS` `64/38` & `T3_51m13_NEG` `38/64`), **`cerr=0/1, lqi=255, rssi=-30 dBm 'HELLO_NCO80215'`**.
+- **Task 3 — `dactrig` / `0x60033d90` static audit**: `0x60033d90` is written only once across `libphy.a`, `librftest.a`, and `libbtdm_app.a` (`0x000c2040` in `mac_init`); no `<=4 MS/s` divider exposed.
+
+## IEEE 802.15.4 Post-Review Fixes, Gate A2 (`INFINITERX=0`) & Two-Board C3-to-C3 OTA (`FORMAT=2`) (2026-12-24)
+
+- **Hardware**: Board 1 `/dev/cu.usbmodem13201` (ESP32-C3 v0.4, MAC `3c:84:27:af:3d:e8` / BT `3c:84:27:af:3d:ea`, restored to `bis_player` afterward) and Board 2 `/dev/cu.usbmodem13401` (ESP32-C3 v0.4, MAC `8c:d0:b2:a9:52:34` / BT `8c:d0:b2:a9:52:36`), controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, ESP-IDF `v6.1-dirty`.
+- **Critical bugs fixed (`c3_i154_mac.{h,c}`, `c3_i154_radio.{h,c}`, `c3_i154_api.c`)**:
+  - Removed `gptimer_stop(timer)` in `i154_abort_timer_cb()` (fixed broken 2nd+ TX).
+  - Switched Mode A RX `RFTESTCNTL` to `0x08000000` (`INFINITERX=0`, fixed 1-packet capture stall).
+  - Atomic `uint32_t` CAS RX buffer pool (`c3_i154_mac_rx_alloc/release/in_use_count`), `volatile` + barriers on ISR-shared state, live `c3_i154_radio_set_channel()` re-arm in `RECEIVE`, race-safe `stop_rx_if_running()` with `s_op_stop_req`, callback-safe `rx_when_idle`, and deduplicated `hygiene_clears` accounting.
+  - Switched `c3_i154_radio.c` TX from `FORMAT=28` to **`FORMAT=2`** (`C3_I154_FORMAT_CONN_MST = 2`, `enc_len <= 255 B` / `25 B` max PSDU).
+- **Gate A Re-Run (`INFINITERX=0`, Board 2, ELF `5e35b136e7ca2ac5cad2dc2481176a8ce4464c3218087274c939bd8bca0009c3`, `0x5fe00` B) — CONFIRMED PASS**:
+  - `A1_GOOD_M0` (`CRCInit=0x555555, 0x08000000`): `rxint=37 desc=37 len_gt0=37 crc_err=1 cs74=36 d8=36 rw_aft=0x0010070f rf_aft=0x00000000`.
+  - `A2_BAD_M0` (`CRCInit=0x123456, 0x08000000, PERCOUNT_MODE=0`): `rxint=34 desc=34 len_gt0=34 crc_err=34 cs74=0 d8=0` — every logged packet had `d1=0x0048`, `d9 != 0`, and byte-for-byte intact BLE ADV payloads in `EM[d[9]]` (e.g., `bd1f86bc90740201020affc4`, `0e9381af7b5a020af90b162c`).
+  - `A2_BAD_M2` (`CRCInit=0x123456, 0x0a000000, PERCOUNT_MODE=2`): `rxint=40 desc=40 len_gt0=40 crc_err=40 cs74=40 d8=40` (`0348866e364102011a17ff4c`, etc.).
+  - `RT_RETIRE ok=1 ins=3 push=3 end=3 skip=0 fault=0`.
+- **Major silicon discovery — `FORMAT=28` vs `FORMAT=2` (Two-Board OTA, Board 2 TX -> Board 1 RX `4166ba49fcdff9ba97fdc339bb936de8044f76fc2d42ca66775358c7755c231e`, 2M ch 22, `AA=0x71764129`, `WHIT_DSB=1`)**:
+  - `FORMAT=28` payload-source probe (TX ELF `1f136ebf9...` and `e391f6ebc...`, `EM[0x9c00] = 0x11..0x30`, `TXPLDSRC=0/1`, `act_id=0/7`): **`FORMAT=28` ALWAYS emitted hardware DTM patterns** (`hdr0=0x00 -> PRBS9`, `0x01 -> 0x0F`, `0x02 -> 0x55`, `0x04 -> 0xFF`, `0x08/0x0F -> 0xAA`), **even with `TXLENGTHSRC=1`** (`0x4820 -> 0xAA`). **Gate C (`INFINITETX=1` EM ping-pong) is NO-GO on `FORMAT=28`**, and `c3_bis_tx_driver.c` (Auracast BIS Broadcaster) must also migrate off `FORMAT=28` to `FORMAT=2`.
+  - `FORMAT=2` (`CONN MASTER`) characterization (TX ELF `f3ac92b2242c15eff4b4061445e8f7d599aff7845159abc5b8748bb1239f4ae7` -> RX ELF `05cf899db81468baf105b677fbda30fb250139b23721e14f40ac3d09d17a576b`): transmitted exact EM payload (`1112131415161718...`, `CRC OK`), **auto-ended without `RFTEST_ABORT`** (`375–406 µs` for `32 B`, `1238 µs` for `248 B`), and confirmed header mask `0x02 -> 0x02`, `0x21 -> 0x21`, `0x3D -> 0x31` (clears bits `[3:2]`, passes `[5:4]` and `[1:0]` verbatim).
+- **C3-to-C3 Mode A IEEE 802.15.4 OTA (`FORMAT=2 -> FORMAT=29`, ch 20 / `CS+22=22`, `POS_DF`) — CONFIRMED PASS**:
+  - `W1_154_RX ok=11 raw=11 drop=0 crc_err=0 decoded=11` out of `12` transmitted frames (`-88..-90 dBm`): `5 B Imm-ACK` (`020001`), `18 B Beacon` (`C3154`), `20 B Data` (`DATA01234`), and `25 B Data` (`HELLO_802154!!`). *(Self-consistent C3↔C3 MSK confirmed; absolute `+df`/`-df` polarity vs. standard IEEE 802.15.4 hardware still awaits an external 802.15.4 radio.)*
+- **`examples/i154_bench` (`FORMAT=2`) & RT closure (Board 2, ELF `eb9f310e7ffe2af68248c9549ec9c84dbe18b79b3d5a9ebd94e137ca3de20e4a`, `0x645b0` B)**:
+  - `tx[0..3]` (`5/18/20/25 B`): all `ESP_OK`, `done=4 fail=0 ch=20` in `14 ms`, live `set_channel(22)` in `RECEIVE` (`ch=22 state=3`). *(Initial `FORMAT=28` 4-TX check `a15f6325...` with `5/18/20/57 B` also passed `done=4 fail=0 ch=22 state=3` prior to discovering `FORMAT=28` ignores `EM[TXDATAPTR]`.)*
+  - `check_scheduler_rt_closure.py` (14 linked roots incl. `i154_*`, `c3_i154_mac_rx_alloc/release`): **PASS** (`direct_code_placement_pass: true`, `60` funcs / `13,474` B, `failures: []`).
+  - `audit_scheduler_direct_calls.py`: **PASS** (`{'app': 2, 'rom': 39}`, `unapproved_app_transfers: []`, `rom_ip_0x860_loads: []`).
+
 ## BIS Broadcaster Phase 3 Continuous 3-Copy + Ping-Pong Silicon Soak (2026-12-24)
 
 - **Target & build provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`). Temporary bench built in `/tmp/c3_bis_tx_soak` (deleted after capture), `c3_bis_tx_soak.bin` `0x83500` B (`49%` free), ELF SHA-256 `ce76d754f837afc7206adc906cc34d0702d3b0ee46c477d87e137455424b1128`.

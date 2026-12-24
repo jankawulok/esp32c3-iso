@@ -211,10 +211,16 @@ All 8 even channels align exactly to the BLE 2 MHz grid with zero PHY modificati
 
 ## 5. Go / No-Go Verdict & Minimum Silicon Proof-of-Concept (Ch 20 / 2450 MHz)
 
+> **2026-12-24 Two-Board Silicon Update (ESP32-C3 v0.4 -> ESP32-C3 v0.4):**
+> - **`FORMAT=28` (`TXTEST`) arbitrary payload TX is NO-GO:** Over-the-air capture proved `FORMAT=28` always emits hardware-generated DTM patterns selected by `TXDESC+2[3:0]` (`0=PRBS9, 1=0x0F, 2=0x55, 4=0xFF, 8/15=0xAA`) and **never** reads `EM[TXDATAPTR]`, even with `act_id=0`, `TXPLDSRC=0`, or `TXLENGTHSRC=1`.
+> - **`FORMAT=2` (`CONN MASTER`) arbitrary unwhitened 2M TX is CONFIRMED GO (≤ 255 B = 25 B PSDU):** Transmitted exact EM payloads (`32 B` and `248 B`, `CRC OK`), auto-terminated in `375–406 µs` (`32 B`) / `1238 µs` (`248 B`) without `RFTEST_ABORT`, and passed `hdr0` bits `[5:4]` and `[1:0]` (`0x3D -> 0x31`, clearing `[3:2]`).
+> - **`FORMAT=29` `CRC_ERR` EM payload retention is CONFIRMED:** With `INFINITERX=0` (`0x08000000`), `CRCInit=0x123456` captured `34–40` ambient `len > 0` packets per 500 ms (`d1=0x0048`, `d9 != 0`) with byte-for-byte intact BLE ADV payloads in `EM[d[9]]`.
+> - **C3-to-C3 Mode A 802.15.4 OTA (`FORMAT=2 -> FORMAT=29`, ch 20 / `CS+22=22`) CONFIRMED:** `11/12` frames decoded cleanly (`crc_err=0, drop=0`, `-88..-90 dBm`) across `5 B`, `18 B`, `20 B`, and `25 B` PSDU.
+
 | Capability | Verdict | Ceiling / Constraint | Primary Primitive |
 |---|---|---|---|
-| Arbitrary-payload unwhitened 2M **TX** | **CONDITIONAL GO** (up to `511 B` single pkt; `INFINITETX` continuous **CONFIRMED**) | **`TXLENGTHSRC=1, TXLENGTH=511`** (`2,188 µs`, ~63 B PSDU) **CONFIRMED** from 1652 B ADV TX EM buffer; `INFINITETX=1` (`bit 15`) gives gapless 4.2–9.2 ms TX (**2C dynamic EM ping-pong re-fetch pending 2nd board**) | `CS.FORMAT = 28`, `CS+4 = 0x1001`, `CS+22[5:0] = 22`, `RWBLECNTL[14] = 1`, `RFTESTCNTL[12] = 0`, `RFTESTCNTL[14]=1` / `[15]=1` |
-| Continuous single-channel 2M **RX** surviving CRC errors | **CONDITIONAL GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **29–30 B PSDU** via SFD AA-alignment trick (`BLE_len = 247` or `252 B`). Hard 255 B RX PDU silicon cap. | `c3_rx_record_re_dtm_plan()` (`FORMAT = 29`, `CS+4 = 0x1004`, `CS+22[5:0] = 22`, `CS+40 = 255`, `RFTESTCNTL[27] = 1` [`RXPKTCNTEN`], `RWBLECNTL[14] = 1`) + `c3_rt_sched` / `c3_dtm_probe` without `error_flags_raw == 0` gate |
+| Arbitrary-payload unwhitened 2M **TX** | **CONFIRMED GO** (via **`FORMAT=2`**, ≤ `255 B`) / **NO-GO** via `FORMAT=28` | `25 B` max 802.15.4 PSDU (`248 B` encoded); `FORMAT=28` ignores `EM[TXDATAPTR]` on C3 v0.4 | **`CS.FORMAT = 2`**, `CS+4 = 0x0005`, `CS+22[5:0] = 22`, `CS+26 = 0x0010`, `RWBLECNTL[14] = 1`, `RFTESTCNTL = 0` |
+| Continuous single-channel 2M **RX** surviving CRC errors | **CONFIRMED GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **29–30 B PSDU** via SFD AA-alignment trick (`BLE_len = 247` or `252 B`). Must use **`INFINITERX=0` (`0x08000000`)** so capture continues past 1 descriptor. | `FORMAT = 29`, `CS+4 = 0x1004`, `CS+22[5:0] = 22`, `CS+40 = 255`, `RFTESTCNTL = 0x08000000` (`RXPKTCNTEN=1, INFINITERX=0`), `RWBLECNTL[14] = 1` |
 | Even channels (`12..26`) | **GO** | Exact 2 MHz grid match (`CS+22[5:0] = 3, 8, 12, 17, 22, 27, 32, 39`) | Standard `CS+22[5:0]` |
 | Odd channels (`11..25`) | **DEFER (LIKELY global shift)** | +1 MHz RFPLL SDM shift breaks concurrent BLE | `phy_rfpll.o:correct_rfpll_offset` |
 | Packet-less CCA / ED | **LIKELY** | Trigger sequence unverified | `0x600110b8` / `0x60031360` |

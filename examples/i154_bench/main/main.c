@@ -65,11 +65,16 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_ieee802154_set_promiscuous(true));
     ESP_ERROR_CHECK(esp_ieee802154_set_txpower(0));
 
-    /* Transmit one valid IEEE 802.15.4 beacon frame (18 B PSDU incl. 2 B FCS). */
+    /* Transmit 4 consecutive frames of varying lengths (5 B ACK, 18 B beacon, 20 B data, 25 B PSDU). */
+    const uint8_t ack5[] = {
+        5,                  /* PSDU length (3 B + 2 B FCS) */
+        0x02, 0x00, 0x01,   /* FCF: ACK, seq=1 */
+        0x00, 0x00          /* FCS placeholder */
+    };
     const uint8_t beacon[] = {
-        18,                 /* PSDU length (16 B + 2 B hardware/SW FCS) */
+        18,                 /* PSDU length (16 B + 2 B FCS) */
         0x00, 0x80,         /* FCF: Beacon, short src addr */
-        0x01,               /* Sequence number */
+        0x02,               /* Sequence number */
         0x34, 0x12,         /* Src PAN ID 0x1234 */
         0x01, 0x00,         /* Src Short Addr 0x0001 */
         0xff, 0xcf,         /* Superframe spec */
@@ -77,16 +82,45 @@ void app_main(void)
         'C', '3', '1', '5', '4',
         0x00, 0x00          /* FCS placeholder */
     };
-    esp_err_t tx_rc = esp_ieee802154_transmit(beacon, false);
-    ESP_LOGI(TAG, "beacon tx_rc=%s done=%lu fail=%lu ch=%u",
-             esp_err_to_name(tx_rc),
-             (unsigned long)s_tx_done_count,
-             (unsigned long)s_tx_fail_count,
-             esp_ieee802154_get_channel());
+    const uint8_t data20[] = {
+        20,                 /* PSDU length (18 B + 2 B FCS) */
+        0x41, 0x88,         /* FCF: Data, PAN comp, short dst/src */
+        0x03,               /* Sequence number */
+        0x34, 0x12,         /* Dst PAN ID 0x1234 */
+        0xff, 0xff,         /* Dst Short Addr broadcast */
+        0x01, 0x00,         /* Src Short Addr 0x0001 */
+        'D', 'A', 'T', 'A', '0', '1', '2', '3', '4',
+        0x00, 0x00          /* FCS placeholder */
+    };
+    const uint8_t data25[] = {
+        25,                 /* PSDU length (23 B + 2 B FCS) -> 248 B encoded (<=255 B FORMAT=2 cap) */
+        0x41, 0x88,         /* FCF: Data, PAN comp, short dst/src */
+        0x04,               /* Sequence number */
+        0x34, 0x12,         /* Dst PAN ID 0x1234 */
+        0xff, 0xff,         /* Dst Short Addr broadcast */
+        0x01, 0x00,         /* Src Short Addr 0x0001 */
+        'H', 'E', 'L', 'L', 'O', '_', '8', '0', '2', '1', '5', '4', '!', '!',
+        0x00, 0x00          /* FCS placeholder */
+    };
+
+    const uint8_t *frames[4] = {ack5, beacon, data20, data25};
+    for (int i = 0; i < 4; ++i) {
+        esp_err_t tx_rc = esp_ieee802154_transmit(frames[i], false);
+        ESP_LOGI(TAG, "tx[%d] len=%u rc=%s done=%lu fail=%lu ch=%u",
+                 i, frames[i][0], esp_err_to_name(tx_rc),
+                 (unsigned long)s_tx_done_count,
+                 (unsigned long)s_tx_fail_count,
+                 esp_ieee802154_get_channel());
+    }
 
     ESP_ERROR_CHECK(esp_ieee802154_receive());
-    vTaskDelay(pdMS_TO_TICKS(500));
-    ESP_LOGI(TAG, "rx_count=%lu state=%d",
+    vTaskDelay(pdMS_TO_TICKS(250));
+    ESP_ERROR_CHECK(esp_ieee802154_set_channel(22));
+    vTaskDelay(pdMS_TO_TICKS(250));
+    ESP_LOGI(TAG, "done=%lu fail=%lu rx_count=%lu ch=%u state=%d",
+             (unsigned long)s_tx_done_count,
+             (unsigned long)s_tx_fail_count,
              (unsigned long)s_rx_count,
+             esp_ieee802154_get_channel(),
              (int)esp_ieee802154_get_state());
 }

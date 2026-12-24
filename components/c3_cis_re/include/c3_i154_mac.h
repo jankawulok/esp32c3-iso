@@ -50,7 +50,7 @@ typedef struct {
 
     /* Fixed RX frame pool enforcing receive_handle_done() ownership. */
     uint8_t rx_pool[C3_I154_RX_POOL_SLOTS][C3_I154_RX_POOL_SLOT_BYTES];
-    uint8_t rx_in_use; /* bitmask for 8 slots */
+    uint32_t rx_in_use; /* atomic bitmask for 8 slots */
 } c3_i154_mac_t;
 
 void c3_i154_mac_init(c3_i154_mac_t *mac);

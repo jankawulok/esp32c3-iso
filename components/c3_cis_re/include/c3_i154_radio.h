@@ -34,6 +34,7 @@ extern "C" {
 #define C3_I154_RFTEST_RXPKTCNTEN       (1u << 27)
 #define C3_I154_RFTEST_INFINITERX       (1u << 31)
 
+#define C3_I154_FORMAT_CONN_MST         2u
 #define C3_I154_FORMAT_TXTEST           28u
 #define C3_I154_FORMAT_RXTEST           29u
 
@@ -75,6 +76,7 @@ esp_err_t c3_i154_radio_enable(void);
 esp_err_t c3_i154_radio_disable(void);
 esp_ieee802154_state_t c3_i154_radio_get_state(void);
 esp_err_t c3_i154_radio_sleep(void);
+esp_err_t c3_i154_radio_set_channel(uint8_t channel);
 esp_err_t c3_i154_radio_receive(void);
 esp_err_t c3_i154_radio_transmit(const uint8_t *frame, bool cca);
 esp_err_t c3_i154_radio_energy_detect(uint32_t duration);

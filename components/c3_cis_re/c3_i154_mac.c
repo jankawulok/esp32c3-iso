@@ -119,14 +119,24 @@ bool MAC_IRAM c3_i154_mac_match_pending_ext(const c3_i154_mac_t *mac, const uint
 uint8_t *MAC_IRAM c3_i154_mac_rx_alloc(c3_i154_mac_t *mac)
 {
     if (!mac) return NULL;
-    for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
-        uint8_t bit = (uint8_t)(1u << i);
-        if ((mac->rx_in_use & bit) == 0u) {
-            mac->rx_in_use |= bit;
-            return mac->rx_pool[i];
+    uint32_t cur = __atomic_load_n(&mac->rx_in_use, __ATOMIC_ACQUIRE);
+    for (;;) {
+        unsigned free_idx = C3_I154_RX_POOL_SLOTS;
+        for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
+            if ((cur & (1u << i)) == 0u) {
+                free_idx = i;
+                break;
+            }
+        }
+        if (free_idx >= C3_I154_RX_POOL_SLOTS) {
+            return NULL;
+        }
+        uint32_t next = cur | (1u << free_idx);
+        if (__atomic_compare_exchange_n(&mac->rx_in_use, &cur, next, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return mac->rx_pool[free_idx];
         }
     }
-    return NULL;
 }
 
 bool MAC_IRAM c3_i154_mac_rx_release(c3_i154_mac_t *mac, const uint8_t *frame)
@@ -134,10 +144,16 @@ bool MAC_IRAM c3_i154_mac_rx_release(c3_i154_mac_t *mac, const uint8_t *frame)
     if (!mac || !frame) return false;
     for (unsigned i = 0u; i < C3_I154_RX_POOL_SLOTS; ++i) {
         if (frame == mac->rx_pool[i]) {
-            uint8_t bit = (uint8_t)(1u << i);
-            if ((mac->rx_in_use & bit) == 0u) return false;
-            mac->rx_in_use &= (uint8_t)~bit;
-            return true;
+            uint32_t bit = 1u << i;
+            uint32_t cur = __atomic_load_n(&mac->rx_in_use, __ATOMIC_ACQUIRE);
+            for (;;) {
+                if ((cur & bit) == 0u) return false;
+                uint32_t next = cur & ~bit;
+                if (__atomic_compare_exchange_n(&mac->rx_in_use, &cur, next, false,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    return true;
+                }
+            }
         }
     }
     return false;
@@ -146,7 +162,7 @@ bool MAC_IRAM c3_i154_mac_rx_release(c3_i154_mac_t *mac, const uint8_t *frame)
 unsigned MAC_IRAM c3_i154_mac_rx_in_use_count(const c3_i154_mac_t *mac)
 {
     if (!mac) return 0u;
-    return (unsigned)__builtin_popcount(mac->rx_in_use);
+    return (unsigned)__builtin_popcount(__atomic_load_n(&mac->rx_in_use, __ATOMIC_RELAXED));
 }
 
 bool MAC_IRAM c3_i154_mac_filter_frame(const c3_i154_mac_t *mac,

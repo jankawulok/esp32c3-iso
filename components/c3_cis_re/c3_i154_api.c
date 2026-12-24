@@ -19,15 +19,7 @@ uint8_t esp_ieee802154_get_channel(void)
 
 esp_err_t esp_ieee802154_set_channel(uint8_t channel)
 {
-    if (channel < 11u || channel > 26u) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (c3_i154_channel_to_ble_chnl(channel) < 0) {
-        /* Odd channels (+1 MHz RFPLL shift) not yet qualified on C3. */
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    c3_i154_radio_mac()->channel = channel;
-    return ESP_OK;
+    return c3_i154_radio_set_channel(channel);
 }
 
 int8_t esp_ieee802154_get_txpower(void)

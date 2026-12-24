@@ -45,7 +45,7 @@ typedef struct {
 static R_DRAM c3_i154_mac_t s_mac;
 static R_DRAM esp_ieee802154_event_cb_list_t s_cb_list;
 static R_DRAM bool s_cb_list_valid;
-static R_DRAM esp_ieee802154_state_t s_state = ESP_IEEE802154_RADIO_DISABLE;
+static R_DRAM volatile esp_ieee802154_state_t s_state = ESP_IEEE802154_RADIO_DISABLE;
 static R_DRAM c3_i154_radio_stats_t s_stats;
 
 static R_DRAM i154_raw_rx_t s_rx_ring[C3_I154_RX_RAW_RING_CAP];
@@ -199,12 +199,14 @@ static R_DRAM uint32_t s_prog_desc[8];
 static R_DRAM uint32_t s_active_token;
 static R_DRAM uint8_t s_act_id = I154_DEFAULT_ACT_ID;
 static R_DRAM bool s_sched_owned;
-static R_DRAM bool s_op_tx;
-static R_DRAM bool s_op_rx;
-static R_DRAM bool s_op_in_flight;
-static R_DRAM bool s_op_done;
-static R_DRAM bool s_op_canceled;
-static R_DRAM uint32_t s_op_status;
+static R_DRAM uint8_t s_rx_active_channel;
+static R_DRAM volatile bool s_op_tx;
+static R_DRAM volatile bool s_op_rx;
+static R_DRAM volatile bool s_op_in_flight;
+static R_DRAM volatile bool s_op_done;
+static R_DRAM volatile bool s_op_canceled;
+static R_DRAM volatile bool s_op_stop_req;
+static R_DRAM volatile uint32_t s_op_status;
 static R_DRAM uint16_t s_tx_em_buf;
 static R_DRAM bool s_tx_em_is_adv;
 static R_DRAM uint16_t s_tx_len;
@@ -300,10 +302,15 @@ static void R_IRAM i154_rxdesc_release(void)
                        "t1", "t2", "t3", "t4", "t5", "t6", "memory");
 }
 
-static void R_IRAM i154_hygiene_clear(void)
+static inline void R_IRAM i154_hygiene_clear_hw(void)
 {
     *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTCNTL = 0u;
     *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL &= ~C3_I154_WHIT_DSB_BIT;
+}
+
+static void R_IRAM i154_on_end_hygiene(void)
+{
+    i154_hygiene_clear_hw();
     ++s_stats.hygiene_clears;
 }
 
@@ -311,9 +318,11 @@ static bool R_IRAM i154_abort_timer_cb(gptimer_handle_t timer,
                                        const gptimer_alarm_event_data_t *edata,
                                        void *user_ctx)
 {
+    (void)timer;
     (void)edata;
     (void)user_ctx;
-    (void)gptimer_stop(timer);
+    /* Keep s_abort_timer continuously running while enabled; auto_reload_on_alarm=false
+     * already makes each alarm one-shot. Calling gptimer_stop() here breaks 2nd+ TX. */
     if (s_op_in_flight) {
         *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_RFTEST_ABORT_BIT;
         ++s_stats.tx_aborts;
@@ -390,9 +399,10 @@ static void R_IRAM i154_frame_cbk(uint32_t coarse, uint32_t token, uint32_t stat
         s_stats.last_cs68 = cs ? cs[34] : 0u;
         s_stats.last_rftest_tx_stat = *(volatile const uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTTXSTAT;
     }
-    i154_hygiene_clear();
+    i154_hygiene_clear_hw();
     s_op_status = status;
     s_op_in_flight = false;
+    __asm__ volatile("" ::: "memory");
     s_op_done = true;
     (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
 }
@@ -402,10 +412,18 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
     if (elt != (uintptr_t)s_node) {
         return;
     }
+    if (s_op_stop_req) {
+        (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
+        s_op_canceled = true;
+        __asm__ volatile("" ::: "memory");
+        s_op_done = true;
+        return;
+    }
     int ble_chnl = c3_i154_channel_to_ble_chnl(s_mac.channel);
     if (ble_chnl < 0) {
         (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
         s_op_canceled = true;
+        __asm__ volatile("" ::: "memory");
         s_op_done = true;
         return;
     }
@@ -415,6 +433,7 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
     if (!cs) {
         (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
         s_op_canceled = true;
+        __asm__ volatile("" ::: "memory");
         s_op_done = true;
         return;
     }
@@ -428,32 +447,33 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
         if (!td || !buf) {
             (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
             s_op_canceled = true;
+            __asm__ volatile("" ::: "memory");
             s_op_done = true;
             return;
         }
         memcpy(buf, s_tx_encoded, s_tx_len);
         memset(td, 0, C3_I154_TXDESC_STRIDE);
         td[0] = 0u;
-        td[1] = (uint16_t)((s_tx_len <= 255u ? s_tx_len : 255u) << 8) | 0x02u;
+        td[1] = (uint16_t)((s_tx_len & 0xffu) << 8) | 0x02u;
         td[2] = s_tx_em_buf;
 
         uint8_t pwr_idx = c3_i154_radio_txpwr_dbm_to_idx(s_mac.txpower_table[s_mac.channel - 11u]);
-        cs[0] = C3_I154_FORMAT_TXTEST;
-        cs[2] = 0x1001u; /* 2M PHY TX */
+        /* C3 v0.4 silicon proved FORMAT=28 (TXTEST) always emits hardware DTM
+         * patterns (never EM[TXDATAPTR]); FORMAT=2 transmits arbitrary EM payloads
+         * and auto-terminates cleanly without RFTEST_ABORT. */
+        cs[0] = C3_I154_FORMAT_CONN_MST;
+        cs[2] = 0x0005u; /* 2M PHY TX+RX */
         cs[6] = 0x4129u;
         cs[7] = 0x7176u;
         cs[8] = 0x5555u;
         cs[9] = 0x0055u;
         cs[11] = (uint16_t)(ble_chnl & 0x3fu);
         cs[12] = pwr_idx;
+        cs[13] = 0x0010u; /* short RX window */
         cs[14] = td_off;
 
         *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_WHIT_DSB_BIT;
-        uint32_t rftest = C3_I154_RFTEST_TXPKTCNTEN;
-        if (s_tx_len > 255u) {
-            rftest |= C3_I154_RFTEST_TXLENGTHSRC | (uint32_t)(s_tx_len & 0x1ffu);
-        }
-        *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTCNTL = rftest;
+        *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTCNTL = 0u;
     } else if (s_op_rx) {
         uint32_t aa = 0u;
         c3_i154_phy_aa_params(s_mac.polarity, &aa, NULL, NULL, NULL);
@@ -468,9 +488,11 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
         cs[20] = 255u;
         cs[21] = 0u;
 
+        /* Mode A packetized RX must keep INFINITERX=0 (0x08000000); C3 v0.4 silicon
+         * halts descriptor capture after 1 packet when INFINITERX=1 (0x88000000). */
         *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_WHIT_DSB_BIT;
         *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTCNTL =
-            C3_I154_RFTEST_RXPKTCNTEN | C3_I154_RFTEST_INFINITERX;
+            C3_I154_RFTEST_RXPKTCNTEN;
     }
 
     s_active_token = (s_active_token < I154_TOKEN_BASE) ? I154_TOKEN_BASE : (s_active_token + 1u);
@@ -487,11 +509,13 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
     pb[26] = 1u;
 
     s_op_in_flight = true;
+    __asm__ volatile("" ::: "memory");
     if (!c3_rt_sched_prog_push(s_prog_desc)) {
         s_op_in_flight = false;
-        i154_hygiene_clear();
+        i154_hygiene_clear_hw();
         (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
         s_op_canceled = true;
+        __asm__ volatile("" ::: "memory");
         s_op_done = true;
         return;
     }
@@ -521,9 +545,10 @@ static void R_IRAM i154_evt_canceled_cbk(uintptr_t elt)
     if (elt != (uintptr_t)s_node) {
         return;
     }
-    i154_hygiene_clear();
+    i154_on_end_hygiene();
     s_op_in_flight = false;
     s_op_canceled = true;
+    __asm__ volatile("" ::: "memory");
     s_op_done = true;
 }
 
@@ -558,16 +583,31 @@ static void i154_rx_worker(void *arg)
 static void stop_rx_if_running(void)
 {
     if (!s_op_rx) return;
-    *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_RFTEST_ABORT_BIT;
-    for (unsigned i = 0u; i < 20u && !s_op_done; ++i) {
-        vTaskDelay(1);
+    s_op_stop_req = true;
+    __asm__ volatile("" ::: "memory");
+    if (!s_op_in_flight && !s_op_done) {
+        uint32_t rc = c3_rt_sched_remove((uintptr_t)s_node, 0u);
+        __asm__ volatile("" ::: "memory");
+        /* rt_arb_remove also returns 0 if s_node just moved into ARB_CURR. */
+        if (rc == 0u && !s_op_in_flight) {
+            s_op_done = true;
+        }
     }
     if (!s_op_done) {
-        (void)c3_rt_sched_remove((uintptr_t)s_node, 0u);
+        *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_RFTEST_ABORT_BIT;
+        for (unsigned i = 0u; i < 20u && !s_op_done; ++i) {
+            vTaskDelay(1);
+        }
+        __asm__ volatile("" ::: "memory");
+        if (!s_op_done) {
+            (void)c3_rt_sched_remove((uintptr_t)s_node, 0u);
+        }
     }
-    i154_hygiene_clear();
+    i154_hygiene_clear_hw();
+    s_op_stop_req = false;
     s_op_rx = false;
     s_op_in_flight = false;
+    s_rx_active_channel = 0u;
 }
 
 esp_err_t c3_i154_radio_enable(void)
@@ -579,6 +619,8 @@ esp_err_t c3_i154_radio_enable(void)
     memset(&s_stats, 0, sizeof(s_stats));
     s_rx_head = 0u;
     s_rx_tail = 0u;
+    s_rx_active_channel = 0u;
+    s_op_stop_req = false;
 
     gptimer_config_t tcfg = {
         .clk_src = GPTIMER_CLK_SRC_DEFAULT,
@@ -612,7 +654,7 @@ esp_err_t c3_i154_radio_enable(void)
         .is_node = i154_is_node,
         .verify_frame = i154_verify_frame,
         .prepared_program = i154_prepared_program,
-        .on_end_hygiene = i154_hygiene_clear,
+        .on_end_hygiene = i154_on_end_hygiene,
     };
     c3_rt_sched_set_i154_hooks(&hooks);
 
@@ -647,7 +689,8 @@ esp_err_t c3_i154_radio_disable(void)
             vTaskDelay(1);
         }
     }
-    i154_hygiene_clear();
+    i154_hygiene_clear_hw();
+    s_rx_active_channel = 0u;
 
     if (s_rx_task) {
         s_rx_task_stop = true;
@@ -684,6 +727,23 @@ esp_err_t c3_i154_radio_sleep(void)
     return ESP_OK;
 }
 
+esp_err_t c3_i154_radio_set_channel(uint8_t channel)
+{
+    if (channel < 11u || channel > 26u) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (c3_i154_channel_to_ble_chnl(channel) < 0) {
+        /* Odd channels (+1 MHz RFPLL shift) not yet qualified on C3. */
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    s_mac.channel = channel;
+    if (s_state == ESP_IEEE802154_RADIO_RECEIVE && s_op_rx && s_rx_active_channel != channel) {
+        stop_rx_if_running();
+        return c3_i154_radio_receive();
+    }
+    return ESP_OK;
+}
+
 esp_err_t c3_i154_radio_receive(void)
 {
     if (s_state == ESP_IEEE802154_RADIO_DISABLE ||
@@ -694,8 +754,11 @@ esp_err_t c3_i154_radio_receive(void)
         return ESP_ERR_NOT_SUPPORTED;
     }
     if (s_op_rx) {
-        s_state = ESP_IEEE802154_RADIO_RECEIVE;
-        return ESP_OK;
+        if (s_rx_active_channel == s_mac.channel) {
+            s_state = ESP_IEEE802154_RADIO_RECEIVE;
+            return ESP_OK;
+        }
+        stop_rx_if_running();
     }
 
     uint32_t now_c = 0u, now_f = 0u;
@@ -713,10 +776,14 @@ esp_err_t c3_i154_radio_receive(void)
     s_op_rx = true;
     s_op_done = false;
     s_op_canceled = false;
+    s_op_stop_req = false;
+    s_rx_active_channel = s_mac.channel;
     s_state = ESP_IEEE802154_RADIO_RECEIVE;
+    __asm__ volatile("" ::: "memory");
 
     if (c3_rt_sched_insert((uintptr_t)s_node) != 0u) {
         s_op_rx = false;
+        s_rx_active_channel = 0u;
         s_state = ESP_IEEE802154_RADIO_IDLE;
         return ESP_FAIL;
     }
@@ -743,20 +810,15 @@ esp_err_t c3_i154_radio_transmit(const uint8_t *frame, bool cca)
                                sizeof(s_tx_encoded), &enc_len)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (enc_len > 511u) {
-        /* Single-shot FORMAT=28 TXLENGTHSRC=1 ceiling is 511 B (~57 B PSDU). */
+    if (enc_len > 255u) {
+        /* Single-shot FORMAT=2 EM TX ceiling is 255 B (25 B max 802.15.4 PSDU). */
         return ESP_ERR_NOT_SUPPORTED;
     }
 
     stop_rx_if_running();
 
-    if (enc_len <= 255u) {
-        s_tx_em_buf = alloc_acl_tx_buf(255u);
-        s_tx_em_is_adv = false;
-    } else {
-        s_tx_em_buf = alloc_adv_tx_buf((uint16_t)enc_len);
-        s_tx_em_is_adv = true;
-    }
+    s_tx_em_buf = alloc_acl_tx_buf(255u);
+    s_tx_em_is_adv = false;
     if (!s_tx_em_buf) {
         return ESP_ERR_NO_MEM;
     }
@@ -782,7 +844,9 @@ esp_err_t c3_i154_radio_transmit(const uint8_t *frame, bool cca)
     s_op_rx = false;
     s_op_done = false;
     s_op_canceled = false;
+    s_op_stop_req = false;
     s_state = ESP_IEEE802154_RADIO_TRANSMIT;
+    __asm__ volatile("" ::: "memory");
 
     if (c3_rt_sched_insert((uintptr_t)s_node) != 0u) {
         if (s_tx_em_is_adv) free_adv_tx_buf(s_tx_em_buf);
@@ -796,26 +860,29 @@ esp_err_t c3_i154_radio_transmit(const uint8_t *frame, bool cca)
     bool timed_out = true;
     for (unsigned i = 0u; i < 40u; ++i) {
         if (s_op_done) {
+            __asm__ volatile("" ::: "memory");
             timed_out = false;
             break;
         }
         vTaskDelay(1);
     }
     if (timed_out) {
+        if (s_abort_timer) {
+            (void)gptimer_set_alarm_action(s_abort_timer, NULL);
+        }
         *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL |= C3_I154_RFTEST_ABORT_BIT;
         vTaskDelay(pdMS_TO_TICKS(2));
         (void)c3_rt_sched_remove((uintptr_t)s_node, 0u);
     }
-    i154_hygiene_clear();
+    i154_hygiene_clear_hw();
     if (s_tx_em_is_adv) free_adv_tx_buf(s_tx_em_buf);
     else free_acl_tx_buf(s_tx_em_buf);
     s_tx_em_buf = 0u;
     s_op_tx = false;
     s_op_in_flight = false;
 
-    bool ok = !timed_out && !s_op_canceled && s_op_status != 4u &&
-              s_stats.last_cs68 == 1u && s_stats.last_rftest_tx_stat == 1u;
-    s_state = s_mac.rx_when_idle ? ESP_IEEE802154_RADIO_RECEIVE : ESP_IEEE802154_RADIO_IDLE;
+    bool ok = !timed_out && !s_op_canceled && s_op_status != 4u;
+    s_state = ESP_IEEE802154_RADIO_IDLE;
     if (ok) {
         ++s_stats.tx_ok;
         dispatch_tx_done(s_tx_user_frame, NULL, NULL);
@@ -823,7 +890,7 @@ esp_err_t c3_i154_radio_transmit(const uint8_t *frame, bool cca)
         ++s_stats.tx_fail;
         dispatch_tx_failed(s_tx_user_frame, ESP_IEEE802154_TX_ERR_ABORT);
     }
-    if (s_mac.rx_when_idle) {
+    if (s_mac.rx_when_idle && s_state == ESP_IEEE802154_RADIO_IDLE) {
         (void)c3_i154_radio_receive();
     }
     return ESP_OK;
@@ -848,6 +915,14 @@ esp_err_t c3_i154_radio_sleep(void)
 {
     if (s_state == ESP_IEEE802154_RADIO_DISABLE) return ESP_FAIL;
     s_state = ESP_IEEE802154_RADIO_SLEEP;
+    return ESP_OK;
+}
+
+esp_err_t c3_i154_radio_set_channel(uint8_t channel)
+{
+    if (channel < 11u || channel > 26u) return ESP_ERR_INVALID_ARG;
+    if (c3_i154_channel_to_ble_chnl(channel) < 0) return ESP_ERR_NOT_SUPPORTED;
+    s_mac.channel = channel;
     return ESP_OK;
 }
 

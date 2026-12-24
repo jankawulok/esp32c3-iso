@@ -98,13 +98,13 @@ For transmitting **unframed/framed BIS Data PDUs** (`PDU Header = [LLID(2) | CSS
 
 | Aspect | Candidate A: `CS.FORMAT = 28` (`TXTEST`) | Candidate B: `CS.FORMAT = 2` (`MASTER_CONNECT`) |
 |---|---|---|
-| Radio direction | **TX-only** — no RX window, no 150 µs `T_IFS` dead time | TX followed by mandatory RX window at `T_IFS = 150 µs` |
-| Payload source | `RFTESTCNTL = 0` (`INFINITETX = 0`, `TXPLDSRC = 0`) → EM buffer at `TXDATAPTR` | EM buffer at `TXDATAPTR` |
-| Header byte 0 (`CSSN`/`CSTF`/`LLID`) | **LIKELY** passed verbatim from `TXDESC+2[7:0]` (must bench-test bits `[7:4]`) | HW overwrites bits `[3:2]` with ACL `SN`/`NESN`; `NPI`/bit 6 unverified |
-| Whitening | Set `RWBLECNTL` bit 14 (`WHIT_DSB`) = **`0`** (enable whitening) | Always enabled |
-| Arbitrary AA / CRCInit / 2M / channel | `CS+12/+14`, `CS+16/+18`, `CS+4`, `CS+22[5:0]` | Same |
-| Activity slot isolation | Must bench-test non-zero `act_id` + `TXDESC[act_id * 9]` | Known working for non-zero `act_id` |
-| Overall fit | **Primary target** — cleanest BIS subevent TX primitive | Fallback if `FORMAT=28` masks header bits or refuses single-shot TX |
+| Radio direction | **TX-only** — no RX window, no 150 µs `T_IFS` dead time | TX followed by short RX window (`CS+26 = 0x0010`) — **auto-terminates cleanly without `RFTEST_ABORT`** (`375–406 µs` for 32 B, `1238 µs` for 248 B on 2M PHY) |
+| Payload source | **DEFINITIVELY NO-GO on C3 v0.4 (`2026-12-24`):** `act_id=0` full `TXDESC+2[3:0]` sweep `0x00..0x0F` (`TXPLDSRC=0`, `WHIT_DSB=1`, TX `30a1500d...` -> RX `50c1921b...`) confirmed **16/16 nibbles emit hardware DTM patterns** (`0x00=PRBS9`, `0x01=0x0F`, `0x02=0x55`, `0x03=PRBS15`, `0x04=0xFF`, `0x05=0x00`, `0x06=0xF0`, `0x07..0x0F=0xAA`), **never** `EM[TXDATAPTR]` (`0xDEADBEEF...`) | **CONFIRMED** arbitrary EM payload TX at `TXDATAPTR` (byte-for-byte exact, CRC24 OK at 32 B and 248 B; `RFTESTCNTL[14]`/`[15]` also work on `FORMAT=2` with dynamic EM re-fetch wrapping at `td_len <= 255 B`) |
+| Header byte 0 (`CSSN`/`CSTF`/`LLID`) | DTM pattern selector (`TXDESC+2[3:0]`), not arbitrary payload header | **CONFIRMED (`2026-12-24`):** `0x02 -> 0x02`, `0x21 -> 0x21`, `0x3D -> 0x31` — HW clears bits `[3:2]` (`SN`/`NESN`) and passes bits `[5:4]` and `[1:0]` verbatim |
+| Whitening | Controlled by `RWBLECNTL[14]` (`WHIT_DSB`) | **CONFIRMED** controllable via `RWBLECNTL[14]` (`WHIT_DSB = 0` or `1`) |
+| Arbitrary AA / CRCInit / 2M / channel | `CS+12/+14`, `CS+16/+18`, `CS+4`, `CS+22[5:0]` | Same (`cs[2]=0x0005` for 2M TX+RX) |
+| Activity slot isolation | Verified on `act_id = 7` | **CONFIRMED** working on `act_id = 7` alongside `c3_rt_sched` |
+| Overall fit | **NO-GO for arbitrary BIS payload TX** (update `c3_bis_tx_driver.c` to `FORMAT=2`) | **Primary verified arbitrary-payload TX primitive** (note `[3:2]` `CSSN` mask — `LLID`, `CSTF`, and `CSSN[2]`/`bit 4` pass verbatim) |
 
 ---
 
