@@ -19,6 +19,7 @@ BUILDS = [
     ("bis_player_continuous", "examples/bis_player", ["-DC3_BIS_PLAYER_CONTINUOUS=ON"]),
     ("iso_receiver_default", "examples/iso_receiver", []),
     ("iso_receiver_bap", "examples/iso_receiver", ["-DC3_ISO_RECEIVER_BAP_STREAMS=ON"]),
+    ("i154_bench_default", "examples/i154_bench", []),
 ]
 
 

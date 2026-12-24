@@ -181,7 +181,10 @@ From `soc/gpio_sig_map.h` (lines 142–163), **22 BT/BLE baseband signals** (`10
   - Ambient `FORMAT=29` (`1M ch37`, `150 ms`, `rxint=4, desc=5, ok=3`): `CLK_GPIO(121)` toggled (`3552` edges, `~11 kHz`) while `DATA_EN(105)=0`, `DATA(106)=0`, `SYNCFOUND(102)=0`.
   - **Result:** `DATA_IDX (106)` does **not** expose a pre-sync raw 2 Mbps chip stream.
 - **`BLE_DIAGCNTL` (`0x60031050`, RW mask `0xffffffff`) & `BLE_DIAGCNTL2` (`0x60031058`, RW mask `0xffffffff`) `0x00..0x3F` sweep:**
-  - `GPIO_LC_DIAG0..2 (114..116)` stayed `0` across all 64 banks (may require `BLE_DIAGCNTL2` or alternate routing).
+  - `GPIO_LC_DIAG0..2 (114..116)` stayed `0` across all 64 banks and also stayed `0` when writing `BLE_DIAGCNTL2 = 0xbfbfbfbf` (`2026-12-24` Gate D, `d2_rb=0xbfbfbfbf`, `lc_diag=[0,0,0]`, `rx_hi=2425/3329`, `bank=0x3f` toggling `e=[1138,1130,1088,864,250,218,0,0]`).
+  - `2026-12-24` Gate A also confirmed `FORMAT=29` stamps `RXDESC` with **`act_id = 0`** (`chk0=1, chk7=0`, `d3=0x25ce`, `RSSI=-50 dBm`, `d9=0x7805`).
+  - `2026-12-24` Gate B confirmed single-pulse encoded 802.15.4 TX up to **`57 B PSDU` (`504 B`)** via `r_ble_util_buf_adv_tx_alloc(504)` (`EM 0x2400`, `pw=2160 µs`, `cs68=1, d4=1, fault=0`).
+  - `2026-12-24` Gate C confirmed `INFINITETX=1` (`500 B` ADV TX `EM 0x2c00`) survived mid-burst overwrite at `600 µs` (`pulses=1, pw=2603/2605 µs, fault=0`); OTA pass 1+ byte verification remains pending a 2nd C3 / external radio.
   - `BLE_DIAGSTAT (0x60031054)` returned **41/64 active banks**; standout dynamic banks:
     - **`bank = 0x3f` (RX-only toggling!):** `or=0xbf, and=0x80, tog=0x3f, e=[320,308,276,254,76,76,0,0]` (`smp=709`) pre-sync on 2M RX; static `0x9b` during TX. **Primary remaining 127 B RX tap candidate.**
     - **`bank = 0x04` (RX & TX):** `tog=0x6f` with binary-divider ratios (`~1 MHz / 500 kHz / 250 kHz`).

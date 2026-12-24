@@ -460,4 +460,22 @@ config C3_CIS_RE_BIS_BROADCASTER_RF
         ACAD injection hook (IP+0x798) for stock NimBLE Periodic Advertising.
         Requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND at CMake level.
 
+config C3_IEEE802154_ENABLE
+    bool "Experimental ESP32-C3 IEEE 802.15.4 software PHY/MAC over RW-BLE 2M PHY"
+    depends on IDF_TARGET_ESP32C3
+    default n
+    help
+        Exports the official ESP-IDF esp_ieee802154.h / esp_ieee802154_types.h
+        API backed by a pure-C DSSS/MSK software PHY/MAC and the V3 flat
+        real-time scheduler (c3_rt_sched). Even channels 12..26 only.
+
+config C3_IEEE802154_BENCH_PROBES
+    bool "Enable isolated IEEE 802.15.4 silicon bench probes (Gates A-D)"
+    depends on C3_IEEE802154_ENABLE
+    default n
+    help
+        Exposes isolated bench probe entry points for silicon characterization
+        (CRC-error EM retention, TX/loopback timing, INFINITETX, and DIAGCNTL).
+        Keep disabled in normal applications.
+
 endmenu

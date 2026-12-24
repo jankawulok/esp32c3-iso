@@ -1,5 +1,15 @@
 # Status and remaining work
 
+## Experimental IEEE 802.15.4 software PHY/MAC & official ESP-IDF API (2026-12-24)
+
+- **Status: opt-in default-OFF (`CONFIG_C3_IEEE802154_ENABLE=n`) — host-verified, API-audited (`51` functional / `18` unsupported / `69` total), RT-closure verified, and single-board Silicon Gates A–D executed on ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, ELFs `0bc69521...` / `ff33bb29...`). *OTA interop (`+df`/`-df` polarity lock, CER, `len>0` `CRC_ERR` EM retention, and `INFINITETX=1` pass 1+ re-fetch) awaits a 2nd C3 or external 802.15.4 radio.*
+- **Implemented**:
+  - **Phase 0 API & audit**: `CONFIG_C3_IEEE802154_ENABLE` / `CONFIG_C3_IEEE802154_BENCH_PROBES` in [`Kconfig`](../components/c3_cis_re/Kconfig) and [`CMakeLists.txt`](../components/c3_cis_re/CMakeLists.txt) exporting pinned IDF `components/ieee802154/include`; [`tools/check_ieee802154_api.py`](../tools/check_ieee802154_api.py) + [`tools/ieee802154_api_coverage.json`](../tools/ieee802154_api_coverage.json) (`51/18/69` PASS).
+  - **Phase 1 pure-C core**: [`c3_i154_phy.h`](../components/c3_cis_re/include/c3_i154_phy.h) / [`c3_i154_phy.c`](../components/c3_cis_re/c3_i154_phy.c) (Table 12-1 LUT, CRC-16-CCITT, `+df`/`-df` MSK TX encoder, differential 31-bit MSK-domain correlator with min pairwise Hamming distance `13` for Mode A & Mode B 1×/4× OSR, even channels `12..26`), [`c3_i154_mac.h`](../components/c3_cis_re/include/c3_i154_mac.h) / [`c3_i154_mac.c`](../components/c3_cis_re/c3_i154_mac.c) (8×128 B static RX pool, PIB, pending tables, frame filter), and [`test_i154_phy_mac.c`](../components/c3_cis_re/tests/test_i154_phy_mac.c) (ASan/UBSan PASS).
+  - **Phase 3a `C3_RT_I154` & radio driver**: Added `C3_RT_I154`, `c3_rt_i154_hooks_t`, `i154_programs` exclusive tracking, and unconditional `RFTESTCNTL=0` / `WHIT_DSB=0` hygiene on end/skip in [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c); implemented [`c3_i154_radio.c`](../components/c3_cis_re/c3_i154_radio.c) (using silicon-confirmed `rxdesc_check(0u)`), [`c3_i154_api.c`](../components/c3_cis_re/c3_i154_api.c), and [`c3_i154_unsupported.c`](../components/c3_cis_re/c3_i154_unsupported.c).
+  - **Phase 4 example**: [`examples/i154_bench`](../examples/i154_bench/main/main.c) (uses only `<esp_ieee802154.h>`), added to [`tools/check_examples_build.py`](../tools/check_examples_build.py) (`9/9` builds).
+- **Silicon receipts**: [Validation details](validation.md#ieee-802154-software-phymac-official-api--silicon-bench-gates-ad-2026-12-24).
+
 ## BIS Broadcaster RF foundation (`FORMAT=28` TX + `BIGInfo` ACAD) & RE docs (2026-12-24)
 
 - **Status: host-verified, C3-compiled, and Phase 1 Silicon Gates #1–#5 executed on-chip on ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, controller `[51d9dfd]`, ELF `c8111418...`) — *over-the-air RF capture/decode for Gates #2, #3, and #5 still awaits a 2nd BLE 5.2+ receiver/sniffer.*

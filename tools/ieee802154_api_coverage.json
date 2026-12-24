@@ -1,0 +1,278 @@
+{
+  "esp_ieee802154_add_pending_addr": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_add_pending_addr ( const uint8_t * addr , bool is_short )"
+  },
+  "esp_ieee802154_clear_pending_addr": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_clear_pending_addr ( const uint8_t * addr , bool is_short )"
+  },
+  "esp_ieee802154_disable": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_disable ( void )"
+  },
+  "esp_ieee802154_enable": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_enable ( void )"
+  },
+  "esp_ieee802154_energy_detect": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_energy_detect ( uint32_t duration )"
+  },
+  "esp_ieee802154_energy_detect_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_energy_detect_done ( int8_t power )"
+  },
+  "esp_ieee802154_enh_ack_generator": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_enh_ack_generator ( uint8_t * frame , esp_ieee802154_frame_info_t * frame_info , uint8_t * enhack_frame )"
+  },
+  "esp_ieee802154_event_callback_list_register": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_event_callback_list_register ( esp_ieee802154_event_cb_list_t cb_list )"
+  },
+  "esp_ieee802154_event_callback_list_unregister": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_event_callback_list_unregister ( void )"
+  },
+  "esp_ieee802154_get_ack_timeout": {
+    "status": "functional",
+    "declaration": "uint32_t esp_ieee802154_get_ack_timeout ( void )"
+  },
+  "esp_ieee802154_get_cca_mode": {
+    "status": "functional",
+    "declaration": "esp_ieee802154_cca_mode_t esp_ieee802154_get_cca_mode ( void )"
+  },
+  "esp_ieee802154_get_cca_threshold": {
+    "status": "functional",
+    "declaration": "int8_t esp_ieee802154_get_cca_threshold ( void )"
+  },
+  "esp_ieee802154_get_channel": {
+    "status": "functional",
+    "declaration": "uint8_t esp_ieee802154_get_channel ( void )"
+  },
+  "esp_ieee802154_get_coex_config": {
+    "status": "unsupported",
+    "declaration": "esp_ieee802154_coex_config_t esp_ieee802154_get_coex_config ( void )"
+  },
+  "esp_ieee802154_get_coordinator": {
+    "status": "functional",
+    "declaration": "bool esp_ieee802154_get_coordinator ( void )"
+  },
+  "esp_ieee802154_get_extended_address": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_get_extended_address ( uint8_t * ext_addr )"
+  },
+  "esp_ieee802154_get_multipan_enable": {
+    "status": "unsupported",
+    "declaration": "uint8_t esp_ieee802154_get_multipan_enable ( void )"
+  },
+  "esp_ieee802154_get_multipan_extended_address": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_get_multipan_extended_address ( esp_ieee802154_multipan_index_t index , uint8_t * ext_addr )"
+  },
+  "esp_ieee802154_get_multipan_panid": {
+    "status": "unsupported",
+    "declaration": "uint16_t esp_ieee802154_get_multipan_panid ( esp_ieee802154_multipan_index_t index )"
+  },
+  "esp_ieee802154_get_multipan_short_address": {
+    "status": "unsupported",
+    "declaration": "uint16_t esp_ieee802154_get_multipan_short_address ( esp_ieee802154_multipan_index_t index )"
+  },
+  "esp_ieee802154_get_panid": {
+    "status": "functional",
+    "declaration": "uint16_t esp_ieee802154_get_panid ( void )"
+  },
+  "esp_ieee802154_get_pending_mode": {
+    "status": "functional",
+    "declaration": "esp_ieee802154_pending_mode_t esp_ieee802154_get_pending_mode ( void )"
+  },
+  "esp_ieee802154_get_power_table": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_get_power_table ( esp_ieee802154_txpower_table_t * out_power_table )"
+  },
+  "esp_ieee802154_get_power_with_channel": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_get_power_with_channel ( uint8_t channel , int8_t * out_power )"
+  },
+  "esp_ieee802154_get_promiscuous": {
+    "status": "functional",
+    "declaration": "bool esp_ieee802154_get_promiscuous ( void )"
+  },
+  "esp_ieee802154_get_recent_lqi": {
+    "status": "functional",
+    "declaration": "uint8_t esp_ieee802154_get_recent_lqi ( void )"
+  },
+  "esp_ieee802154_get_recent_rssi": {
+    "status": "functional",
+    "declaration": "int8_t esp_ieee802154_get_recent_rssi ( void )"
+  },
+  "esp_ieee802154_get_rx_when_idle": {
+    "status": "functional",
+    "declaration": "bool esp_ieee802154_get_rx_when_idle ( void )"
+  },
+  "esp_ieee802154_get_short_address": {
+    "status": "functional",
+    "declaration": "uint16_t esp_ieee802154_get_short_address ( void )"
+  },
+  "esp_ieee802154_get_state": {
+    "status": "functional",
+    "declaration": "esp_ieee802154_state_t esp_ieee802154_get_state ( void )"
+  },
+  "esp_ieee802154_get_txpower": {
+    "status": "functional",
+    "declaration": "int8_t esp_ieee802154_get_txpower ( void )"
+  },
+  "esp_ieee802154_multipan_add_pending_addr": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_multipan_add_pending_addr ( esp_ieee802154_multipan_index_t inf_index , const uint8_t * addr , bool is_short )"
+  },
+  "esp_ieee802154_multipan_clear_pending_addr": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_multipan_clear_pending_addr ( esp_ieee802154_multipan_index_t inf_index , const uint8_t * addr , bool is_short )"
+  },
+  "esp_ieee802154_multipan_get_pending_mode": {
+    "status": "unsupported",
+    "declaration": "esp_ieee802154_pending_mode_t esp_ieee802154_multipan_get_pending_mode ( esp_ieee802154_multipan_index_t inf_index )"
+  },
+  "esp_ieee802154_multipan_reset_pending_table": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_multipan_reset_pending_table ( esp_ieee802154_multipan_index_t inf_index , bool is_short )"
+  },
+  "esp_ieee802154_multipan_set_pending_mode": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_multipan_set_pending_mode ( esp_ieee802154_multipan_index_t inf_index , esp_ieee802154_pending_mode_t pending_mode )"
+  },
+  "esp_ieee802154_receive": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_receive ( void )"
+  },
+  "esp_ieee802154_receive_at": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_receive_at ( uint32_t time , uint32_t duration )"
+  },
+  "esp_ieee802154_receive_at_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_receive_at_done ( void )"
+  },
+  "esp_ieee802154_receive_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_receive_done ( uint8_t * frame , esp_ieee802154_frame_info_t * frame_info )"
+  },
+  "esp_ieee802154_receive_handle_done": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_receive_handle_done ( const uint8_t * frame )"
+  },
+  "esp_ieee802154_receive_sfd_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_receive_sfd_done ( void )"
+  },
+  "esp_ieee802154_reset_pending_table": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_reset_pending_table ( bool is_short )"
+  },
+  "esp_ieee802154_set_ack_timeout": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_ack_timeout ( uint32_t timeout )"
+  },
+  "esp_ieee802154_set_cca_mode": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_cca_mode ( esp_ieee802154_cca_mode_t cca_mode )"
+  },
+  "esp_ieee802154_set_cca_threshold": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_cca_threshold ( int8_t cca_threshold )"
+  },
+  "esp_ieee802154_set_channel": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_channel ( uint8_t channel )"
+  },
+  "esp_ieee802154_set_coex_config": {
+    "status": "unsupported",
+    "declaration": "void esp_ieee802154_set_coex_config ( esp_ieee802154_coex_config_t config )"
+  },
+  "esp_ieee802154_set_coordinator": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_coordinator ( bool enable )"
+  },
+  "esp_ieee802154_set_extended_address": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_extended_address ( const uint8_t * ext_addr )"
+  },
+  "esp_ieee802154_set_multipan_enable": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_set_multipan_enable ( uint8_t mask )"
+  },
+  "esp_ieee802154_set_multipan_extended_address": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_set_multipan_extended_address ( esp_ieee802154_multipan_index_t index , const uint8_t * ext_addr )"
+  },
+  "esp_ieee802154_set_multipan_panid": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_set_multipan_panid ( esp_ieee802154_multipan_index_t index , uint16_t panid )"
+  },
+  "esp_ieee802154_set_multipan_short_address": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_set_multipan_short_address ( esp_ieee802154_multipan_index_t index , uint16_t short_address )"
+  },
+  "esp_ieee802154_set_panid": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_panid ( uint16_t panid )"
+  },
+  "esp_ieee802154_set_pending_mode": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_pending_mode ( esp_ieee802154_pending_mode_t pending_mode )"
+  },
+  "esp_ieee802154_set_power_table": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_power_table ( esp_ieee802154_txpower_table_t power_table )"
+  },
+  "esp_ieee802154_set_power_with_channel": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_power_with_channel ( uint8_t channel , int8_t power )"
+  },
+  "esp_ieee802154_set_promiscuous": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_promiscuous ( bool enable )"
+  },
+  "esp_ieee802154_set_rx_when_idle": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_rx_when_idle ( bool enable )"
+  },
+  "esp_ieee802154_set_short_address": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_short_address ( uint16_t short_address )"
+  },
+  "esp_ieee802154_set_transmit_security": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_set_transmit_security ( uint8_t * frame , uint8_t * key , uint8_t * addr )"
+  },
+  "esp_ieee802154_set_txpower": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_set_txpower ( int8_t power )"
+  },
+  "esp_ieee802154_sleep": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_sleep ( void )"
+  },
+  "esp_ieee802154_transmit": {
+    "status": "functional",
+    "declaration": "esp_err_t esp_ieee802154_transmit ( const uint8_t * frame , bool cca )"
+  },
+  "esp_ieee802154_transmit_at": {
+    "status": "unsupported",
+    "declaration": "esp_err_t esp_ieee802154_transmit_at ( const uint8_t * frame , bool cca , uint32_t time )"
+  },
+  "esp_ieee802154_transmit_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_transmit_done ( const uint8_t * frame , const uint8_t * ack , esp_ieee802154_frame_info_t * ack_frame_info )"
+  },
+  "esp_ieee802154_transmit_failed": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_transmit_failed ( const uint8_t * frame , esp_ieee802154_tx_error_t error )"
+  },
+  "esp_ieee802154_transmit_sfd_done": {
+    "status": "functional",
+    "declaration": "void esp_ieee802154_transmit_sfd_done ( uint8_t * frame )"
+  }
+}

@@ -1872,3 +1872,26 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC
 if(C3_CIS_RE_BIS_BROADCASTER_RF)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_per_adv_biginfo.c" "c3_bis_tx_driver.c")
 endif()
+
+option(C3_CIS_RE_IEEE802154 "Experimental IEEE 802.15.4 software PHY/MAC over RW-BLE 2M PHY" OFF)
+if(CONFIG_C3_IEEE802154_ENABLE)
+    set(C3_CIS_RE_IEEE802154 ON)
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_IEEE802154=$<BOOL:${C3_CIS_RE_IEEE802154}>)
+if(C3_CIS_RE_IEEE802154)
+    if(CONFIG_IEEE802154_ENABLED)
+        message(FATAL_ERROR "CONFIG_C3_IEEE802154_ENABLE cannot be combined with stock CONFIG_IEEE802154_ENABLED")
+    endif()
+    if(NOT C3_CIS_RE_RT_SCHED)
+        message(FATAL_ERROR "CONFIG_C3_IEEE802154_ENABLE requires C3_CIS_RE_RT_SCHED=ON")
+    endif()
+    target_include_directories(${COMPONENT_LIB} PUBLIC
+        "${IDF_PATH}/components/ieee802154/include")
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "c3_i154_phy.c"
+        "c3_i154_mac.c"
+        "c3_i154_radio.c"
+        "c3_i154_api.c"
+        "c3_i154_unsupported.c")
+endif()

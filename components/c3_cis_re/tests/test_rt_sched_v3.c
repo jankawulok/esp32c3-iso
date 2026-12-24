@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* Native prefix fields used by the flat arbiter, with naturally aligned storage. */
-static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], per_adv[9], sync_elt[9], unknown[9];
+static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], per_adv[9], sync_elt[9], i154_elt[9], unknown[9];
 static uint32_t arb[5], prog[65], em[64];
 static uint8_t *const queue = (uint8_t *)prog;
 static c3_rt_family_t family(uintptr_t node)
@@ -245,6 +245,85 @@ static void test_conflict_equivalence(c3_rt_sched_test_io_t *io)
             }
         }
     }
+}
+
+static unsigned s_i154_hygiene_calls;
+static bool i154_test_is_node(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb)
+{
+    return node == (uintptr_t)i154_elt && start_cb == 0x1541u && cancel_cb == 0x1542u;
+}
+static bool i154_test_verify_frame(uint32_t cb, uint32_t token)
+{
+    return cb == 0x1543u && token == 0x515400u;
+}
+static void i154_test_hygiene(void)
+{
+    ++s_i154_hygiene_calls;
+}
+
+static void test_i154_family_and_hygiene(c3_rt_sched_test_io_t *io)
+{
+    reset_hw(io);
+    s_i154_hygiene_calls = 0u;
+    c3_rt_i154_hooks_t hooks = {
+        .is_node = i154_test_is_node,
+        .verify_frame = i154_test_verify_frame,
+        .prepared_program = NULL,
+        .on_end_hygiene = i154_test_hygiene,
+    };
+    c3_rt_sched_set_i154_hooks(&hooks);
+
+    /* Unrecognized node callback fails closed as C3_RT_UNKNOWN. */
+    memset(i154_elt, 0, sizeof(i154_elt));
+    i154_elt[1] = 120u;
+    i154_elt[4] = 1250u;
+    i154_elt[5] = 250u << 16;
+    i154_elt[6] = 0x9999u;
+    i154_elt[8] = 0x1542u;
+    assert(c3_rt_sched_insert((uintptr_t)i154_elt) != 0u);
+
+    /* Valid C3_RT_I154 node displaces overlapping opportunistic ADV. */
+    adv[1] = 120u;
+    adv[2] = 0u;
+    adv[4] = 1250u;
+    adv[5] = 100u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)adv) == 0u);
+    i154_elt[6] = 0x1541u;
+    assert(c3_rt_sched_insert((uintptr_t)i154_elt) == 0u);
+    assert(arb[0] == c3_rt_sched_test_track(i154_elt));
+
+    /* End ISR calls on_end_hygiene() unconditionally. */
+    io->now_coarse = 118u;
+    c3_rt_sched_test_arb_start_isr();
+    uint32_t d_i154[8] = {0x1543u, 120u, 0u, 1250u, 0x515400u, 0u, 0u, 0u};
+    assert(c3_rt_sched_prog_push(d_i154));
+    assert(c3_rt_sched_remove((uintptr_t)i154_elt, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(s_i154_hygiene_calls == 1u && !c3_rt_sched_state()->fault);
+
+    /* Skip ISR also calls on_end_hygiene() unconditionally. */
+    i154_elt[1] = 130u;
+    assert(c3_rt_sched_insert((uintptr_t)i154_elt) == 0u);
+    io->now_coarse = 128u;
+    c3_rt_sched_test_arb_start_isr();
+    d_i154[1] = 130u;
+    assert(c3_rt_sched_prog_push(d_i154));
+    assert(c3_rt_sched_remove((uintptr_t)i154_elt, 1u) == 0u);
+    em[4] = 6u << 3; /* slot 1 */
+    c3_rt_sched_test_prog_skip_isr();
+    assert(s_i154_hygiene_calls == 2u && !c3_rt_sched_state()->fault);
+
+    /* Refuses overlapping ACL (no silent preemption). */
+    acl[1] = 140u;
+    acl[2] = 0u;
+    acl[4] = 1250u;
+    acl[5] = 200u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    i154_elt[1] = 140u;
+    assert(c3_rt_sched_insert((uintptr_t)i154_elt) != 0u);
+
+    c3_rt_sched_set_i154_hooks(NULL);
 }
 
 int main(void)
@@ -909,6 +988,7 @@ int main(void)
     assert(cut.valid && cut.has_cutoff && cut.acl_nondef_blocked && !cut.acl_deferred);
 
     test_per_adv_and_bis_tx(&io);
+    test_i154_family_and_hygiene(&io);
     test_foreign_idle_callback(&io);
     test_conflict_equivalence(&io);
     puts("rt_sched_v3: PASS");

@@ -219,6 +219,7 @@ cases = {
     "supervision": ["tests/rx_supervision.c", "c3_bis_rx_policy.c", "c3_big_control_watch.c"],
     "receiver_dispatch": ["tests/test_bis_receiver.c", "c3_bis_receiver.c",
                           "c3_bis_sdu_view.c", "c3_bis_sequence.c", "c3_broadcast_select.c"],
+    "i154_phy_mac": ["tests/test_i154_phy_mac.c", "c3_i154_phy.c", "c3_i154_mac.c"],
 }
 # Keep actual ISO/NimBLE/component types and build definitions. Substitute only
 # host OS services; never copy controller/public ISO structures into fixtures.

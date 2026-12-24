@@ -89,6 +89,7 @@ static inline uintptr_t rt_ptr(uint32_t u)
 #define RT_BIS_OPP_GUARD_HUS 2600u
 
 static RT_DRAM c3_rt_bis_tx_hooks_t g_bis_tx_hooks;
+static RT_DRAM c3_rt_i154_hooks_t g_i154_hooks;
 #if defined(ESP_PLATFORM)
 #if C3_CIS_RE_ACL_CONTROLLER_NOOP
 #include "c3_acl_controller_noop.h"
@@ -147,6 +148,7 @@ static bool RT_IRAM rt_frame_valid(uint32_t cb, uint32_t token)
     if (c3_acl_controller_rx_verify_frame(cb, token)) return true;
 #endif
     if (g_bis_tx_hooks.verify_frame && g_bis_tx_hooks.verify_frame(cb, token)) return true;
+    if (g_i154_hooks.verify_frame && g_i154_hooks.verify_frame(cb, token)) return true;
     if (cb == g_rt_sched.table[0x3f0 / 4]) {
         return token < 2 && rt_dram((uintptr_t)lld_scan_env, 8) &&
             rt_dram(((const uintptr_t *)lld_scan_env)[token], 36);
@@ -187,6 +189,9 @@ static c3_rt_family_t RT_IRAM rt_family(uintptr_t node)
     if (g_bis_tx_hooks.is_node &&
         g_bis_tx_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
         return C3_RT_BIS;
+    if (g_i154_hooks.is_node &&
+        g_i154_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
+        return C3_RT_I154;
     return C3_RT_UNKNOWN;
 }
 #else
@@ -195,6 +200,9 @@ static c3_rt_family_t rt_family(uintptr_t node)
     if (g_bis_tx_hooks.is_node &&
         g_bis_tx_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
         return C3_RT_BIS;
+    if (g_i154_hooks.is_node &&
+        g_i154_hooks.is_node(node, NODE_CB_START(node), NODE_CB_CANCEL(node)))
+        return C3_RT_I154;
     return g_test_io->family(node);
 }
 #endif
@@ -204,6 +212,7 @@ static RT_DRAM uint32_t retained[16][6];
 static RT_DRAM uint16_t retained_mask;
 static RT_DRAM uint16_t finishing_mask;
 static RT_DRAM uint16_t bis_programs;
+static RT_DRAM uint16_t i154_programs;
 static RT_DRAM uint32_t bis_prog_node;
 static RT_DRAM uint8_t start_dispatch_depth;
 static RT_DRAM uint8_t retained_fam[16];
@@ -460,10 +469,10 @@ static uint32_t RT_IRAM rt_tier_action_fam(uint32_t rel, c3_rt_family_t family,
         }
         return ACT_REFUSE;
     }
-    if (other == C3_RT_BIS || other == C3_RT_ACL) {
+    if (other == C3_RT_BIS || other == C3_RT_ACL || other == C3_RT_I154) {
         return rt_opportunistic(family) && mode ? ACT_SHIFT : ACT_REFUSE;
     }
-    if ((family == C3_RT_BIS || family == C3_RT_ACL) && rt_opportunistic(other))
+    if ((family == C3_RT_BIS || family == C3_RT_ACL || family == C3_RT_I154) && rt_opportunistic(other))
         return active ? ACT_REFUSE : rt_pair_action(rel, 1, 0, false, mode);
     return native_action;
 }
@@ -977,11 +986,14 @@ static void RT_IRAM rt_arb_event_start_locked(void)
          * while a foreign program is on air. Allow a follow-on BIS recovery or
          * ISR-chain node to enter started() and defer cleanly against our own
          * active BIS program rather than timing out into PREP_LATE cancel. */
-        const bool head_is_bis = (rt_family(head) == C3_RT_BIS);
+        const c3_rt_family_t head_fam_peek = rt_family(head);
+        const bool head_is_bis = (head_fam_peek == C3_RT_BIS);
+        const bool head_is_i154 = (head_fam_peek == C3_RT_I154);
         const bool bis_slot_held = (bis_programs && ARB_CURR && ARB_CURR != bis_prog_node);
         if (kind != PREP_LATE &&
-            ((bis_programs && (!head_is_bis || bis_slot_held)) ||
-             (!bis_programs && PROG_COUNT && head_is_bis))) {
+            ((i154_programs) ||
+             (bis_programs && (!head_is_bis || bis_slot_held)) ||
+             (!bis_programs && PROG_COUNT && (head_is_bis || head_is_i154)))) {
             held_by_barrier = true;
             break;
         }
@@ -1112,6 +1124,7 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
           c3_acl_controller_rx_prepared_program(node, descriptor) ||
 #endif
           (g_bis_tx_hooks.prepared_program && g_bis_tx_hooks.prepared_program(node, descriptor)) ||
+          (g_i154_hooks.prepared_program && g_i154_hooks.prepared_program(node, descriptor)) ||
           rt_frame_valid(words[0], words[4])) ||
         words[1] > RT_COARSE_MASK || words[2] >= 625) {
         g_rt_sched.fault = 1u;
@@ -1184,6 +1197,8 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
     if (is_bis) {
         bis_programs |= 1u << prod;
         bis_prog_node = rt_u32(node);
+    } else if (p_fam == C3_RT_I154) {
+        i154_programs |= 1u << prod;
     }
     ++g_rt_sched.pushes;
     return true;
@@ -1276,8 +1291,17 @@ static void RT_IRAM rt_prog_end_isr(void)
         }
     }
     bool had_bis_prog = (bis_programs != 0u);
+    bool had_i154_prog = (i154_programs != 0u);
+    if (efam == C3_RT_I154) {
+#if defined(ESP_PLATFORM)
+        *(volatile uint32_t *)0x600310d0u = 0u;
+        *(volatile uint32_t *)0x60031000u &= ~(1u << 14);
+#endif
+        if (g_i154_hooks.on_end_hygiene) g_i154_hooks.on_end_hygiene();
+    }
     retained_fam[slot] = 0u;
     bis_programs &= ~bit;
+    i154_programs &= ~bit;
     if (!bis_programs) bis_prog_node = 0u;
     retained_mask &= ~bit;
     finishing_mask &= ~bit;
@@ -1298,7 +1322,7 @@ static void RT_IRAM rt_prog_end_isr(void)
         g_rt_sched.finish_end(ticket);
     }
     if (!g_rt_sched.fault && ARB_WAIT_FIRST &&
-        ((had_bis_prog && !bis_programs) || !n)) {
+        ((had_bis_prog && !bis_programs) || (had_i154_prog && !i154_programs) || !n)) {
         if (!ARB_CURR && !start_dispatch_depth) {
             rt_arb_event_start_locked();
         } else {
@@ -1332,6 +1356,7 @@ static void RT_IRAM rt_prog_skip_isr(void)
         return;
     }
     bool had_bis_prog = (bis_programs != 0u);
+    bool had_i154_prog = (i154_programs != 0u);
     unsigned skipped_count = 0u;
     for (unsigned scanned = 0u; scanned < 16u; ++scanned) {
         if (!PROG_COUNT) break;
@@ -1378,9 +1403,16 @@ static void RT_IRAM rt_prog_skip_isr(void)
                 if (retained_fam[cursor] == C3_RT_ACL &&
                     g_rt_sched.acl_skip_streak < 255u) {
                     ++g_rt_sched.acl_skip_streak;
+                } else if (retained_fam[cursor] == C3_RT_I154) {
+#if defined(ESP_PLATFORM)
+                    *(volatile uint32_t *)0x600310d0u = 0u;
+                    *(volatile uint32_t *)0x60031000u &= ~(1u << 14);
+#endif
+                    if (g_i154_hooks.on_end_hygiene) g_i154_hooks.on_end_hygiene();
                 }
                 retained_fam[cursor] = 0u;
                 bis_programs &= ~bit;
+                i154_programs &= ~bit;
                 if (!bis_programs) bis_prog_node = 0u;
                 retained_mask &= ~bit;
                 finishing_mask &= ~bit;
@@ -1404,7 +1436,7 @@ static void RT_IRAM rt_prog_skip_isr(void)
         rt_sleep_clear();
     }
     if (skipped_count && !g_rt_sched.fault && ARB_WAIT_FIRST &&
-        ((had_bis_prog && !bis_programs) || !PROG_COUNT)) {
+        ((had_bis_prog && !bis_programs) || (had_i154_prog && !i154_programs) || !PROG_COUNT)) {
         if (!ARB_CURR && !start_dispatch_depth) {
             rt_arb_event_start_locked();
         } else {
@@ -1450,6 +1482,17 @@ void RT_IRAM c3_rt_sched_set_bis_tx_hooks(const c3_rt_bis_tx_hooks_t *hooks)
         g_bis_tx_hooks = *hooks;
     } else {
         memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
+    }
+    rt_unlock(saved);
+}
+
+void RT_IRAM c3_rt_sched_set_i154_hooks(const c3_rt_i154_hooks_t *hooks)
+{
+    unsigned saved = rt_lock();
+    if (hooks) {
+        g_i154_hooks = *hooks;
+    } else {
+        memset(&g_i154_hooks, 0, sizeof g_i154_hooks);
     }
     rt_unlock(saved);
 }
@@ -1770,7 +1813,7 @@ bool c3_rt_sched_retire(c3_rt_sched_stats_t *out)
     esp_cpu_intr_disable(irq8);
 
     bool ok = idle_hardware() &&
-        !g_rt_sched.fault && !retained_mask && !finishing_mask && !bis_programs &&
+        !g_rt_sched.fault && !retained_mask && !finishing_mask && !bis_programs && !i154_programs &&
         (uintptr_t)*(uintptr_t *volatile *)&r_ip_funcs_p == (uintptr_t)g_rt_sched.table &&
         g_rt_sched.stock_table != 0u;
     if (ok) {
@@ -1778,6 +1821,7 @@ bool c3_rt_sched_retire(c3_rt_sched_stats_t *out)
         __asm__ volatile("fence rw, rw" ::: "memory");
         g_rt_sched.active = 0u;
         memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
+        memset(&g_i154_hooks, 0, sizeof g_i154_hooks);
     }
 
     esp_cpu_intr_enable(irq8);
@@ -1823,7 +1867,8 @@ void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
 {
     memset(&g_rt_sched, 0, sizeof g_rt_sched);
     memset(&g_bis_tx_hooks, 0, sizeof g_bis_tx_hooks);
-    retained_mask = finishing_mask = bis_programs = 0;
+    memset(&g_i154_hooks, 0, sizeof g_i154_hooks);
+    retained_mask = finishing_mask = bis_programs = i154_programs = 0;
     bis_prog_node = 0u;
     start_dispatch_depth = 0u;
     memset(retained_fam, 0, sizeof retained_fam);

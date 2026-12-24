@@ -8,7 +8,7 @@ typedef void (*c3_rt_radio_idle_fn_t)(void);
 
 typedef enum {
     C3_RT_UNKNOWN, C3_RT_ADV, C3_RT_AUX, C3_RT_PER_ADV, C3_RT_SCAN, C3_RT_SYNC, C3_RT_ACL, C3_RT_BIS,
-    C3_RT_FAMILY_COUNT
+    C3_RT_I154, C3_RT_FAMILY_COUNT
 } c3_rt_family_t;
 
 typedef struct {
@@ -16,6 +16,13 @@ typedef struct {
     bool (*verify_frame)(uint32_t cb, uint32_t token);
     bool (*prepared_program)(uintptr_t node, const void *descriptor);
 } c3_rt_bis_tx_hooks_t;
+
+typedef struct {
+    bool (*is_node)(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb);
+    bool (*verify_frame)(uint32_t cb, uint32_t token);
+    bool (*prepared_program)(uintptr_t node, const void *descriptor);
+    void (*on_end_hygiene)(void);
+} c3_rt_i154_hooks_t;
 
 typedef struct {
     volatile uint32_t accepted[C3_RT_FAMILY_COUNT];
@@ -108,6 +115,7 @@ bool c3_rt_sched_acl_defer_allowed(void);
 void c3_rt_sched_set_acl_defer_max(uint8_t max_skips);
 void c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb);
 void c3_rt_sched_set_bis_tx_hooks(const c3_rt_bis_tx_hooks_t *hooks);
+void c3_rt_sched_set_i154_hooks(const c3_rt_i154_hooks_t *hooks);
 bool c3_rt_sched_node_is_deferrable_acl(uintptr_t elt);
 
 #if !defined(ESP_PLATFORM)

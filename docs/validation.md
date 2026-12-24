@@ -1,5 +1,25 @@
 # Packaging validation
 
+## IEEE 802.15.4 Software PHY/MAC, Official API & Silicon Bench Gates A–D (2026-12-24)
+
+- **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `esp_idf v6.1-dirty`). Temporary bench built in `/tmp/c3_i154_gates` (deleted after capture; `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON`, `C3_CIS_RE_RT_SCHED=ON`, `C3_CIS_RE_IEEE802154=ON`, `CONFIG_C3_IEEE802154_ENABLE=y`, `CONFIG_C3_IEEE802154_BENCH_PROBES=y`), Run 1 ELF SHA-256 `0bc6952177daddf9f35ee056f8f753fb14ac2237ae42ac01897cf7d6bfb7e0da` (`0x63f60` B), Run 2 (`rxdesc_check(0)` recheck) ELF SHA-256 `ff33bb2948cb33f50166d5f1b587ef3d2c4fd15592daf9592990a70a0eeaa528` (`0x640d0` B).
+- **Gate A — `FORMAT=29` RX descriptor & `act_id` check**:
+  - `1M ch37` (`AA=0x8E89BED6`, forced bad `CRCInit=0x123456`, `WHIT_DSB=0`, `INFINITERX=1`, `600/1200 ms`): `rx_hi=7923667/7947793` (`99.7%`), `rxint=1, raw=1, chk0=1, chk7=0, ok=1, crc_err=0, cs74=1, d8=1, fault=0`. Run 1 captured `d1=0x0040, d2=0x0000 (len=0), d3=0x25ce (ch=37, RSSI=-50 dBm), d6=0x0245, d9=0x7805`.
+  - **Key finding**: `FORMAT=29` stamps `RXDESC` with **`act_id=0`** (`chk0=1, chk7=0`) even when scheduled on `ACT_ID=7`; updated `c3_i154_radio.c` to call `rxdesc_check(0u)`.
+  - `2M ch22` (`AA=0x9B464C50`, `WHIT_DSB=1`, `100 ms` abort): `done=1 abrt=1 st=0 rxint=1 raw=1 rw_aft=0x0010070f rf_aft=0x00000000 fault=0`.
+  - *PENDING EXTERNAL RADIO*: `len>0` `CRC_ERR` (`d[1] & 0x0008`) EM payload retention requires an external transmitter sending a non-zero packet with mismatched CRC.
+- **Gate B — Real encoded IEEE 802.15.4 TX on ch 20 (`CS+22=22`, `WHIT_DSB=1`, `TXLENGTHSRC=1`, `c3_i154_phy_encode_tx()`)**:
+  - `psdu=5` (`enc=88`, ACL `0x9c00`): `bgt=496 done=1 abrt=1 pulses=1 pw=496us cs68=1 d4=1 rw_aft=0x0010070f rf_aft=0x00000000 fault=0`.
+  - `psdu=20` (`enc=208`, ACL `0xa000`): `bgt=976 done=1 abrt=1 pulses=1 pw=976us cs68=1 d4=1 rw_aft=0x0010070f rf_aft=0x00000000 fault=0`.
+  - `psdu=57` (`enc=504`, ADV `0x2400` via `r_ble_util_buf_adv_tx_alloc(504)`): `bgt=2160 done=1 abrt=1 pulses=1 pw=2160us cs68=1 d4=1 rw_aft=0x0010070f rf_aft=0x00000000 fault=0`.
+  - *PENDING EXTERNAL RADIO*: over-the-air `+df` vs `-df` polarity lock, CER, and real 802.15.4 receiver CRC-16 decode require an external 802.15.4 radio or 2nd C3.
+- **Gate C — `INFINITETX=1` continuous 500 B ADV TX EM (`0x2c00`, mid-burst overwrite at `600 µs`, abort `2500 µs`)**:
+  - `done=1 abrt=1 overwrote=1 pulses=1 pw=2603/2605us rw_aft=0x0010070f rf_aft=0x00000000 fault=0` — single gapless burst survived live mid-burst overwrite of `EM[0x2c00..0x2cf9]`.
+  - *PENDING EXTERNAL RADIO*: over-the-air confirmation that hardware dynamically re-fetches overwritten bytes on pass 1+.
+- **Gate D — `BLE_DIAGCNTL2 (0x60031058)` + `bank = 0x3f` + `GPIO_LC_DIAG0..2`**:
+  - During `FORMAT=29` 2M ch22 RX (`rx_hi=2425/3329`): `diag_or=0xbf diag_and=0x80 tog=0x3f d2_rb=0xbfbfbfbf smp=3329 e=[1138,1130,1088,864,250,218,0,0] lc_diag=[0,0,0] fault=0`.
+  - Confirms `BLE_DIAGCNTL2` does not un-gate `GPIO_LC_DIAG0..2`, while `BLE_DIAGSTAT` `bank=0x3f` continues toggling pre-sync on 2M ch22.
+
 ## BIS Broadcaster Phase 1 Silicon Gates #1–#5 (`FORMAT=28` timed abort + `BIGInfo` ACAD) (2026-12-24)
 
 - **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `prog_delay=3`). Standalone bench built in `/tmp/c3_bis_tx_gates` (deleted after capture; `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON`, `C3_CIS_RE_RT_SCHED=ON`, `C3_CIS_RE_BIS_BROADCASTER_RF=ON`, `CONFIG_BT_CTRL_MODEM_SLEEP=n`, `CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n`), binary `0x837c0` B (`49%` free), ELF SHA-256 `c8111418233f54e20a0afd4c15c0d6f2a0247b99029a25becce46fab85847899`. Direct scheduler audit PASS (`{'app': 2, 'rom': 39}`, `unapproved_app_transfers: []`, `rom_ip_0x860_loads: []`).
