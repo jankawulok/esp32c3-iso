@@ -29,6 +29,28 @@ extern uint8_t sch_arb_env[], sch_prog_env[];
 #define TX_PCNT_MASK ((UINT64_C(1) << 39) - 1u)
 #define TX_TOKEN_BASE 0x541100u
 
+void TX_IRAM c3_bis_tx_subevent_anchor(uint32_t anchor_hs,
+                                        uint32_t anchor_fine_hus,
+                                        uint8_t bis_idx,
+                                        uint8_t copy_idx,
+                                        uint32_t sub_interval_us,
+                                        uint32_t bis_spacing_us,
+                                        uint32_t *out_hs,
+                                        uint32_t *out_fine_hus)
+{
+    uint64_t off_hus = ((uint64_t)bis_idx * (uint64_t)bis_spacing_us +
+                        (uint64_t)copy_idx * (uint64_t)sub_interval_us) * 2u;
+    uint64_t total_fine = (uint64_t)anchor_fine_hus + off_hus;
+    uint32_t add_hs = (uint32_t)(total_fine / 625u);
+    uint32_t fine = (uint32_t)(total_fine % 625u);
+    if (out_hs) {
+        *out_hs = (anchor_hs + add_hs) & TX_HS_MASK;
+    }
+    if (out_fine_hus) {
+        *out_fine_hus = fine;
+    }
+}
+
 uint8_t TX_IRAM c3_bis_tx_pdu_header(uint8_t llid, uint8_t cssn, uint8_t cstf)
 {
     return (uint8_t)((llid & 0x03u) |
@@ -237,6 +259,71 @@ void c3_bis_tx_engine_advance_event(c3_bis_tx_engine_t *eng)
     eng->evt_counter = (uint16_t)(eng->evt_counter + 1u);
 }
 
+bool TX_IRAM c3_bis_tx_engine_next_subevent(c3_bis_tx_engine_t *eng,
+                                            uint8_t *out_bank,
+                                            uint8_t *out_bis,
+                                            uint8_t *out_copy,
+                                            uint32_t *out_hs,
+                                            uint32_t *out_fine_hus,
+                                            bool *out_bank_flipped)
+{
+    if (out_bank_flipped) {
+        *out_bank_flipped = false;
+    }
+    if (!eng || !eng->active || eng->cfg.num_bis == 0u || eng->cfg.nse == 0u) {
+        return false;
+    }
+
+    uint8_t bank = (uint8_t)(eng->active_bank & 1u);
+    uint8_t bis = eng->cur_bis;
+    uint8_t copy = eng->cur_copy;
+
+    if (copy + 1u < eng->cfg.nse) {
+        copy = (uint8_t)(copy + 1u);
+    } else if (bis + 1u < eng->cfg.num_bis) {
+        bis = (uint8_t)(bis + 1u);
+        copy = 0u;
+    } else {
+        /* Finished all subevents of active_bank; release it for task re-staging. */
+        for (unsigned b = 0u; b < eng->cfg.num_bis; ++b) {
+            eng->banks[b][bank].staged = false;
+        }
+        uint8_t next_bank = (uint8_t)(bank ^ 1u);
+        eng->active_bank = next_bank;
+        eng->stage_bank = bank;
+        eng->cur_bis = 0u;
+        eng->cur_copy = 0u;
+        if (out_bank_flipped) {
+            *out_bank_flipped = true;
+        }
+        if (!eng->banks[0][next_bank].staged) {
+            return false;
+        }
+        bank = next_bank;
+        bis = 0u;
+        copy = 0u;
+    }
+
+    eng->cur_bis = bis;
+    eng->cur_copy = copy;
+    if (!eng->banks[bis][bank].staged) {
+        return false;
+    }
+
+    uint32_t ev_hs = eng->banks[0][bank].anchor_hs;
+    uint32_t ev_fine = eng->banks[0][bank].anchor_fine_hus;
+    uint32_t sub_hs = 0u, sub_fine = 0u;
+    c3_bis_tx_subevent_anchor(ev_hs, ev_fine, bis, copy,
+                              eng->cfg.sub_interval_us, eng->cfg.bis_spacing_us,
+                              &sub_hs, &sub_fine);
+    if (out_bank) *out_bank = bank;
+    if (out_bis) *out_bis = bis;
+    if (out_copy) *out_copy = copy;
+    if (out_hs) *out_hs = sub_hs;
+    if (out_fine_hus) *out_fine_hus = sub_fine;
+    return true;
+}
+
 static void TX_IRAM push_completion(c3_bis_tx_engine_t *eng,
                                     uint8_t bis_idx,
                                     const c3_bis_tx_bank_t *bank,
@@ -346,6 +433,8 @@ void c3_bis_tx_engine_build_biginfo(const c3_bis_tx_engine_t *eng,
 
 static TX_DRAM c3_bis_tx_engine_t g_tx_eng;
 static TX_DRAM _Alignas(4) uint32_t g_tx_node[33];
+static TX_DRAM _Alignas(4) uint32_t g_tx_nodes[C3_BIS_TX_PING_PONG][C3_BIS_TX_MAX_BIS][C3_BIS_TX_MAX_SUBEVENTS][9];
+static TX_DRAM uint8_t g_tx_bank_pending[C3_BIS_TX_PING_PONG];
 static TX_DRAM uint32_t g_tx_prog_desc[8];
 static TX_DRAM esp_ble_iso_chan_t *g_tx_chans[C3_BIS_TX_MAX_BIS];
 static TX_DRAM uint16_t g_tx_seq[C3_BIS_TX_MAX_BIS];
@@ -356,6 +445,90 @@ static TX_DRAM uint8_t g_tx_slot_bis;
 static TX_DRAM uint8_t g_tx_slot_copy;
 static TX_DRAM uint8_t g_tx_slot_act_id;
 static TX_DRAM gptimer_handle_t g_tx_timer;
+static TX_DRAM TaskHandle_t g_tx_task;
+static TX_DRAM volatile bool g_tx_stopping;
+static TX_DRAM volatile bool g_tx_chain_armed;
+static TX_DRAM volatile uint32_t g_tx_bank_flips;
+static TX_DRAM bool g_tx_soak_mode;
+static TX_DRAM uint8_t g_tx_soak_len;
+static TX_DRAM uint8_t g_tx_soak_payload[C3_BIS_TX_MAX_PDU];
+static TX_DRAM volatile bool g_tx_bench_active;
+
+static void tx_evt_start_cbk(uintptr_t elt);
+static void tx_evt_canceled_cbk(uintptr_t elt);
+
+static bool TX_IRAM tx_node_decode(uintptr_t node, uint8_t *out_bank, uint8_t *out_bis, uint8_t *out_copy)
+{
+    for (uint8_t b = 0u; b < C3_BIS_TX_PING_PONG; ++b) {
+        for (uint8_t bis = 0u; bis < C3_BIS_TX_MAX_BIS; ++bis) {
+            for (uint8_t c = 0u; c < C3_BIS_TX_MAX_SUBEVENTS; ++c) {
+                if (node == (uintptr_t)g_tx_nodes[b][bis][c]) {
+                    if (out_bank) *out_bank = b;
+                    if (out_bis) *out_bis = bis;
+                    if (out_copy) *out_copy = c;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static void TX_IRAM tx_release_subevent_isr(uint8_t bank_idx, bool notify)
+{
+    bool wake = notify;
+    if (bank_idx < C3_BIS_TX_PING_PONG && g_tx_bank_pending[bank_idx] > 0u) {
+        --g_tx_bank_pending[bank_idx];
+        if (g_tx_bank_pending[bank_idx] == 0u) {
+            for (unsigned b = 0u; b < g_tx_eng.cfg.num_bis; ++b) {
+                g_tx_eng.banks[b][bank_idx].staged = false;
+            }
+            g_tx_eng.active_bank = (uint8_t)(bank_idx ^ 1u);
+            g_tx_eng.stage_bank = bank_idx;
+            ++g_tx_bank_flips;
+            wake = true;
+        }
+    }
+    if (wake && g_tx_task) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(g_tx_task, &woken);
+        if (woken) {
+            portYIELD_FROM_ISR();
+        }
+    }
+}
+
+static void tx_remove_all_nodes(void)
+{
+    for (uint8_t b = 0u; b < C3_BIS_TX_PING_PONG; ++b) {
+        for (uint8_t bis = 0u; bis < C3_BIS_TX_MAX_BIS; ++bis) {
+            for (uint8_t c = 0u; c < C3_BIS_TX_MAX_SUBEVENTS; ++c) {
+                (void)c3_rt_sched_remove((uintptr_t)g_tx_nodes[b][bis][c], 0u);
+            }
+        }
+        g_tx_bank_pending[b] = 0u;
+    }
+}
+
+static bool tx_insert_subevent_node(uint8_t bank_idx, uint8_t bis_idx, uint8_t copy_idx,
+                                    uint32_t sub_hs, uint32_t sub_fine_hus)
+{
+    const c3_bis_tx_bank_t *bank = &g_tx_eng.banks[bis_idx][bank_idx];
+    uint32_t *node = g_tx_nodes[bank_idx][bis_idx][copy_idx];
+    uint32_t dur_hus = c3_bis_tx_airtime_hus(bank->payload_len, g_tx_eng.cfg.phy) + 400u;
+    if (dur_hus < 1250u) {
+        dur_hus = 1250u;
+    }
+    memset(node, 0, sizeof(g_tx_nodes[0][0][0]));
+    node[1] = sub_hs & TX_HS_MASK;
+    node[2] = sub_fine_hus;
+    node[4] = dur_hus;
+    *(uint16_t *)(&node[5]) = 0x0000u;
+    ((uint8_t *)node)[22] = C3_BIS_TX_DEFAULT_PRIO;
+    node[6] = (uint32_t)(uintptr_t)tx_evt_start_cbk;
+    node[8] = (uint32_t)(uintptr_t)tx_evt_canceled_cbk;
+    return c3_rt_sched_insert((uintptr_t)node) == 0u;
+}
 
 static TX_DRAM struct {
     uint8_t act_id;
@@ -368,7 +541,6 @@ static TX_DRAM struct {
     uint16_t txdesc_image[C3_BIS_TX_TXDESC_WORDS];
     uint8_t payload[C3_BIS_TX_MAX_PDU];
 } g_tx_bench_cfg;
-static TX_DRAM volatile bool g_tx_bench_active;
 static TX_DRAM volatile bool g_tx_bench_done;
 static TX_DRAM volatile bool g_tx_bench_canceled;
 static TX_DRAM volatile bool g_tx_bench_abort_fired;
@@ -510,20 +682,26 @@ static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t statu
         g_tx_bench_status = status;
         g_tx_bench_done = true;
     } else {
-        bool is_last_copy = (g_tx_slot_copy + 1u >= g_tx_eng.cfg.nse);
+        uint8_t sb = g_tx_slot_bank;
+        uint8_t sbis = g_tx_slot_bis;
+        uint8_t scopy = g_tx_slot_copy;
+        bool is_last_copy = (scopy + 1u >= g_tx_eng.cfg.nse);
         if (status == 4u) {
-            c3_bis_tx_engine_on_skip(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis, g_tx_slot_copy);
+            c3_bis_tx_engine_on_skip(&g_tx_eng, sb, sbis, scopy);
         } else {
-            (void)c3_bis_tx_engine_on_end(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis,
-                                          g_tx_slot_copy, cs_pkt_count, rftest_tx_stat,
-                                          is_last_copy);
+            (void)c3_bis_tx_engine_on_end(&g_tx_eng, sb, sbis, scopy,
+                                          cs_pkt_count, rftest_tx_stat, is_last_copy);
         }
+        g_tx_in_flight = false;
+        (void)c3_rt_sched_remove((uintptr_t)g_tx_nodes[sb][sbis][scopy], 1u);
+        tx_release_subevent_isr(sb, is_last_copy);
+        return;
     }
     g_tx_in_flight = false;
     (void)c3_rt_sched_remove((uintptr_t)g_tx_node, 1u);
 }
 
-static bool TX_IRAM tx_arm_abort_timer(uint32_t budget_us)
+static bool TX_IRAM tx_arm_abort_timer(uint32_t anchor_hs, uint32_t anchor_fine, uint32_t budget_us)
 {
     if (!g_tx_timer) {
         return false;
@@ -531,7 +709,7 @@ static bool TX_IRAM tx_arm_abort_timer(uint32_t budget_us)
     uint32_t now_c = 0u, now_f = 0u, delay_us = 0u;
     uint64_t count = 0u;
     c3_bt_probe_time_read(&now_c, &now_f);
-    if (!c3_rx_deadline_delay_us(now_c, now_f, g_tx_node[1], g_tx_node[2], budget_us, &delay_us) ||
+    if (!c3_rx_deadline_delay_us(now_c, now_f, anchor_hs, anchor_fine, budget_us, &delay_us) ||
         gptimer_get_raw_count(g_tx_timer, &count) != ESP_OK) {
         return false;
     }
@@ -541,7 +719,10 @@ static bool TX_IRAM tx_arm_abort_timer(uint32_t budget_us)
 
 static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
 {
-    if (elt != (uintptr_t)g_tx_node || g_tx_in_flight ||
+    uint8_t nb = 0u, nbis = 0u, ncopy = 0u;
+    bool is_bench = (elt == (uintptr_t)g_tx_node);
+    bool is_pool = !is_bench && tx_node_decode(elt, &nb, &nbis, &ncopy);
+    if ((!is_bench && !is_pool) || g_tx_in_flight ||
         (!g_tx_eng.active && !g_tx_bench_active)) {
         g_tx_eng.fault = 1u;
         return;
@@ -556,7 +737,7 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
     uint16_t *txdesc;
     uint8_t *buf;
 
-    if (g_tx_bench_active) {
+    if (is_bench) {
         act_id = g_tx_bench_cfg.act_id;
         phy = g_tx_bench_cfg.phy;
         payload_len = g_tx_bench_cfg.payload_len;
@@ -579,12 +760,10 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
             memcpy(buf, g_tx_bench_cfg.payload, payload_len);
         }
     } else {
-        uint8_t b = g_tx_eng.active_bank;
-        uint8_t bis = g_tx_eng.cur_bis;
-        uint8_t copy = g_tx_eng.cur_copy;
-        c3_bis_tx_bank_t *bank = &g_tx_eng.banks[bis][b];
+        c3_bis_tx_bank_t *bank = &g_tx_eng.banks[nbis][nb];
         if (!bank->staged) {
             (void)c3_rt_sched_remove(elt, 1u);
+            tx_release_subevent_isr(nb, false);
             return;
         }
         act_id = g_tx_eng.cfg.act_id;
@@ -594,21 +773,22 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
         budget_us = c3_bis_tx_abort_budget_us(payload_len, phy);
         cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(act_id));
         txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(act_id));
-        buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[bis][b]);
+        buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[nbis][nb]);
         if (!cs || !txdesc || !buf) {
             g_tx_eng.fault = 1u;
             (void)c3_rt_sched_remove(elt, 1u);
+            tx_release_subevent_isr(nb, false);
             return;
         }
-        bank->cs_image[11] = (uint16_t)(bank->channels[copy] & 0x3fu);
+        bank->cs_image[11] = (uint16_t)(bank->channels[ncopy] & 0x3fu);
         memcpy(cs, bank->cs_image, sizeof(bank->cs_image));
         memcpy(txdesc, bank->txdesc_image, sizeof(bank->txdesc_image));
         if (payload_len > 0u) {
             memcpy(buf, bank->payload, payload_len);
         }
-        g_tx_slot_bank = b;
-        g_tx_slot_bis = bis;
-        g_tx_slot_copy = copy;
+        g_tx_slot_bank = nb;
+        g_tx_slot_bis = nbis;
+        g_tx_slot_copy = ncopy;
     }
 
     g_tx_slot_act_id = act_id;
@@ -617,13 +797,16 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
         g_tx_bench_rwble_armed = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
     }
 
+    const uint32_t *ev_node = (const uint32_t *)elt;
+    uint32_t anchor_hs = ev_node[1];
+    uint32_t anchor_fine = ev_node[2];
     ++g_tx_token;
     uint32_t dur_hus = c3_bis_tx_airtime_hus(payload_len, phy) + 400u;
     if (dur_hus < 1250u) {
         dur_hus = 1250u;
     }
     c3_bis_tx_build_prog_desc(g_tx_prog_desc, (uint32_t)(uintptr_t)tx_frame_cbk,
-                              g_tx_node[1], g_tx_node[2], dur_hus, g_tx_token, act_id);
+                              anchor_hs, anchor_fine, dur_hus, g_tx_token, act_id);
     if (!c3_rt_sched_prog_push(g_tx_prog_desc)) {
         tx_hygiene_clear_mmio(&g_tx_eng);
         g_tx_eng.fault = 1u;
@@ -631,10 +814,13 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
             g_tx_bench_done = true;
         }
         (void)c3_rt_sched_remove(elt, 1u);
+        if (is_pool) {
+            tx_release_subevent_isr(nb, true);
+        }
         return;
     }
     g_tx_in_flight = true;
-    if (!tx_arm_abort_timer(budget_us)) {
+    if (!tx_arm_abort_timer(anchor_hs, anchor_fine, budget_us)) {
         volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
         *rwble |= C3_BIS_TX_RFTEST_ABORT_BIT;
         ++g_tx_eng.abort_writes;
@@ -646,20 +832,26 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
 
 static void TX_IRAM tx_evt_canceled_cbk(uintptr_t elt)
 {
+    uint8_t nb = 0u, nbis = 0u, ncopy = 0u;
     if (elt == (uintptr_t)g_tx_node) {
         ++g_tx_eng.subevents_skipped;
         if (g_tx_bench_active) {
             g_tx_bench_canceled = true;
             g_tx_bench_done = true;
         }
+    } else if (tx_node_decode(elt, &nb, &nbis, &ncopy)) {
+        c3_bis_tx_engine_on_skip(&g_tx_eng, nb, nbis, ncopy);
+        tx_release_subevent_isr(nb, false);
     }
 }
 
 static bool TX_IRAM tx_is_node(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb)
 {
-    return node == (uintptr_t)g_tx_node &&
-           start_cb == (uint32_t)(uintptr_t)tx_evt_start_cbk &&
-           cancel_cb == (uint32_t)(uintptr_t)tx_evt_canceled_cbk;
+    if (start_cb != (uint32_t)(uintptr_t)tx_evt_start_cbk ||
+        cancel_cb != (uint32_t)(uintptr_t)tx_evt_canceled_cbk) {
+        return false;
+    }
+    return node == (uintptr_t)g_tx_node || tx_node_decode(node, NULL, NULL, NULL);
 }
 
 static bool TX_IRAM tx_verify_frame(uint32_t cb, uint32_t token)
@@ -669,7 +861,10 @@ static bool TX_IRAM tx_verify_frame(uint32_t cb, uint32_t token)
 
 static bool TX_IRAM tx_prepared_program(uintptr_t node, const void *desc)
 {
-    return node == (uintptr_t)g_tx_node && desc == (const void *)g_tx_prog_desc;
+    if (desc != (const void *)g_tx_prog_desc) {
+        return false;
+    }
+    return node == (uintptr_t)g_tx_node || tx_node_decode(node, NULL, NULL, NULL);
 }
 
 static void free_em_buffers(void)
@@ -681,6 +876,87 @@ static void free_em_buffers(void)
                 g_tx_eng.cfg.em_bufs[b][p] = 0u;
             }
         }
+    }
+}
+
+static void tx_stage_bank(uint8_t bank_idx)
+{
+    if (!g_tx_eng.active || bank_idx >= C3_BIS_TX_PING_PONG) {
+        return;
+    }
+    if (g_tx_eng.banks[0][bank_idx].staged || g_tx_bank_pending[bank_idx] > 0u) {
+        return;
+    }
+    uint32_t ev_hs = g_tx_eng.next_anchor_hs;
+    uint64_t ev_pcnt = g_tx_eng.payload_count;
+    uint16_t ev_cnt = g_tx_eng.evt_counter;
+    uint8_t inserted = 0u;
+    for (unsigned b = 0u; b < g_tx_eng.cfg.num_bis; ++b) {
+        uint32_t b_hs = 0u, b_fine = 0u;
+        c3_bis_tx_subevent_anchor(ev_hs, 0u, (uint8_t)b, 0u,
+                                  g_tx_eng.cfg.sub_interval_us, g_tx_eng.cfg.bis_spacing_us,
+                                  &b_hs, &b_fine);
+        if (g_tx_soak_mode) {
+            (void)c3_bis_tx_engine_stage_bis(&g_tx_eng, bank_idx, (uint8_t)b,
+                                             ev_cnt, ev_pcnt,
+                                             b_hs, b_fine,
+                                             g_tx_soak_payload, g_tx_soak_len,
+                                             g_tx_seq[b]++, true);
+        } else {
+            c3_native_iso_tx_sdu_t sdu;
+            bool has_sdu = g_tx_chans[b] && c3_native_iso_broadcaster_tx_pop(g_tx_chans[b], &sdu);
+            (void)c3_bis_tx_engine_stage_bis(&g_tx_eng, bank_idx, (uint8_t)b,
+                                             ev_cnt, ev_pcnt,
+                                             b_hs, b_fine,
+                                             has_sdu ? sdu.data : NULL,
+                                             has_sdu ? (uint8_t)sdu.length : 0u,
+                                             has_sdu ? sdu.seq_num : g_tx_seq[b]++,
+                                             has_sdu);
+        }
+        /* Pre-insert all NSE copies for this BIS ahead of the BIG anchor
+         * so consecutive 1200 us subevents bypass the 1437.5 us insert lead floor. */
+        for (uint8_t c = 0u; c < g_tx_eng.cfg.nse; ++c) {
+            uint32_t s_hs = 0u, s_fine = 0u;
+            c3_bis_tx_subevent_anchor(ev_hs, 0u, (uint8_t)b, c,
+                                      g_tx_eng.cfg.sub_interval_us, g_tx_eng.cfg.bis_spacing_us,
+                                      &s_hs, &s_fine);
+            if (tx_insert_subevent_node(bank_idx, (uint8_t)b, c, s_hs, s_fine)) {
+                ++inserted;
+            } else {
+                ++g_tx_eng.subevents_skipped;
+            }
+        }
+    }
+    g_tx_bank_pending[bank_idx] = inserted;
+    if (inserted == 0u) {
+        for (unsigned b = 0u; b < g_tx_eng.cfg.num_bis; ++b) {
+            g_tx_eng.banks[b][bank_idx].staged = false;
+        }
+    }
+    c3_bis_tx_engine_advance_event(&g_tx_eng);
+    c3_per_adv_biginfo_update_anchor(ev_hs, ev_pcnt);
+}
+
+static void tx_worker_task(void *arg)
+{
+    (void)arg;
+    while (!g_tx_stopping) {
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        if (!g_tx_stopping && g_tx_eng.active) {
+            c3_bis_tx_driver_poll();
+            tx_stage_bank(0u);
+            tx_stage_bank(1u);
+        }
+    }
+    g_tx_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void on_sdu_queued(uint8_t bis_idx)
+{
+    (void)bis_idx;
+    if (g_tx_task) {
+        xTaskNotifyGive(g_tx_task);
     }
 }
 
@@ -723,8 +999,8 @@ static esp_err_t on_big_create(uint8_t adv_handle,
                                                         : chans[0]->qos->tx->sdu),
         .tx_pwr_idx = 0u,
         .iso_interval = param->iso_interval ? param->iso_interval : 8u,
-        .sub_interval_us = 1200u,
-        .bis_spacing_us = 3600u,
+        .sub_interval_us = 1600u,
+        .bis_spacing_us = 4800u,
         .sdu_interval_us = param->interval ? param->interval : 10000u,
         .seed_aa = 0x8e89bed6u ^ 0x12345678u,
         .base_crc_init = 0x5a3cu,
@@ -790,16 +1066,51 @@ static esp_err_t on_big_create(uint8_t adv_handle,
     c3_biginfo_t bi;
     c3_bis_tx_engine_build_biginfo(&g_tx_eng, &bi);
     (void)c3_per_adv_biginfo_configure_unenc(0u, &bi, first_anchor_hs);
+
+    /* Pre-stage both ping-pong banks and start continuous 3-copy worker task. */
+    g_tx_soak_mode = false;
+    g_tx_stopping = false;
+    g_tx_chain_armed = false;
+    g_tx_bank_flips = 0u;
+    tx_stage_bank(0u);
+    tx_stage_bank(1u);
+    if (xTaskCreate(tx_worker_task, "c3_bis_tx", 3072u, NULL,
+                    configMAX_PRIORITIES - 3, &g_tx_task) != pdPASS) {
+        g_tx_task = NULL;
+        tx_remove_all_nodes();
+        c3_per_adv_biginfo_disable();
+        c3_rt_sched_set_bis_tx_hooks(NULL);
+        tx_timer_release();
+        g_tx_eng.active = false;
+        free_em_buffers();
+#if C3_CIS_RE_STANDALONE_STREAM
+        (void)c3_activity_guard_release_standalone();
+#endif
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
 static void on_big_terminate(void)
 {
+    g_tx_stopping = true;
+    if (g_tx_in_flight) {
+        *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL |= C3_BIS_TX_RFTEST_ABORT_BIT;
+    }
+    if (g_tx_task) {
+        xTaskNotifyGive(g_tx_task);
+        for (unsigned i = 0u; i < 40u && g_tx_task; ++i) {
+            vTaskDelay(1);
+        }
+    }
+    tx_remove_all_nodes();
+    g_tx_chain_armed = false;
+    g_tx_in_flight = false;
+    g_tx_soak_mode = false;
     c3_per_adv_biginfo_disable();
     c3_rt_sched_set_bis_tx_hooks(NULL);
     tx_timer_release();
     g_tx_eng.active = false;
-    g_tx_in_flight = false;
     free_em_buffers();
     for (unsigned b = 0u; b < C3_BIS_TX_MAX_BIS; ++b) {
         g_tx_chans[b] = NULL;
@@ -814,7 +1125,7 @@ bool c3_bis_tx_driver_register_broadcaster_ops(void)
     c3_native_iso_broadcaster_rf_ops_t ops = {
         .on_big_create = on_big_create,
         .on_big_terminate = on_big_terminate,
-        .on_sdu_queued = NULL,
+        .on_sdu_queued = on_sdu_queued,
     };
     c3_native_iso_broadcaster_set_rf_ops(&ops);
     return true;
@@ -829,7 +1140,7 @@ void c3_bis_tx_driver_poll(void)
 {
     c3_bis_tx_completion_t comp;
     while (c3_bis_tx_engine_pop_completion(&g_tx_eng, &comp)) {
-        if (comp.bis_idx < g_tx_eng.cfg.num_bis && g_tx_chans[comp.bis_idx]) {
+        if (!g_tx_soak_mode && comp.bis_idx < g_tx_eng.cfg.num_bis && g_tx_chans[comp.bis_idx]) {
             (void)c3_native_iso_broadcaster_tx_complete(g_tx_chans[comp.bis_idx],
                                                         comp.seq_num,
                                                         comp.anchor_ts_us,
@@ -840,21 +1151,7 @@ void c3_bis_tx_driver_poll(void)
         return;
     }
     uint8_t next_bank = (uint8_t)(g_tx_eng.stage_bank & 1u);
-    for (unsigned b = 0u; b < g_tx_eng.cfg.num_bis; ++b) {
-        c3_native_iso_tx_sdu_t sdu;
-        bool has_sdu = g_tx_chans[b] && c3_native_iso_broadcaster_tx_pop(g_tx_chans[b], &sdu);
-        uint32_t anchor = (g_tx_eng.next_anchor_hs +
-                           (uint32_t)((b * g_tx_eng.cfg.bis_spacing_us * 2u) / 625u)) & TX_HS_MASK;
-        uint32_t fine = (uint32_t)((b * g_tx_eng.cfg.bis_spacing_us * 2u) % 625u);
-        (void)c3_bis_tx_engine_stage_bis(&g_tx_eng, next_bank, (uint8_t)b,
-                                         g_tx_eng.evt_counter, g_tx_eng.payload_count,
-                                         anchor, fine,
-                                         has_sdu ? sdu.data : NULL,
-                                         has_sdu ? (uint8_t)sdu.length : 0u,
-                                         has_sdu ? sdu.seq_num : g_tx_seq[b]++,
-                                         has_sdu);
-    }
-    c3_per_adv_biginfo_update_anchor(g_tx_eng.next_anchor_hs, g_tx_eng.payload_count);
+    tx_stage_bank(next_bank);
 }
 
 bool c3_bis_tx_driver_is_active(void)
@@ -1075,7 +1372,157 @@ bool c3_bis_tx_bench_gate5_biginfo_acad(uint8_t per_adv_act_id,
     return true;
 }
 
+bool c3_bis_tx_bench_continuous_soak(uint8_t act_id,
+                                     uint8_t num_bis,
+                                     uint8_t nse,
+                                     uint8_t payload_len,
+                                     uint32_t duration_ms,
+                                     c3_bis_tx_soak_result_t *out)
+{
+    if (!out || num_bis == 0u || num_bis > C3_BIS_TX_MAX_BIS ||
+        nse == 0u || nse > C3_BIS_TX_MAX_SUBEVENTS || payload_len > C3_BIS_TX_MAX_PDU) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->num_bis = num_bis;
+    out->nse = nse;
+    out->payload_len = payload_len;
+    out->duration_ms = duration_ms;
+
+    if (g_tx_eng.active || !c3_rt_sched_state()->active) {
+        return false;
+    }
+
+    c3_bis_tx_config_t cfg = {
+        .num_bis = num_bis,
+        .nse = nse,
+        .irc = nse,
+        .phy = 1u,
+        .max_pdu = payload_len ? payload_len : 1u,
+        .tx_pwr_idx = 0u,
+        .iso_interval = 8u, /* 10 ms */
+        .sub_interval_us = 1600u,
+        .bis_spacing_us = 4800u,
+        .sdu_interval_us = 10000u,
+        .seed_aa = 0x8e89bed6u ^ 0x12345678u,
+        .base_crc_init = 0x5a3cu,
+        .chmap = {0xffu, 0xffu, 0xffu, 0xffu, 0x1fu},
+        .act_id = act_id,
+    };
+
+    for (unsigned b = 0u; b < num_bis; ++b) {
+        for (unsigned p = 0u; p < C3_BIS_TX_PING_PONG; ++p) {
+            uint16_t em = tx_acl_buf_alloc(255u);
+            if (!em) {
+                for (unsigned bb = 0u; bb <= b; ++bb) {
+                    for (unsigned pp = 0u; pp < C3_BIS_TX_PING_PONG; ++pp) {
+                        if (cfg.em_bufs[bb][pp]) tx_acl_buf_free(cfg.em_bufs[bb][pp]);
+                    }
+                }
+                return false;
+            }
+            cfg.em_bufs[b][p] = em;
+        }
+        g_tx_seq[b] = 0u;
+    }
+
+    uint32_t now_c = 0u, now_f = 0u;
+    c3_bt_probe_time_read(&now_c, &now_f);
+    uint32_t first_anchor_hs = (now_c + 32u) & TX_HS_MASK;
+    if (!c3_bis_tx_engine_init(&g_tx_eng, &cfg, first_anchor_hs, 0u) || !tx_timer_prepare()) {
+        g_tx_eng.active = false;
+        free_em_buffers();
+        return false;
+    }
+
+    for (unsigned i = 0u; i < payload_len; ++i) {
+        g_tx_soak_payload[i] = (uint8_t)(0x40u + (i & 0x3fu));
+    }
+    g_tx_soak_len = payload_len;
+    g_tx_soak_mode = true;
+    g_tx_bench_active = false;
+    g_tx_stopping = false;
+    g_tx_chain_armed = false;
+    g_tx_in_flight = false;
+    g_tx_bank_flips = 0u;
+    g_tx_token = TX_TOKEN_BASE;
+
+    c3_rt_bis_tx_hooks_t hooks = {
+        .is_node = tx_is_node,
+        .verify_frame = tx_verify_frame,
+        .prepared_program = tx_prepared_program,
+    };
+    c3_rt_sched_set_bis_tx_hooks(&hooks);
+
+    tx_stage_bank(0u);
+    tx_stage_bank(1u);
+    if (xTaskCreate(tx_worker_task, "c3_bis_tx", 3072u, NULL,
+                    configMAX_PRIORITIES - 3, &g_tx_task) != pdPASS) {
+        g_tx_task = NULL;
+        tx_remove_all_nodes();
+        g_tx_soak_mode = false;
+        g_tx_eng.active = false;
+        c3_rt_sched_set_bis_tx_hooks(NULL);
+        tx_timer_release();
+        free_em_buffers();
+        return false;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(duration_ms));
+
+    g_tx_stopping = true;
+    if (g_tx_in_flight) {
+        *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL |= C3_BIS_TX_RFTEST_ABORT_BIT;
+    }
+    if (g_tx_task) {
+        xTaskNotifyGive(g_tx_task);
+        for (unsigned i = 0u; i < 40u && g_tx_task; ++i) {
+            vTaskDelay(1);
+        }
+    }
+    tx_remove_all_nodes();
+    for (unsigned i = 0u; i < 20u && g_tx_in_flight; ++i) {
+        vTaskDelay(1);
+    }
+    tx_hygiene_clear_mmio(&g_tx_eng);
+    g_tx_chain_armed = false;
+    g_tx_soak_mode = false;
+    c3_rt_sched_set_bis_tx_hooks(NULL);
+    tx_timer_release();
+    free_em_buffers();
+    g_tx_eng.active = false;
+
+    out->events_staged = g_tx_eng.events_staged;
+    out->subevents_started = g_tx_eng.subevents_started;
+    out->subevents_ended = g_tx_eng.subevents_ended;
+    out->subevents_skipped = g_tx_eng.subevents_skipped;
+    out->pkt_ok = g_tx_eng.pkt_ok;
+    out->pkt_missing = g_tx_eng.pkt_missing;
+    out->pkt_overrun = g_tx_eng.pkt_overrun;
+    out->abort_writes = g_tx_eng.abort_writes;
+    out->bank_flips = g_tx_bank_flips;
+    out->engine_fault = g_tx_eng.fault;
+    out->sched_fault = c3_rt_sched_state()->fault;
+    out->passed = (out->pkt_ok > 0u &&
+                   out->pkt_overrun == 0u &&
+                   out->engine_fault == 0u &&
+                   out->sched_fault == 0u);
+    return out->passed;
+}
+
 #else
+
+bool c3_bis_tx_bench_continuous_soak(uint8_t act_id,
+                                     uint8_t num_bis,
+                                     uint8_t nse,
+                                     uint8_t payload_len,
+                                     uint32_t duration_ms,
+                                     c3_bis_tx_soak_result_t *out)
+{
+    (void)act_id; (void)num_bis; (void)nse; (void)payload_len; (void)duration_ms;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
 
 bool c3_bis_tx_driver_register_broadcaster_ops(void) { return false; }
 void c3_bis_tx_driver_unregister_broadcaster_ops(void) {}

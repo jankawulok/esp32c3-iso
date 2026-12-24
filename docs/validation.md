@@ -1,5 +1,16 @@
 # Packaging validation
 
+## BIS Broadcaster Phase 3 Continuous 3-Copy + Ping-Pong Silicon Soak (2026-12-24)
+
+- **Target & build provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`). Temporary bench built in `/tmp/c3_bis_tx_soak` (deleted after capture), `c3_bis_tx_soak.bin` `0x83500` B (`49%` free), ELF SHA-256 `ce76d754f837afc7206adc906cc34d0702d3b0ee46c477d87e137455424b1128`.
+- **Architecture changes verified**: Replaced single-node ISR chaining (which skipped ~50% of subevents due to `c3_rt_sched` earliest-insert lead `1437.5 µs`) with fixed 12-node ping-pong pre-queuing (`g_tx_nodes[2][2][3][9]`, `432` B static DRAM, zero heap) and `sub_interval_us = 1600`, `bis_spacing_us = 4800` (giving `~260–330 µs` abort-to-`PREP_DUE` margin; 2-BIS spans `0..8329 µs < 10000 µs`).
+- **On-chip concurrent soak receipts (alongside live NimBLE ExtAdv + PerAdv on `act_id=1`)**:
+  - `SOAK_1BIS` (`num_bis=1, nse=3, len=60, 10 ms, 1600/4800 µs, 2000 ms`): `pass=1 staged=201 started=599 ended=599 skipped=0 ok=599 miss=0 ovr=0 abrt=599 flips=199 efault=0 sfault=0`.
+  - `SOAK_2BIS` (`num_bis=2, nse=3, len=60, 10 ms, 1600/4800 µs, 2000 ms`): `pass=1 staged=402 started=1196 ended=1196 skipped=0 ok=1196 miss=0 ovr=0 abrt=1196 flips=199 efault=0 sfault=0`.
+  - `BIGINFO_HOOK`: `inst=1 cfg=1`, `uninst=1` (in this final run `BIGINFO_STATS inj=0` because `act_id=1` PerAdv did not fire during the soak window; earlier soak runs confirmed live injection alongside BIS TX with `inj=19..20, sk=0/0/0/0`).
+  - `RT_RETIRE` (after stopping NimBLE PerAdv + ExtAdv): `ok=1 ins=3112 push=1853 end=1853 skip=0 fault=0 max_us=60/60/79` (`1853 = 599 + 1196 + 58` ExtAdv/PerAdv events, zero skips and zero faults).
+- **Pending external radio**: C3-to-C3 over-the-air (OTA) soak awaits a 2nd ESP32-C3 (only `/dev/cu.usbmodem13201` was connected).
+
 ## IEEE 802.15.4 Software PHY/MAC, Official API & Silicon Bench Gates A–D (2026-12-24)
 
 - **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `esp_idf v6.1-dirty`). Temporary bench built in `/tmp/c3_i154_gates` (deleted after capture; `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON`, `C3_CIS_RE_RT_SCHED=ON`, `C3_CIS_RE_IEEE802154=ON`, `CONFIG_C3_IEEE802154_ENABLE=y`, `CONFIG_C3_IEEE802154_BENCH_PROBES=y`), Run 1 ELF SHA-256 `0bc6952177daddf9f35ee056f8f753fb14ac2237ae42ac01897cf7d6bfb7e0da` (`0x63f60` B), Run 2 (`rxdesc_check(0)` recheck) ELF SHA-256 `ff33bb2948cb33f50166d5f1b587ef3d2c4fd15592daf9592990a70a0eeaa528` (`0x640d0` B).

@@ -201,6 +201,57 @@ int main(void)
     assert(esp_ble_iso_big_terminate(big) == ESP_OK);
     assert(s_term_calls == 1u && !s_eng.active);
 
+    /* 5. Phase 3 subevent anchor math (incl. 28-bit HS wraparound). */
+    uint32_t shs = 0u, sfine = 0u;
+    c3_bis_tx_subevent_anchor(0x0ffffffeu, 0u, 0u, 1u, 1200u, 3600u, &shs, &sfine);
+    /* 1200 us = 2400 hus = 3 HS + 525 hus -> wraps 0x0ffffffe + 3 = 0x00000001 */
+    assert(shs == 1u && sfine == 525u);
+    c3_bis_tx_subevent_anchor(1000u, 0u, 1u, 2u, 1200u, 3600u, &shs, &sfine);
+    /* (3600 + 2400) us = 6000 us = 12000 hus = 19 HS + 125 hus */
+    assert(shs == 1019u && sfine == 125u);
+
+    /* 6. Phase 3 continuous 3-copy + ping-pong bank flip cursor & underrun stall/resume. */
+    c3_bis_tx_config_t p3_cfg = {
+        .num_bis = 2u, .nse = 3u, .irc = 3u, .phy = 1u, .max_pdu = 60u,
+        .iso_interval = 8u, .sub_interval_us = 1200u, .bis_spacing_us = 3600u,
+        .sdu_interval_us = 10000u, .seed_aa = 0x13579bdfu, .base_crc_init = 0x4321u,
+        .chmap = {0xffu, 0xffu, 0xffu, 0xffu, 0x1fu}, .act_id = 7u,
+        .em_bufs = {{0x9c00u, 0xa000u}, {0xa400u, 0xa800u}},
+    };
+    assert(c3_bis_tx_engine_init(&s_eng, &p3_cfg, 2000u, 10u));
+    /* Stage both banks 0 and 1. */
+    for (uint8_t bank = 0u; bank < 2u; ++bank) {
+        uint32_t ev_hs = s_eng.next_anchor_hs;
+        uint64_t ev_pcnt = s_eng.payload_count;
+        uint16_t ev_cnt = s_eng.evt_counter;
+        for (uint8_t b = 0u; b < 2u; ++b) {
+            uint32_t b_hs = 0u, b_fine = 0u;
+            c3_bis_tx_subevent_anchor(ev_hs, 0u, b, 0u, 1200u, 3600u, &b_hs, &b_fine);
+            assert(c3_bis_tx_engine_stage_bis(&s_eng, bank, b, ev_cnt, ev_pcnt,
+                                              b_hs, b_fine, NULL, 0u,
+                                              (uint16_t)(100u + bank * 10u + b), false));
+        }
+        c3_bis_tx_engine_advance_event(&s_eng);
+    }
+    uint8_t nb = 0u, nbis = 0u, ncopy = 0u;
+    uint32_t nhs = 0u, nfine = 0u;
+    bool flipped = false;
+    /* Expect bank 0: (0,1), (0,2), (1,0), (1,1), (1,2), then flip to bank 1 (0,0). */
+    for (unsigned s = 1u; s < 6u; ++s) {
+        assert(c3_bis_tx_engine_next_subevent(&s_eng, &nb, &nbis, &ncopy, &nhs, &nfine, &flipped));
+        assert(nb == 0u && nbis == (s / 3u) && ncopy == (s % 3u) && !flipped);
+    }
+    assert(c3_bis_tx_engine_next_subevent(&s_eng, &nb, &nbis, &ncopy, &nhs, &nfine, &flipped));
+    assert(nb == 1u && nbis == 0u && ncopy == 0u && flipped && !s_eng.banks[0][0].staged);
+    assert(nhs == 2032u && nfine == 0u);
+    /* Drain bank 1 with bank 0 unstaged -> underrun stall (returns false, flipped=true). */
+    for (unsigned s = 1u; s < 6u; ++s) {
+        assert(c3_bis_tx_engine_next_subevent(&s_eng, &nb, &nbis, &ncopy, &nhs, &nfine, &flipped));
+        assert(nb == 1u && !flipped);
+    }
+    assert(!c3_bis_tx_engine_next_subevent(&s_eng, &nb, &nbis, &ncopy, &nhs, &nfine, &flipped));
+    assert(flipped && s_eng.active_bank == 0u && s_eng.stage_bank == 1u);
+
     c3_native_iso_broadcaster_reset_all();
     puts("bis_tx_driver: PASS");
     return 0;

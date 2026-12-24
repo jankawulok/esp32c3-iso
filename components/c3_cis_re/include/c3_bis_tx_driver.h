@@ -152,7 +152,34 @@ typedef struct {
     uint32_t detail;
 } c3_bis_tx_bench_result_t;
 
+typedef struct {
+    uint8_t num_bis;
+    uint8_t nse;
+    uint8_t payload_len;
+    uint32_t duration_ms;
+    bool passed;
+    uint32_t events_staged;
+    uint32_t subevents_started;
+    uint32_t subevents_ended;
+    uint32_t subevents_skipped;
+    uint32_t pkt_ok;
+    uint32_t pkt_missing;
+    uint32_t pkt_overrun;
+    uint32_t abort_writes;
+    uint32_t bank_flips;
+    uint32_t engine_fault;
+    uint8_t sched_fault;
+} c3_bis_tx_soak_result_t;
+
 /* Pure-C encoding and framing helpers (IRAM-safe). */
+void c3_bis_tx_subevent_anchor(uint32_t anchor_hs,
+                               uint32_t anchor_fine_hus,
+                               uint8_t bis_idx,
+                               uint8_t copy_idx,
+                               uint32_t sub_interval_us,
+                               uint32_t bis_spacing_us,
+                               uint32_t *out_hs,
+                               uint32_t *out_fine_hus);
 uint8_t c3_bis_tx_pdu_header(uint8_t llid, uint8_t cssn, uint8_t cstf);
 uint32_t c3_bis_tx_airtime_hus(uint8_t payload_len, uint8_t phy);
 uint32_t c3_bis_tx_abort_budget_us(uint8_t payload_len, uint8_t phy);
@@ -199,6 +226,14 @@ bool c3_bis_tx_engine_stage_bis(c3_bis_tx_engine_t *eng,
                                 bool has_sdu);
 
 void c3_bis_tx_engine_advance_event(c3_bis_tx_engine_t *eng);
+
+bool c3_bis_tx_engine_next_subevent(c3_bis_tx_engine_t *eng,
+                                    uint8_t *out_bank,
+                                    uint8_t *out_bis,
+                                    uint8_t *out_copy,
+                                    uint32_t *out_hs,
+                                    uint32_t *out_fine_hus,
+                                    bool *out_bank_flipped);
 
 bool c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
                              uint8_t bank_idx,
@@ -247,3 +282,9 @@ bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel
                                 const uint8_t *payload, uint8_t payload_len,
                                 uint32_t abort_budget_us_override,
                                 c3_bis_tx_bench_result_t *out);
+bool c3_bis_tx_bench_continuous_soak(uint8_t act_id,
+                                     uint8_t num_bis,
+                                     uint8_t nse,
+                                     uint8_t payload_len,
+                                     uint32_t duration_ms,
+                                     c3_bis_tx_soak_result_t *out);

@@ -1,5 +1,13 @@
 # Status and remaining work
 
+## BIS Broadcaster Phase 3 Continuous 3-Copy + Ping-Pong TX (2026-12-24)
+
+- **Status: host-verified & on-chip concurrent 1-BIS/2-BIS silicon soak PASSED** on ESP32-C3 v0.4 (`/dev/cu.usbmodem13201`, ELF `ce76d754...`, `0x83500` B). *C3-to-C3 over-the-air (OTA) soak awaits a 2nd ESP32-C3.*
+- **Implemented** ([`c3_bis_tx_driver.h`](../components/c3_cis_re/include/c3_bis_tx_driver.h), [`c3_bis_tx_driver.c`](../components/c3_cis_re/c3_bis_tx_driver.c), [`test_bis_tx_driver.c`](../components/c3_cis_re/tests/test_bis_tx_driver.c)):
+  - Added pure-C `c3_bis_tx_subevent_anchor()` (incl. 28-bit HS wraparound) and `c3_bis_tx_engine_next_subevent()` ping-pong cursor/underrun helpers.
+  - Replaced single-node ISR chaining with fixed 12-node ping-pong pre-queuing (`g_tx_nodes[2][2][3][9]`, `432` B static DRAM, zero heap) and `sub_interval_us = 1600`, `bis_spacing_us = 4800`, wired `on_sdu_queued` in `c3_bis_tx_driver_register_broadcaster_ops()`, and added `c3_bis_tx_bench_continuous_soak()`.
+- **Silicon soak receipts** (alongside live NimBLE ExtAdv + PerAdv): `SOAK_1BIS` `ok=599 skipped=0 flips=199 efault=0 sfault=0`, `SOAK_2BIS` `ok=1196 skipped=0 flips=199 efault=0 sfault=0`, `RT_RETIRE` `ok=1 ins=3112 push=1853 end=1853 skip=0 fault=0 max_us=60/60/79`. [Validation details](validation.md#bis-broadcaster-phase-3-continuous-3-copy--ping-pong-silicon-soak-2026-12-24).
+
 ## Experimental IEEE 802.15.4 software PHY/MAC & official ESP-IDF API (2026-12-24)
 
 - **Status: opt-in default-OFF (`CONFIG_C3_IEEE802154_ENABLE=n`) — host-verified, API-audited (`51` functional / `18` unsupported / `69` total), RT-closure verified, and single-board Silicon Gates A–D executed on ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, ELFs `0bc69521...` / `ff33bb29...`). *OTA interop (`+df`/`-df` polarity lock, CER, `len>0` `CRC_ERR` EM retention, and `INFINITETX=1` pass 1+ re-fetch) awaits a 2nd C3 or external 802.15.4 radio.*
