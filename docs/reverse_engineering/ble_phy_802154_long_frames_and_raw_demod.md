@@ -175,15 +175,19 @@ From `soc/gpio_sig_map.h` (lines 142–163), **22 BT/BLE baseband signals** (`10
 | **`121`** | **`CLK_GPIO_IDX`** | **Key:** serial bit/baseband clock candidate |
 | `122` | `NBT_BLE_IDX` | NBT / BLE mode selector |
 
-#### Key >255 B RX Lead — Internal GPIO Loopback to GDMA (**UNKNOWN — Needs Bench Probe**)
-- **Concept:** Configure spare pad(s) with `FUN_IE=1` (internal loopback, no external wire required) routing **`DATA_IDX (106)` + `CLK_GPIO_IDX (121)`** — or **`GPIO_LC_DIAG0..2 (114..116)`** with a `BLE_DIAGCNTL` bank sweep — directly into:
-  - **SPI2 slave** (`FSPICLK_IN_IDX=63` + `FSPIQ_IN_IDX=64`) via GDMA, or
-  - **I2S RX** (`I2SI_BCK_IN_IDX=16` + `I2SI_SD_IN_IDX=15`) via GDMA.
-- **Memory budget:** At 2 Mbps (1-bit hard-sliced chips), continuous RX consumes **250 KB/s** — a **64 KB DRAM ring holds 256 ms** (~60 full 127 B IEEE 802.15.4 frames), trivial for the 160 MHz RISC-V core to DSSS-decode continuously in software.
-- **Unresolved static unknowns (must be checked on silicon):**
-  1. Whether `DATA_IDX (106)` / `DATA_EN_IDX (105)` outputs **pre-sync raw sliced chips** during `FORMAT=29` `INFINITERX=1`, or is gated off until HW sync-word match (if gated, `GPIO_LC_DIAG0..2` + `BLE_DIAGCNTL` sweep is required).
-  2. Exact clock rate and phase relationship of `CLK_GPIO_IDX (121)` relative to `DATA_IDX (106)` on 2M PHY.
-  3. Whether `bt_bb` AFC/CFO tracking stays stable or drifts over a 4.256 ms continuous 127 B burst without BLE packet resets.
+#### Live ESP32-C3 v0.4 Probe 1 Results (`2026-12-23`, **CONFIRMED**)
+- **Direct GPIO Matrix (`DATA_IDX=106`, `DATA_EN_IDX=105`, `CLK_GPIO_IDX=121`, `SYNCFOUND_FLAG_IDX=102`):**
+  - Pre-sync `FORMAT=29` (`2M ch22`, dummy AA, `INFINITERX=1`, `2 ms`): `RW_RX_ON(110)` high `70%`; `DATA_EN(105)=0`, `DATA(106)=0`, `CLK_GPIO(121)=0`, `SYNCFOUND(102)=0`.
+  - Ambient `FORMAT=29` (`1M ch37`, `150 ms`, `rxint=4, desc=5, ok=3`): `CLK_GPIO(121)` toggled (`3552` edges, `~11 kHz`) while `DATA_EN(105)=0`, `DATA(106)=0`, `SYNCFOUND(102)=0`.
+  - **Result:** `DATA_IDX (106)` does **not** expose a pre-sync raw 2 Mbps chip stream.
+- **`BLE_DIAGCNTL` (`0x60031050`, RW mask `0xffffffff`) & `BLE_DIAGCNTL2` (`0x60031058`, RW mask `0xffffffff`) `0x00..0x3F` sweep:**
+  - `GPIO_LC_DIAG0..2 (114..116)` stayed `0` across all 64 banks (may require `BLE_DIAGCNTL2` or alternate routing).
+  - `BLE_DIAGSTAT (0x60031054)` returned **41/64 active banks**; standout dynamic banks:
+    - **`bank = 0x3f` (RX-only toggling!):** `or=0xbf, and=0x80, tog=0x3f, e=[320,308,276,254,76,76,0,0]` (`smp=709`) pre-sync on 2M RX; static `0x9b` during TX. **Primary remaining 127 B RX tap candidate.**
+    - **`bank = 0x04` (RX & TX):** `tog=0x6f` with binary-divider ratios (`~1 MHz / 500 kHz / 250 kHz`).
+    - **`bank = 0x12` (`tog=0xf0`), `0x25` (`tog=0x30`), `0x35` (`tog=0x1c`):** TX-only toggling buses.
+  - Full bank sweep table in [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md).
+- **Updated next step:** Determine how `GPIO_LC_DIAG0..2` connects to `BLE_DIAGCNTL`/`BLE_DIAGCNTL2` (`0x60031058`) and characterize `bank = 0x3f` against a known 2M transmission from a second C3 (plus Probe 2C OTA TX ping-pong test).
 
 ---
 

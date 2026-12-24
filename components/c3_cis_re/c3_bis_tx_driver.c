@@ -5,9 +5,12 @@
 #if defined(ESP_PLATFORM) && defined(__riscv)
 #include "sdkconfig.h"
 #include "c3_activity_guard.h"
+#include "c3_bt_probe.h"
 #include "c3_per_adv_biginfo.h"
 #include "c3_rt_sched.h"
+#include "c3_rx_deadline.h"
 #include "c3_sync_probe.h"
+#include "driver/gptimer.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -41,6 +44,14 @@ uint32_t TX_IRAM c3_bis_tx_airtime_hus(uint8_t payload_len, uint8_t phy)
         return (11u + (uint32_t)payload_len) * 8u;
     }
     return (10u + (uint32_t)payload_len) * 16u;
+}
+
+uint32_t TX_IRAM c3_bis_tx_abort_budget_us(uint8_t payload_len, uint8_t phy)
+{
+    /* FORMAT=28 with TXLENGTHSRC=0 repeats every 625 us unless terminated by
+     * RFTEST_ABORT. Budget airtime plus calibrated TX-start/abort margin. */
+    uint32_t air_us = c3_bis_tx_airtime_hus(payload_len, phy) / 2u;
+    return air_us + C3_BIS_TX_ABORT_MARGIN_US;
 }
 
 uint16_t TX_IRAM c3_bis_tx_txdesc_em_offset(uint8_t act_id)
@@ -229,7 +240,7 @@ void c3_bis_tx_engine_advance_event(c3_bis_tx_engine_t *eng)
 static void TX_IRAM push_completion(c3_bis_tx_engine_t *eng,
                                     uint8_t bis_idx,
                                     const c3_bis_tx_bank_t *bank,
-                                    bool txdone_ok)
+                                    bool pkt_ok)
 {
     uint32_t head = eng->comp_head;
     if (head - eng->comp_tail >= C3_BIS_TX_COMP_RING_CAP) {
@@ -243,7 +254,7 @@ static void TX_IRAM push_completion(c3_bis_tx_engine_t *eng,
         .anchor_ts_us = anchor_us,
         .offset_us = off_us,
         .empty_pdu = bank->is_empty_pdu,
-        .txdone_ok = txdone_ok,
+        .pkt_ok = pkt_ok,
     };
     eng->comp_head = head + 1u;
 }
@@ -252,7 +263,8 @@ bool TX_IRAM c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
                                      uint8_t bank_idx,
                                      uint8_t bis_idx,
                                      uint8_t copy_idx,
-                                     uint16_t txptr_after,
+                                     uint16_t cs_pkt_count,
+                                     uint32_t rftest_tx_stat,
                                      bool emit_completion)
 {
     (void)copy_idx;
@@ -260,17 +272,23 @@ bool TX_IRAM c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
         return false;
     }
     c3_bis_tx_bank_t *bank = &eng->banks[bis_idx][bank_idx];
-    bool ok = (txptr_after & C3_BIS_TX_TXDONE_BIT) != 0u;
+    eng->last_cs_pkt_count = cs_pkt_count;
+    eng->last_rftest_tx_stat = rftest_tx_stat;
+    /* Silicon-confirmed FORMAT=28 single-shot completion criterion:
+     * CS[act_id]+68 == 1 and RFTESTTXSTAT (0x600310d4) == 1 (TXDONE stays 0). */
+    bool ok = (cs_pkt_count == 1u && rftest_tx_stat == 1u);
     if (ok) {
-        ++eng->txdone_ok;
-        ++bank->copies_txdone;
+        ++eng->pkt_ok;
+        ++bank->copies_pkt_ok;
+    } else if (cs_pkt_count == 0u) {
+        ++eng->pkt_missing;
     } else {
-        ++eng->txdone_missing;
+        ++eng->pkt_overrun;
     }
     ++bank->copies_done;
     ++eng->subevents_ended;
     if (emit_completion) {
-        push_completion(eng, bis_idx, bank, bank->copies_txdone > 0u);
+        push_completion(eng, bis_idx, bank, bank->copies_pkt_ok > 0u);
     }
     return ok;
 }
@@ -332,10 +350,36 @@ static TX_DRAM uint32_t g_tx_prog_desc[8];
 static TX_DRAM esp_ble_iso_chan_t *g_tx_chans[C3_BIS_TX_MAX_BIS];
 static TX_DRAM uint16_t g_tx_seq[C3_BIS_TX_MAX_BIS];
 static TX_DRAM uint32_t g_tx_token;
-static TX_DRAM bool g_tx_in_flight;
+static TX_DRAM volatile bool g_tx_in_flight;
 static TX_DRAM uint8_t g_tx_slot_bank;
 static TX_DRAM uint8_t g_tx_slot_bis;
 static TX_DRAM uint8_t g_tx_slot_copy;
+static TX_DRAM uint8_t g_tx_slot_act_id;
+static TX_DRAM gptimer_handle_t g_tx_timer;
+
+static TX_DRAM struct {
+    uint8_t act_id;
+    uint8_t phy;
+    uint8_t payload_len;
+    bool whitening_on;
+    uint16_t em_buf;
+    uint32_t abort_budget_us;
+    uint16_t cs_image[C3_BIS_TX_CS_WORDS];
+    uint16_t txdesc_image[C3_BIS_TX_TXDESC_WORDS];
+    uint8_t payload[C3_BIS_TX_MAX_PDU];
+} g_tx_bench_cfg;
+static TX_DRAM volatile bool g_tx_bench_active;
+static TX_DRAM volatile bool g_tx_bench_done;
+static TX_DRAM volatile bool g_tx_bench_canceled;
+static TX_DRAM volatile bool g_tx_bench_abort_fired;
+static TX_DRAM volatile uint32_t g_tx_bench_status;
+static TX_DRAM volatile uint16_t g_tx_bench_cs68;
+static TX_DRAM volatile uint32_t g_tx_bench_d4;
+static TX_DRAM volatile uint16_t g_tx_bench_txptr;
+static TX_DRAM volatile uint16_t g_tx_bench_txphce;
+static TX_DRAM volatile uint32_t g_tx_bench_rwble_armed;
+static TX_DRAM volatile uint32_t g_tx_bench_rwble_after;
+static TX_DRAM volatile uint32_t g_tx_bench_rftest_after;
 
 static inline void *TX_IRAM tx_em_map(uint16_t em_off)
 {
@@ -355,14 +399,85 @@ static inline void tx_acl_buf_free(uint16_t em_off)
     ((free_fn_t)r_ip_funcs_p[0x0ccu / 4u])(em_off);
 }
 
+static inline void TX_IRAM tx_hygiene_arm_mmio(bool whitening_on)
+{
+    volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
+    if (whitening_on) {
+        *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
+    } else {
+        *rwble |= C3_BIS_TX_WHIT_DSB_BIT;
+    }
+    /* TXPKTCNTEN=1 (bit 11), TXPLDSRC=0, TXLENGTHSRC=0, INFINITETX=0. */
+    *rftest = C3_BIS_TX_RFTEST_TXPKTCNTEN;
+}
+
 static inline void TX_IRAM tx_hygiene_clear_mmio(c3_bis_tx_engine_t *eng)
 {
     volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
     volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
-    *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
     *rftest = 0u;
+    *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
     ++eng->whit_dsb_cleared_cnt;
     ++eng->rftestcntl_cleared_cnt;
+}
+
+static bool TX_IRAM tx_abort_deadline_isr(gptimer_handle_t t,
+                                          const gptimer_alarm_event_data_t *d,
+                                          void *arg)
+{
+    (void)t; (void)d; (void)arg;
+    if (g_tx_in_flight) {
+        volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+        uint32_t before = *rwble;
+        if ((before & C3_BIS_TX_RFTEST_ABORT_BIT) == 0u) {
+            *rwble = before | C3_BIS_TX_RFTEST_ABORT_BIT;
+            ++g_tx_eng.abort_writes;
+            g_tx_bench_abort_fired = true;
+        }
+    }
+    return false;
+}
+
+static bool tx_timer_prepare(void)
+{
+    if (g_tx_timer) {
+        return true;
+    }
+    gptimer_config_t cfg = {
+        .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+        .direction = GPTIMER_COUNT_UP,
+        .resolution_hz = 1000000u,
+    };
+#if C3_CIS_RE_IRQ_PRIORITY_SHAPING
+    cfg.intr_priority = 3;
+#endif
+    if (gptimer_new_timer(&cfg, &g_tx_timer) != ESP_OK) {
+        g_tx_timer = NULL;
+        return false;
+    }
+    const gptimer_event_callbacks_t cb = {.on_alarm = tx_abort_deadline_isr};
+    if (gptimer_register_event_callbacks(g_tx_timer, &cb, NULL) != ESP_OK ||
+        gptimer_enable(g_tx_timer) != ESP_OK ||
+        gptimer_start(g_tx_timer) != ESP_OK) {
+        (void)gptimer_disable(g_tx_timer);
+        (void)gptimer_del_timer(g_tx_timer);
+        g_tx_timer = NULL;
+        return false;
+    }
+    return true;
+}
+
+static void tx_timer_release(void)
+{
+    if (!g_tx_timer) {
+        return;
+    }
+    (void)gptimer_set_alarm_action(g_tx_timer, NULL);
+    (void)gptimer_stop(g_tx_timer);
+    (void)gptimer_disable(g_tx_timer);
+    (void)gptimer_del_timer(g_tx_timer);
+    g_tx_timer = NULL;
 }
 
 static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t status)
@@ -372,70 +487,160 @@ static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t statu
         g_tx_eng.fault = 1u;
         return;
     }
-    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
-    *rftest = 0u;
-    ++g_tx_eng.rftestcntl_cleared_cnt;
+    if (g_tx_timer) {
+        (void)gptimer_set_alarm_action(g_tx_timer, NULL);
+    }
 
-    bool is_last_copy = (g_tx_slot_copy + 1u >= g_tx_eng.cfg.nse);
-    if (status == 4u) {
-        c3_bis_tx_engine_on_skip(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis, g_tx_slot_copy);
+    uint16_t *cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(g_tx_slot_act_id));
+    uint16_t *txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(g_tx_slot_act_id));
+    uint16_t cs_pkt_count = cs ? cs[34] : 0u;
+    uint32_t rftest_tx_stat = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTTXSTAT;
+    uint16_t txptr = txdesc ? txdesc[0] : 0u;
+    uint16_t txphce = txdesc ? txdesc[1] : 0u;
+
+    tx_hygiene_clear_mmio(&g_tx_eng);
+
+    if (g_tx_bench_active) {
+        g_tx_bench_cs68 = cs_pkt_count;
+        g_tx_bench_d4 = rftest_tx_stat;
+        g_tx_bench_txptr = txptr;
+        g_tx_bench_txphce = txphce;
+        g_tx_bench_rwble_after = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+        g_tx_bench_rftest_after = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
+        g_tx_bench_status = status;
+        g_tx_bench_done = true;
     } else {
-        uint16_t *txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(g_tx_eng.cfg.act_id));
-        uint16_t txptr = txdesc ? txdesc[0] : 0u;
-        (void)c3_bis_tx_engine_on_end(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis,
-                                      g_tx_slot_copy, txptr, is_last_copy);
+        bool is_last_copy = (g_tx_slot_copy + 1u >= g_tx_eng.cfg.nse);
+        if (status == 4u) {
+            c3_bis_tx_engine_on_skip(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis, g_tx_slot_copy);
+        } else {
+            (void)c3_bis_tx_engine_on_end(&g_tx_eng, g_tx_slot_bank, g_tx_slot_bis,
+                                          g_tx_slot_copy, cs_pkt_count, rftest_tx_stat,
+                                          is_last_copy);
+        }
     }
     g_tx_in_flight = false;
     (void)c3_rt_sched_remove((uintptr_t)g_tx_node, 1u);
 }
 
+static bool TX_IRAM tx_arm_abort_timer(uint32_t budget_us)
+{
+    if (!g_tx_timer) {
+        return false;
+    }
+    uint32_t now_c = 0u, now_f = 0u, delay_us = 0u;
+    uint64_t count = 0u;
+    c3_bt_probe_time_read(&now_c, &now_f);
+    if (!c3_rx_deadline_delay_us(now_c, now_f, g_tx_node[1], g_tx_node[2], budget_us, &delay_us) ||
+        gptimer_get_raw_count(g_tx_timer, &count) != ESP_OK) {
+        return false;
+    }
+    gptimer_alarm_config_t alarm = {.alarm_count = count + delay_us};
+    return gptimer_set_alarm_action(g_tx_timer, &alarm) == ESP_OK;
+}
+
 static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
 {
-    if (elt != (uintptr_t)g_tx_node || !g_tx_eng.active || g_tx_in_flight) {
+    if (elt != (uintptr_t)g_tx_node || g_tx_in_flight ||
+        (!g_tx_eng.active && !g_tx_bench_active)) {
         g_tx_eng.fault = 1u;
         return;
     }
-    uint8_t b = g_tx_eng.active_bank;
-    uint8_t bis = g_tx_eng.cur_bis;
-    uint8_t copy = g_tx_eng.cur_copy;
-    c3_bis_tx_bank_t *bank = &g_tx_eng.banks[bis][b];
-    if (!bank->staged) {
-        (void)c3_rt_sched_remove(elt, 1u);
-        return;
+
+    uint8_t act_id;
+    uint8_t phy;
+    uint8_t payload_len;
+    bool whitening_on;
+    uint32_t budget_us;
+    uint16_t *cs;
+    uint16_t *txdesc;
+    uint8_t *buf;
+
+    if (g_tx_bench_active) {
+        act_id = g_tx_bench_cfg.act_id;
+        phy = g_tx_bench_cfg.phy;
+        payload_len = g_tx_bench_cfg.payload_len;
+        whitening_on = g_tx_bench_cfg.whitening_on;
+        budget_us = g_tx_bench_cfg.abort_budget_us
+                        ? g_tx_bench_cfg.abort_budget_us
+                        : c3_bis_tx_abort_budget_us(payload_len, phy);
+        cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(act_id));
+        txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(act_id));
+        buf = (uint8_t *)tx_em_map(g_tx_bench_cfg.em_buf);
+        if (!cs || !txdesc || !buf) {
+            g_tx_eng.fault = 1u;
+            g_tx_bench_done = true;
+            (void)c3_rt_sched_remove(elt, 1u);
+            return;
+        }
+        memcpy(cs, g_tx_bench_cfg.cs_image, sizeof(g_tx_bench_cfg.cs_image));
+        memcpy(txdesc, g_tx_bench_cfg.txdesc_image, sizeof(g_tx_bench_cfg.txdesc_image));
+        if (payload_len > 0u) {
+            memcpy(buf, g_tx_bench_cfg.payload, payload_len);
+        }
+    } else {
+        uint8_t b = g_tx_eng.active_bank;
+        uint8_t bis = g_tx_eng.cur_bis;
+        uint8_t copy = g_tx_eng.cur_copy;
+        c3_bis_tx_bank_t *bank = &g_tx_eng.banks[bis][b];
+        if (!bank->staged) {
+            (void)c3_rt_sched_remove(elt, 1u);
+            return;
+        }
+        act_id = g_tx_eng.cfg.act_id;
+        phy = g_tx_eng.cfg.phy;
+        payload_len = bank->payload_len;
+        whitening_on = true;
+        budget_us = c3_bis_tx_abort_budget_us(payload_len, phy);
+        cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(act_id));
+        txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(act_id));
+        buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[bis][b]);
+        if (!cs || !txdesc || !buf) {
+            g_tx_eng.fault = 1u;
+            (void)c3_rt_sched_remove(elt, 1u);
+            return;
+        }
+        bank->cs_image[11] = (uint16_t)(bank->channels[copy] & 0x3fu);
+        memcpy(cs, bank->cs_image, sizeof(bank->cs_image));
+        memcpy(txdesc, bank->txdesc_image, sizeof(bank->txdesc_image));
+        if (payload_len > 0u) {
+            memcpy(buf, bank->payload, payload_len);
+        }
+        g_tx_slot_bank = b;
+        g_tx_slot_bis = bis;
+        g_tx_slot_copy = copy;
     }
 
-    uint16_t *cs = (uint16_t *)tx_em_map(c3_bis_tx_cs_em_offset(g_tx_eng.cfg.act_id));
-    uint16_t *txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(g_tx_eng.cfg.act_id));
-    uint8_t *buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[bis][b]);
-    if (!cs || !txdesc || !buf) {
-        g_tx_eng.fault = 1u;
-        (void)c3_rt_sched_remove(elt, 1u);
-        return;
+    g_tx_slot_act_id = act_id;
+    tx_hygiene_arm_mmio(whitening_on);
+    if (g_tx_bench_active) {
+        g_tx_bench_rwble_armed = *(volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
     }
 
-    bank->cs_image[11] = (uint16_t)(bank->channels[copy] & 0x3fu);
-    memcpy(cs, bank->cs_image, sizeof(bank->cs_image));
-    memcpy(txdesc, bank->txdesc_image, sizeof(bank->txdesc_image));
-    if (bank->payload_len > 0u) {
-        memcpy(buf, bank->payload, bank->payload_len);
-    }
-
-    tx_hygiene_clear_mmio(&g_tx_eng);
-
-    g_tx_slot_bank = b;
-    g_tx_slot_bis = bis;
-    g_tx_slot_copy = copy;
     ++g_tx_token;
-    uint32_t dur_hus = c3_bis_tx_airtime_hus(bank->payload_len, g_tx_eng.cfg.phy) + 400u;
+    uint32_t dur_hus = c3_bis_tx_airtime_hus(payload_len, phy) + 400u;
+    if (dur_hus < 1250u) {
+        dur_hus = 1250u;
+    }
     c3_bis_tx_build_prog_desc(g_tx_prog_desc, (uint32_t)(uintptr_t)tx_frame_cbk,
-                              g_tx_node[1], g_tx_node[2], dur_hus, g_tx_token,
-                              g_tx_eng.cfg.act_id);
+                              g_tx_node[1], g_tx_node[2], dur_hus, g_tx_token, act_id);
     if (!c3_rt_sched_prog_push(g_tx_prog_desc)) {
+        tx_hygiene_clear_mmio(&g_tx_eng);
         g_tx_eng.fault = 1u;
+        if (g_tx_bench_active) {
+            g_tx_bench_done = true;
+        }
         (void)c3_rt_sched_remove(elt, 1u);
         return;
     }
     g_tx_in_flight = true;
+    if (!tx_arm_abort_timer(budget_us)) {
+        volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+        *rwble |= C3_BIS_TX_RFTEST_ABORT_BIT;
+        ++g_tx_eng.abort_writes;
+        g_tx_bench_abort_fired = true;
+        g_tx_eng.fault = 1u;
+    }
     ++g_tx_eng.subevents_started;
 }
 
@@ -443,6 +648,10 @@ static void TX_IRAM tx_evt_canceled_cbk(uintptr_t elt)
 {
     if (elt == (uintptr_t)g_tx_node) {
         ++g_tx_eng.subevents_skipped;
+        if (g_tx_bench_active) {
+            g_tx_bench_canceled = true;
+            g_tx_bench_done = true;
+        }
     }
 }
 
@@ -560,6 +769,14 @@ static esp_err_t on_big_create(uint8_t adv_handle,
 #endif
         return ESP_ERR_INVALID_ARG;
     }
+    if (!tx_timer_prepare()) {
+        g_tx_eng.active = false;
+        free_em_buffers();
+#if C3_CIS_RE_STANDALONE_STREAM
+        (void)c3_activity_guard_release_standalone();
+#endif
+        return ESP_ERR_NO_MEM;
+    }
 
     c3_rt_bis_tx_hooks_t hooks = {
         .is_node = tx_is_node,
@@ -580,6 +797,7 @@ static void on_big_terminate(void)
 {
     c3_per_adv_biginfo_disable();
     c3_rt_sched_set_bis_tx_hooks(NULL);
+    tx_timer_release();
     g_tx_eng.active = false;
     g_tx_in_flight = false;
     free_em_buffers();
@@ -653,65 +871,155 @@ void c3_bis_tx_driver_get_engine_snapshot(c3_bis_tx_engine_t *out)
     }
 }
 
-static bool run_single_tx_bench(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
-                                uint8_t tx_pwr_idx, uint8_t hdr0, uint32_t aa,
-                                uint32_t crc_init, bool whitening_on,
+bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
+                                uint8_t phy, uint8_t tx_pwr_idx, uint8_t hdr0,
+                                uint32_t aa, uint32_t crc_init, bool whitening_on,
+                                const uint8_t *payload, uint8_t payload_len,
+                                uint32_t abort_budget_us_override,
                                 c3_bis_tx_bench_result_t *out)
 {
-    if (!out || act_id >= 10u || channel_idx > 39u) {
+    if (!out || act_id >= 10u || channel_idx > 39u || phy > 1u ||
+        payload_len > C3_BIS_TX_MAX_PDU || (payload_len > 0u && !payload)) {
         return false;
     }
     memset(out, 0, sizeof(*out));
     out->gate_id = gate_id;
+
+    if (g_tx_eng.active || g_tx_bench_active || g_tx_in_flight) {
+        out->detail = 3u;
+        return false;
+    }
 
     uint16_t em_buf = tx_acl_buf_alloc(255u);
     if (!em_buf) {
         out->detail = 1u;
         return false;
     }
-    uint16_t cs_off = c3_bis_tx_cs_em_offset(act_id);
-    uint16_t td_off = c3_bis_tx_txdesc_em_offset(act_id);
-    uint16_t *cs = (uint16_t *)tx_em_map(cs_off);
-    uint16_t *td = (uint16_t *)tx_em_map(td_off);
-    uint8_t *buf = (uint8_t *)tx_em_map(em_buf);
-    if (!cs || !td || !buf) {
+    bool owns_timer = (g_tx_timer == NULL);
+    if (!tx_timer_prepare()) {
         tx_acl_buf_free(em_buf);
-        out->detail = 2u;
+        out->detail = 4u;
         return false;
     }
 
+    uint16_t td_off = c3_bis_tx_txdesc_em_offset(act_id);
+    memset(&g_tx_bench_cfg, 0, sizeof(g_tx_bench_cfg));
+    g_tx_bench_cfg.act_id = act_id;
+    g_tx_bench_cfg.phy = phy;
+    g_tx_bench_cfg.payload_len = payload_len;
+    g_tx_bench_cfg.whitening_on = whitening_on;
+    g_tx_bench_cfg.em_buf = em_buf;
+    g_tx_bench_cfg.abort_budget_us = abort_budget_us_override;
+    c3_bis_tx_build_cs(g_tx_bench_cfg.cs_image, phy, 0u, 0u, aa, crc_init,
+                       channel_idx, tx_pwr_idx, td_off);
+    c3_bis_tx_build_txdesc(g_tx_bench_cfg.txdesc_image, hdr0, payload_len, em_buf);
+    if (payload_len > 0u) {
+        memcpy(g_tx_bench_cfg.payload, payload, payload_len);
+    }
+
+    c3_rt_bis_tx_hooks_t hooks = {
+        .is_node = tx_is_node,
+        .verify_frame = tx_verify_frame,
+        .prepared_program = tx_prepared_program,
+    };
+    c3_rt_sched_set_bis_tx_hooks(&hooks);
+
+    uint32_t now_c = 0u, now_f = 0u;
+    c3_bt_probe_time_read(&now_c, &now_f);
+    uint32_t dur_hus = c3_bis_tx_airtime_hus(payload_len, phy) + 400u;
+    if (dur_hus < 1250u) {
+        dur_hus = 1250u;
+    }
+    memset(g_tx_node, 0, sizeof(g_tx_node));
+    g_tx_node[1] = (now_c + 16u) & TX_HS_MASK; /* ~5 ms lead */
+    g_tx_node[2] = 0u;
+    g_tx_node[4] = dur_hus;
+    *(uint16_t *)(&g_tx_node[5]) = 0x0000u; /* mode=0 (NO_ASAP), strict unmovable BIS timing */
+    ((uint8_t *)g_tx_node)[22] = C3_BIS_TX_DEFAULT_PRIO;
+    g_tx_node[6] = (uint32_t)(uintptr_t)tx_evt_start_cbk;
+    g_tx_node[8] = (uint32_t)(uintptr_t)tx_evt_canceled_cbk;
+
+    g_tx_token = (g_tx_token < TX_TOKEN_BASE) ? TX_TOKEN_BASE : g_tx_token;
+    g_tx_bench_done = false;
+    g_tx_bench_canceled = false;
+    g_tx_bench_abort_fired = false;
+    g_tx_bench_status = 0xffffffffu;
+    g_tx_bench_cs68 = 0u;
+    g_tx_bench_d4 = 0u;
+    g_tx_bench_txptr = 0u;
+    g_tx_bench_txphce = 0u;
+    g_tx_bench_rwble_armed = 0u;
+    g_tx_bench_rwble_after = 0u;
+    g_tx_bench_rftest_after = 0u;
+    g_tx_bench_active = true;
+
+    uint32_t ins_rc = c3_rt_sched_insert((uintptr_t)g_tx_node);
+    if (ins_rc != 0u) {
+        g_tx_bench_active = false;
+        c3_rt_sched_set_bis_tx_hooks(NULL);
+        if (owns_timer) tx_timer_release();
+        tx_acl_buf_free(em_buf);
+        out->detail = 0x100u | ins_rc;
+        return false;
+    }
+
+    bool timed_out = true;
+    for (unsigned i = 0u; i < 40u; ++i) {
+        if (g_tx_bench_done) {
+            timed_out = false;
+            break;
+        }
+        vTaskDelay(1);
+    }
+
+    if (timed_out) {
+        volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
+        *rwble |= C3_BIS_TX_RFTEST_ABORT_BIT;
+        vTaskDelay(pdMS_TO_TICKS(2));
+        (void)c3_rt_sched_remove((uintptr_t)g_tx_node, 0u);
+        tx_hygiene_clear_mmio(&g_tx_eng);
+    }
+
+    g_tx_bench_active = false;
+    g_tx_in_flight = false;
+    c3_rt_sched_set_bis_tx_hooks(NULL);
+    if (owns_timer) {
+        tx_timer_release();
+    }
+    tx_acl_buf_free(em_buf);
+
+    out->end_evt_fired = (!timed_out && !g_tx_bench_canceled && g_tx_bench_status != 4u);
+    out->abort_fired = g_tx_bench_abort_fired;
+    out->cs_pkt_count = g_tx_bench_cs68;
+    out->rftest_tx_stat = g_tx_bench_d4;
+    out->txptr_after = g_tx_bench_txptr;
+    out->txphce_after = g_tx_bench_txphce;
+    out->txdone_set = (g_tx_bench_txptr & C3_BIS_TX_TXDONE_BIT) != 0u;
+    out->rwblecntl_armed = g_tx_bench_rwble_armed;
+    out->rwblecntl_after = g_tx_bench_rwble_after;
+    out->rftestcntl_after = g_tx_bench_rftest_after;
+    out->detail = em_buf;
+    out->passed = out->end_evt_fired &&
+                  out->abort_fired &&
+                  out->cs_pkt_count == 1u &&
+                  out->rftest_tx_stat == 1u &&
+                  out->rftestcntl_after == 0u &&
+                  (out->rwblecntl_after & C3_BIS_TX_WHIT_DSB_BIT) == 0u;
+    return out->passed;
+}
+
+static bool run_single_tx_bench(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
+                                uint8_t tx_pwr_idx, uint8_t hdr0, uint32_t aa,
+                                uint32_t crc_init, bool whitening_on,
+                                c3_bis_tx_bench_result_t *out)
+{
     static const uint8_t pat[16] = {
         0xa1, 0xa2, 0xa3, 0xa4, 0x55, 0xaa, 0x0f, 0xf0,
         0x11, 0x22, 0x33, 0x44, 0x66, 0x77, 0x88, 0x99
     };
-    memcpy(buf, pat, sizeof(pat));
-
-    uint16_t cs_img[C3_BIS_TX_CS_WORDS];
-    uint16_t td_img[C3_BIS_TX_TXDESC_WORDS];
-    c3_bis_tx_build_cs(cs_img, 1u, 0u, 0u, aa, crc_init, channel_idx, tx_pwr_idx, td_off);
-    c3_bis_tx_build_txdesc(td_img, hdr0, sizeof(pat), em_buf);
-    memcpy(cs, cs_img, sizeof(cs_img));
-    memcpy(td, td_img, sizeof(td_img));
-
-    volatile uint32_t *rwble = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RWBLECNTL;
-    volatile uint32_t *rftest = (volatile uint32_t *)(uintptr_t)C3_BIS_TX_MMIO_RFTESTCNTL;
-    if (whitening_on) {
-        *rwble &= ~C3_BIS_TX_WHIT_DSB_BIT;
-    } else {
-        *rwble |= C3_BIS_TX_WHIT_DSB_BIT;
-    }
-    *rftest = 0u; /* INFINITETX=0, TXPLDSRC=0 */
-
-    out->txptr_after = td[0];
-    out->txphce_after = td[1];
-    out->cs_pkt_count = cs[34];
-    out->rwblecntl_after = *rwble;
-    out->rftestcntl_after = *rftest;
-    out->detail = em_buf;
-    /* NOTE: Actual radio submission requires an active ESP32-C3 v0.4 board;
-     * callers trigger the scheduled TX node via c3_rt_sched and inspect TXDONE. */
-    tx_acl_buf_free(em_buf);
-    return true;
+    return c3_bis_tx_bench_run_custom(gate_id, act_id, channel_idx, 1u, tx_pwr_idx,
+                                      hdr0, aa, crc_init, whitening_on,
+                                      pat, sizeof(pat), 0u, out);
 }
 
 bool c3_bis_tx_bench_gate1_single_shot(uint8_t act_id, uint8_t channel_idx,
@@ -813,6 +1121,19 @@ bool c3_bis_tx_bench_gate5_biginfo_acad(uint8_t per_adv_act_id,
                                         c3_bis_tx_bench_result_t *out)
 {
     (void)per_adv_act_id; (void)info; (void)first_big_anchor_hs;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
+                                uint8_t phy, uint8_t tx_pwr_idx, uint8_t header_byte0,
+                                uint32_t aa, uint32_t crc_init, bool whitening_on,
+                                const uint8_t *payload, uint8_t payload_len,
+                                uint32_t abort_budget_us_override,
+                                c3_bis_tx_bench_result_t *out)
+{
+    (void)gate_id; (void)act_id; (void)channel_idx; (void)phy; (void)tx_pwr_idx;
+    (void)header_byte0; (void)aa; (void)crc_init; (void)whitening_on;
+    (void)payload; (void)payload_len; (void)abort_budget_us_override;
     if (out) memset(out, 0, sizeof(*out));
     return false;
 }

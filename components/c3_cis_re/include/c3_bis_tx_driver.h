@@ -38,6 +38,11 @@
 #define C3_BIS_TX_WHIT_DSB_BIT      (1u << 14)
 #define C3_BIS_TX_RFTEST_ABORT_BIT  (1u << 26)
 #define C3_BIS_TX_MMIO_RFTESTCNTL   0x600310d0u
+#define C3_BIS_TX_MMIO_RFTESTTXSTAT 0x600310d4u
+#define C3_BIS_TX_RFTEST_TXPKTCNTEN (1u << 11)
+#define C3_BIS_TX_RFTEST_TXLENGTHSRC (1u << 14)
+#define C3_BIS_TX_RFTEST_INFINITETX (1u << 15)
+#define C3_BIS_TX_ABORT_MARGIN_US   45u
 
 #define C3_BIS_TX_TXDONE_BIT        0x8000u
 #define C3_BIS_TX_DEFAULT_PRIO      250u
@@ -81,7 +86,7 @@ typedef struct {
     uint16_t txdesc_image[C3_BIS_TX_TXDESC_WORDS];
     uint8_t payload[C3_BIS_TX_MAX_PDU];
     uint8_t copies_done;
-    uint8_t copies_txdone;
+    uint8_t copies_pkt_ok;
 } c3_bis_tx_bank_t;
 
 typedef struct {
@@ -90,7 +95,7 @@ typedef struct {
     uint32_t anchor_ts_us;
     uint32_t offset_us;
     bool empty_pdu;
-    bool txdone_ok;
+    bool pkt_ok;
 } c3_bis_tx_completion_t;
 
 typedef struct {
@@ -117,8 +122,12 @@ typedef struct {
     uint32_t subevents_started;
     uint32_t subevents_ended;
     uint32_t subevents_skipped;
-    uint32_t txdone_ok;
-    uint32_t txdone_missing;
+    uint32_t pkt_ok;
+    uint32_t pkt_missing;
+    uint32_t pkt_overrun;
+    uint32_t abort_writes;
+    uint16_t last_cs_pkt_count;
+    uint32_t last_rftest_tx_stat;
     uint32_t empty_pdus;
     uint32_t whit_dsb_cleared_cnt;
     uint32_t rftestcntl_cleared_cnt;
@@ -130,17 +139,23 @@ typedef struct {
     bool passed;
     bool txdone_set;
     bool end_evt_fired;
+    bool abort_fired;
     uint16_t cs_pkt_count;
+    uint32_t rftest_tx_stat;
     uint16_t txptr_after;
     uint16_t txphce_after;
+    uint32_t rwblecntl_armed;
     uint32_t rwblecntl_after;
     uint32_t rftestcntl_after;
+    uint32_t rw_tx_on_pulses;
+    uint32_t rw_tx_on_width_us;
     uint32_t detail;
 } c3_bis_tx_bench_result_t;
 
 /* Pure-C encoding and framing helpers (IRAM-safe). */
 uint8_t c3_bis_tx_pdu_header(uint8_t llid, uint8_t cssn, uint8_t cstf);
 uint32_t c3_bis_tx_airtime_hus(uint8_t payload_len, uint8_t phy);
+uint32_t c3_bis_tx_abort_budget_us(uint8_t payload_len, uint8_t phy);
 uint16_t c3_bis_tx_txdesc_em_offset(uint8_t act_id);
 uint16_t c3_bis_tx_cs_em_offset(uint8_t act_id);
 
@@ -189,7 +204,8 @@ bool c3_bis_tx_engine_on_end(c3_bis_tx_engine_t *eng,
                              uint8_t bank_idx,
                              uint8_t bis_idx,
                              uint8_t copy_idx,
-                             uint16_t txptr_after,
+                             uint16_t cs_pkt_count,
+                             uint32_t rftest_tx_stat,
                              bool emit_completion);
 
 void c3_bis_tx_engine_on_skip(c3_bis_tx_engine_t *eng,
@@ -225,3 +241,9 @@ bool c3_bis_tx_bench_gate5_biginfo_acad(uint8_t per_adv_act_id,
                                         const c3_biginfo_t *info,
                                         uint32_t first_big_anchor_hs,
                                         c3_bis_tx_bench_result_t *out);
+bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel_idx,
+                                uint8_t phy, uint8_t tx_pwr_idx, uint8_t header_byte0,
+                                uint32_t aa, uint32_t crc_init, bool whitening_on,
+                                const uint8_t *payload, uint8_t payload_len,
+                                uint32_t abort_budget_us_override,
+                                c3_bis_tx_bench_result_t *out);

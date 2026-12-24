@@ -103,6 +103,13 @@ extern uint8_t *lld_scan_env;
 extern void r_lld_adv_evt_canceled_cbk_hack(void), r_lld_con_evt_start_cbk_eco(void);
 extern void r_lld_con_evt_canceled_cbk_eco(void), r_lld_con_frm_cbk(void);
 extern void r_lld_scan_evt_start_cbk_eco(void);
+extern void r_sch_prog_push(void);
+#if defined(C3_CIS_RE_SCH_PROG_PUSH_WRAPPED) && C3_CIS_RE_SCH_PROG_PUSH_WRAPPED
+extern void __real_r_sch_prog_push(void);
+#define RT_REAL_PROG_PUSH_ADDR ((uintptr_t)__real_r_sch_prog_push)
+#else
+#define RT_REAL_PROG_PUSH_ADDR ((uintptr_t)r_sch_prog_push)
+#endif
 
 static bool rt_v3_baseline(const uint32_t *table)
 {
@@ -124,7 +131,8 @@ static bool rt_v3_baseline(const uint32_t *table)
         table[0x3e8 / 4] == 0x40001260u && table[0x3f0 / 4] == 0x40001268u &&
         table[0x144 / 4] == 0x400012d4u && table[0x140 / 4] == 0x400012d0u &&
         table[0x148 / 4] == 0x400012d8u &&
-        table[0x6c8 / 4] == 0x40001540u;
+        table[0x6c8 / 4] == (uintptr_t)r_sch_prog_push &&
+        RT_REAL_PROG_PUSH_ADDR == 0x40001540u;
 }
 
 static bool RT_IRAM rt_dram(uintptr_t node, size_t bytes)
@@ -1690,11 +1698,12 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
     __asm__ volatile("call r_emi_get_mem_addr_by_offset" : "+r"(em_a0)
                      : : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
                          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    const uintptr_t em_base = em_a0;
 
     bool ok = stock && !(stock & 3u) &&
         esp_ptr_in_dram((const void *)stock) &&
         rt_v3_baseline((const uint32_t *)stock) &&
-        em_a0 && !(em_a0 & 1u) && esp_ptr_in_dram((const void *)em_a0) &&
+        em_base && !(em_base & 1u) && esp_ptr_in_dram((const void *)em_base) &&
         btdm_power_state_active() && idle_hardware();
 
     if (ok) {
@@ -1709,8 +1718,8 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
         start_dispatch_depth = 0u;
         memcpy(g_rt_sched.table, (const void *)stock, sizeof g_rt_sched.table);
         g_rt_sched.stock_table = stock;
-        g_rt_sched.stock_prog_push = ((const uint32_t *)stock)[0x6c8u / 4u];
-        g_rt_sched.em_base = em_a0;
+        g_rt_sched.stock_prog_push = RT_REAL_PROG_PUSH_ADDR;
+        g_rt_sched.em_base = em_base;
         g_rt_sched.prog_delay = delay;
         g_rt_sched.finish_begin = finish_begin;
         g_rt_sched.finish_end = finish_end;

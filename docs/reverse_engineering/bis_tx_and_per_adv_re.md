@@ -53,9 +53,9 @@ Allocated via `MOD+0x120` (`r_ke_malloc(44, 0)`) and stored at `0x3fcdffa4`.
      - `[11]` `TXPKTCNTEN` (RW, **CONFIRMED**): enables `CS[0]+68` TX counter (`cs68=7` vs `0` in 5 ms).
      - `[12]` `TXPLDSRC` (RW, **CONFIRMED**): `0` = EM buffer (`TXDATAPTR`), `1` = HW PRBS.
      - `[13]` `PRBSTYPE` (RW, **CONFIRMED**): `0` = PRBS9, `1` = PRBS15.
-     - `[14]` `TXLENGTHSRC` (RW, **CONFIRMED**): `0` = 8-bit `TXDESC` length, `1` = 9-bit `RFTESTCNTL.TXLENGTH`. *(Observed quirk: `TXLENGTHSRC=1` with `TXLENGTH ∈ {200, 400, 511}` emitted exactly 1 packet `cs68=1` and stopped, whereas `TXLENGTH=0` repeated every `625 µs`; `ENDEVTINT` still required `RFTEST_ABORT`. See [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md) for the `625 µs` slot-pacing hypothesis and BIS Broadcaster implication.)*
+     - `[14]` `TXLENGTHSRC` (RW, **CONFIRMED**): `0` = 8-bit `TXDESC` length, `1` = 9-bit `RFTESTCNTL.TXLENGTH`. *(Silicon-confirmed `625 µs` slot-overrun cutoff on 2M PHY: `TXLENGTH <= 115` (`<=604 µs`) repeats every `625 µs` with `cs68=7`/`d4=7`; `TXLENGTH >= 118` (`>=616 µs`) emits 1 packet with `cs68=1`/`d4=1`. `ENDEVTINT` still requires `RFTEST_ABORT`.)*
      - `[15]` `INFINITETX` (RW, **CONFIRMED**): `1` = uninterrupted continuous TX burst (`RW_TX_ON` HIGH `4,186 µs` in 5 ms window and `9,186 µs` in 10 ms window with zero gaps, works with `TXPLDSRC=0/1` and `TXLENGTHSRC=0/1`).
-     - `[25:24]` *(present in `0xffffffff -> 0x8b00f9ff` readback; **HYPOTHESIS (from onsemi RSL15 `BB_RFTESTCNTL`)**: `PERCOUNT_MODE[1:0]` — untested on C3)*.
+     - `[25:24]` `PERCOUNT_MODE[1:0]` (RW, **CONFIRMED** on C3 v0.4 `2026-12-23`): `0` = good packets, `1` = AA/sync misses (`~6,870/s`), `2` = CRC errors, `3` = combined RX errors (`0x600310d4`/`0x600310d8` also confirmed live mirroring `CS+68`/`CS+74`).
      - `[27]` `RXPKTCNTEN` (RW, **CONFIRMED**): enables `CS[0]+74` RX counter (`rxint=16/cs74=16` vs `rxint=16/cs74=0`).
      - `[31]` `INFINITERX` (RW, **CONFIRMED**): changes `FORMAT=29` RX termination to single continuous capture (`rxint=1/rxdesc=1` over 200 ms vs `rxint=16/rxdesc=16` when `0`).
 3. **Zero TX counters (`0x4002a4b2..0x4002a4dc`):**
@@ -226,11 +226,11 @@ ESP32-C3 can reuse **stock NimBLE / ESP-IDF Extended + Periodic Advertising** (`
 | `lld_per_adv_env` (96 B) & `EM 0x2000 + act_id * 75` | **CONFIRMED** | ROM `0x400221fc..0x40023d70` |
 | `r_lld_per_adv_evt_start_chm_upd` (`IP+0x798`) unpatched & runs every event before `sch_prog_push` | **CONFIRMED** | `arch_main.o` + ROM `0x40022d88` |
 | `TXAEHEADER` 63 B cap & `TXADVLEN` update contract | **CONFIRMED** | ROM `0x40022b0c..0x40022bb6` |
-| `FORMAT = 28` single-packet termination with `INFINITETX = 0` | **CONFIRMED** (does NOT auto-stop) | On C3 v0.4 (`2026-12-23`), `TXLENGTHSRC=0` repeats every `625 µs` regardless of `bit 11` (`cs68=7` vs `0`), `txint=0`, and `txdone=0` (`txptr=0x0000`). Requires timed `RFTEST_ABORT` (`0x60031000 \|= 0x04000000`). *(Note: `TXLENGTHSRC=1` with `TXLENGTH ∈ {200, 400, 511}` stopped after 1 packet `cs68=1`, still requiring `RFTEST_ABORT` for `ENDEVTINT`.)* |
-| `FORMAT = 28` header byte 0 bits `[7:4]` (`CSSN`/`CSTF`) unmodified on air | **UNKNOWN** | Bench Gate #2 |
-| `FORMAT = 28` whitening works with `WHIT_DSB = 0` and custom AA/CRCInit | **UNKNOWN** | Bench Gate #3 |
-| `FORMAT = 28` supports non-zero `act_id` + `TXDESC[act_id * 9]` | **UNKNOWN** | Bench Gate #4 |
-| Live `AUX_SYNC_IND` with stamped `BIGInfo` ACAD accepted by BLE 5.2+ scanner | **LIKELY** | Bench Gate #5 |
+| `FORMAT = 28` single-packet termination via timed `RFTEST_ABORT` | **CONFIRMED** | On C3 v0.4 (`2026-12-24`), `c3_bis_tx_abort_budget_us(len, 1)` (`air_us + 45 µs`) emitted exactly 1 untruncated `RW_TX_ON` pulse for `len ∈ {0, 16, 60, 100, 120}` (`145/209/391/545/625 µs` vs `144/208/384/544/624 µs` expected), `CS[act_id]+68 == 1`, `RFTESTTXSTAT (0x600310d4) == 1`, `txdone == 0`, `txptr == 0x0000`, `fault == 0`. |
+| `FORMAT = 28` header byte 0 bits `[7:4]` (`CSSN`/`CSTF`) unmodified on air | **LIKELY** (on-chip **CONFIRMED**, OTA pending) | `txphce` preserved `0x1005/0x1021/0x103d` on C3 v0.4 (`2026-12-24`, `cs68=1, d4=1, pw=209 µs`); OTA verification awaits a 2nd BLE 5.2+ receiver/sniffer. |
+| `FORMAT = 28` whitening works with `WHIT_DSB = 0` and custom AA/CRCInit | **LIKELY** (on-chip **CONFIRMED**, OTA pending) | `rw_arm=0x0010070f`, `rw_aft=0x0010070f`, `cs68=1`, `d4=1`, `pw=209 µs` on C3 v0.4 (`2026-12-24`); OTA CRC24 lock verification awaits a 2nd BLE 5.2+ receiver/sniffer. |
+| `FORMAT = 28` supports non-zero `act_id` + `TXDESC[act_id * 9]` | **CONFIRMED** | `10/10` single-shot TX on `act_id = 7` passed alongside live NimBLE ExtAdv + PerAdv (`act_id = 1`) on C3 v0.4 (`2026-12-24`), leaving `CS[0]`/`TXDESC[0]` untouched (`cs0_fmt=1030`, `cs0_cs68=1`, `td0_hdr=0x0727`) with `ends=21->42`, `adv=6->13`, `per_adv=6->11`, `fault=0`. |
+| Live `AUX_SYNC_IND` with stamped `BIGInfo` ACAD accepted by BLE 5.2+ scanner | **LIKELY** (on-chip EM stamping **CONFIRMED**, OTA pending) | `IP+0x798` hook (`0x40001b7c`) stamped `24` consecutive events (`sk=0/0/0`, `td6=0x4025`, `td2=0x2e27`, `td12=0x204b`, idempotent `dur=928`, `cs32=2`), `c3_biginfo_decode()` returned `C3_BIGINFO_OK` (`pcnt=129..329`, `+10`/event), clean uninstall restored `0x40001b7c`, `fault=0`. OTA scanner decode awaits a 2nd BLE 5.2+ receiver/sniffer. |
 
 ### Minimal Silicon Bench Gate (Next Hardware Step)
 

@@ -252,7 +252,8 @@ static void PA_IRAM per_adv_chm_upd_hook(uint8_t *env)
         return;
     }
     uint16_t ext_hdr_em = txdesc[6];
-    if (!ext_hdr_em) {
+    bool fill_ptr = (ext_hdr_em == 0u);
+    if (fill_ptr) {
         ext_hdr_em = (uint16_t)(C3_PER_ADV_EXT_HDR_EM_BASE +
                                 (uint16_t)act_id * C3_PER_ADV_EXT_HDR_EM_STRIDE);
     }
@@ -260,7 +261,10 @@ static void PA_IRAM per_adv_chm_upd_hook(uint8_t *env)
     if (!ext_hdr_buf) {
         return;
     }
-    (void)c3_per_adv_biginfo_stamp(&g_pa_state, env, txdesc, cs, ext_hdr_buf);
+    if (c3_per_adv_biginfo_stamp(&g_pa_state, env, txdesc, cs, ext_hdr_buf) == C3_PA_STAMP_OK &&
+        fill_ptr) {
+        txdesc[6] = ext_hdr_em;
+    }
 }
 
 bool c3_per_adv_biginfo_install(void)

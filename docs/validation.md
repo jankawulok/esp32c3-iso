@@ -1,5 +1,45 @@
 # Packaging validation
 
+## BIS Broadcaster Phase 1 Silicon Gates #1–#5 (`FORMAT=28` timed abort + `BIGInfo` ACAD) (2026-12-24)
+
+- **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `prog_delay=3`). Standalone bench built in `/tmp/c3_bis_tx_gates` (deleted after capture; `C3_CIS_RE_NATIVE_PAYLOAD_ONLY=ON`, `C3_CIS_RE_RT_SCHED=ON`, `C3_CIS_RE_BIS_BROADCASTER_RF=ON`, `CONFIG_BT_CTRL_MODEM_SLEEP=n`, `CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n`), binary `0x837c0` B (`49%` free), ELF SHA-256 `c8111418233f54e20a0afd4c15c0d6f2a0247b99029a25becce46fab85847899`. Direct scheduler audit PASS (`{'app': 2, 'rom': 39}`, `unapproved_app_transfers: []`, `rom_ip_0x860_loads: []`).
+- **Two `c3_rt_sched` fixes uncovered during bring-up**:
+  1. `r_sch_prog_push` wrap baseline: under `-Wl,--wrap=r_sch_prog_push`, `r_ip_funcs_p[0x6c8 / 4]` relocates to `__wrap_r_sch_prog_push` (`0x40382ebe`). Added `C3_CIS_RE_SCH_PROG_PUSH_WRAPPED` in `CMakeLists.txt` and pinned `table[0x6c8 / 4] == (uintptr_t)r_sch_prog_push` plus `RT_REAL_PROG_PUSH_ADDR == 0x40001540u` so `stock_prog_push` always invokes the unwrapped ROM entry (`0x40001540u`) without recursion.
+  2. `-Og` register-pinned `em_a0` clobber: in `c3_rt_sched_activate()`, GCC kept `register uintptr_t em_a0 __asm__("a0")` live across `rt_v3_baseline()`, clobbering `em_a0` with return value `1` (failing `!(em_a0 & 1u)`). Copied `em_a0` into `const uintptr_t em_base = em_a0;` immediately after `r_emi_get_mem_addr_by_offset`.
+- **Gate #1 — Single-shot `FORMAT=28` TX & `RFTEST_ABORT` (`C3_BIS_TX_ABORT_MARGIN_US = 45`, 2M PHY, ch 22, `RW_TX_ON` GPIO2 capture)**:
+  - Calibration (`G1A`): `len=16` (`bgt=450 µs`) -> `pw=209 µs` (`exp=208 µs`); `len=100` (`bgt=580 µs`) -> `pw=545 µs` (`exp=544 µs`), both `pulses=1, cs68=1, d4=1, txdone=0, txptr=0x0000`.
+  - Sweep (`G1B`, `c3_bis_tx_abort_budget_us(len, 1)`):
+    - `len=0` (`bgt=89 µs`): `pass=1, pulses=1, pw=145 µs (exp=144 µs), cs68=1, d4=1, fault=0, prog=0`
+    - `len=16` (`bgt=153 µs`): `pass=1, pulses=1, pw=209 µs (exp=208 µs), cs68=1, d4=1, fault=0, prog=0`
+    - `len=60` (`bgt=329 µs`): `pass=1, pulses=1, pw=391 µs (exp=384 µs), cs68=1, d4=1, fault=0, prog=0`
+    - `len=100` (`bgt=489 µs`): `pass=1, pulses=1, pw=545 µs (exp=544 µs), cs68=1, d4=1, fault=0, prog=0`
+    - `len=120` (`bgt=569 µs`): `pass=1, pulses=1, pw=625 µs (exp=624 µs), cs68=1, d4=1, fault=0, prog=0`
+  - Confirms `txdone=0`/`txptr=0x0000` on every shot, `rw_aft=0x0010070f` (`WHIT_DSB=0`), `rf_aft=0x00000000`, and `CS[act_id]+68 == 1 && RFTESTTXSTAT (0x600310d4) == 1` is the exact single-shot completion criterion.
+- **Gate #2 — Header byte 0 vectors (`0x05`, `0x21`, `0x3D`, 2M PHY, ch 22)**: `3/3` PASS on-chip (`txphce=0x1005/0x1021/0x103d`, `pulses=1`, `pw=209 µs`, `cs68=1`, `d4=1`, `fault=0`). *On-air bits `[7:4]` passthrough awaits a 2nd BLE 5.2+ receiver/sniffer.*
+- **Gate #3 — Whitening (`WHIT_DSB=0`) + custom BIS AA (`0x9cbda9ae`) / CRCInit (`0x5a3c01`)**: PASS on-chip (`rw_arm=0x0010070f`, `rw_aft=0x0010070f`, `rf_aft=0x00000000`, `pulses=1`, `pw=209 µs`, `cs68=1`, `d4=1`, `fault=0`). *On-air CRC24 lock verification awaits a 2nd BLE 5.2+ receiver/sniffer.*
+- **Gate #4 — Non-zero `act_id = 7` isolation alongside live NimBLE ExtAdv + PerAdv (`act_id=1`)**: `10/10` shots returned `pass=1, end=1, abrt=1, cs68=1, d4=1, fault=0, prog=0`; `CS[0]` and `TXDESC[0]` stayed untouched (`cs0_fmt=1030->1030`, `cs0_cs68=1->1`, `td0_hdr=0x0727->0x0727`), while ExtAdv + PerAdv advanced cleanly (`ends=21->42`, `adv=6->13`, `per_adv=6->11`, `fault=0`). Note: the bench's strict `pulses == 1` software count printed `7/10` because global `RW_TX_ON` also captured concurrent ExtAdv/PerAdv pulses during the 5 ms window (e.g., `S1: pulses=2`, `S6: pulses=5`, `S8: pulses=2`).
+- **Gate #5 — Live `BIGInfo` ACAD hook (`IP+0x798`) on stock NimBLE PerAdv (`act_id=1`, `phy=1, b89=1, b90=2, b91=8`)**:
+  - `ip798_pre=0x40001b7c -> ip798_now=0x4038af14 -> ip798_post=0x40001b7c` (`install=1, uninstall=1, fault=0`).
+  - Across `24` consecutive periodic events (`evt=14..34`): `inj=24, sk_h=0, sk_a=0, sk_o=0`, `td12=0x204b` (`0x2000 + 75`), `td6=0x4025` (`TXAELENGTH=37`), `td2=0x2e27` (`TXADVLEN=46`), idempotent `dur=928` HUS / `cs32=2` slots (zero drift).
+  - `c3_biginfo_decode()` on live EM bytes returned `C3_BIGINFO_OK` (`ad=22,2c`, `seed=0x9cbda9ae`, `crc=0x5a3c`, `intv=8`, `bis=1`, `off=218, u=0`, `pcnt=129, 169, 209, 249, 289, 329` — exact `+10`/event). *Over-the-air scanner decode awaits a 2nd BLE 5.2+ receiver/sniffer.*
+
+## CEVA cross-reference silicon probes (`TXLENGTH` cutoff, `PERCOUNT_MODE`, `BLE_DIAGCNTL` sweep) (2026-12-23)
+
+- **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:ea`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `prog_delay=3`). Standalone probe built in `/tmp/c3_ceva_probes` (deleted after capture; zero tracked C/Kconfig files modified), ELF SHA-256 `cba808758ef89b8e5a46d41188734e91163f0969ffbeeb6b4362dc833e75da68`.
+- **Probe 0 — Idle readbacks**: `DIAGCNTL (0x60031050)` = `0x00000000` (RW mask `0xffffffff`); `DIAGCNTL2 (0x60031058)` = `0x00000000` (RW mask `0xffffffff`); `DIAGSTAT (0x54)` / `DIAGCNTL3 (0x5c)` / `RFTESTTXSTAT (0xd4)` / `RFTESTRXSTAT (0xd8)` = `0x00000000`.
+- **Probe 1 — `TXLENGTHSRC=1` `625 µs` cutoff (`FORMAT=28`, 2M PHY, ch 22, 5 ms)**:
+  - `TXLENGTH = 0, 32, 60, 100, 110, 115` (`pw = 144, 272, 384, 544, 584, 604 µs`): `pulses=7`, `per=625 µs`, `cs68=7`, `d4=6..7/7`.
+  - `TXLENGTH = 118, 120, 122, 125, 130, 150, 200` (`pw = 616, 624, 632, 644, 664, 744, 944 µs`): `pulses=1`, `per=0 µs`, `cs68=1`, `d4=1/1`.
+  - Confirms `cs68=1` is a `625 µs` slot-overrun effect (not single-shot mode) and `0x600310d4` (`RFTESTTXSTAT`) mirrors `CS[0]+68`.
+- **Probe 2 — `RFTESTCNTL[25:24]` (`PERCOUNT_MODE`) & `0x600310d8` (`RFTESTRXSTAT`) (`FORMAT=29`, ch 37 1M)**:
+  - `mode=0` (good packets): ambient `ok=5, crc=2 -> cs74=5, d8=5/5`; forced CRC `ok=0, crc=3 -> cs74=0, d8=0/0`; dummy AA `-> cs74=0, d8=0/0`.
+  - `mode=1` (AA/sync misses): ambient `cs74=2738, d8=ab1/ab2`; forced CRC `cs74=2711, d8=a96/a97`; dummy AA `cs74=1374, d8=55d/55e`.
+  - `mode=2` (CRC errors): ambient `ok=8, crc=2 -> cs74=2, d8=2/2`; forced CRC `ok=0, crc=5 -> cs74=5, d8=5/5`; dummy AA `-> cs74=0, d8=0/0`.
+  - `mode=3` (all RX errors): ambient `cs74=2749, d8=abc/abd`; forced CRC `cs74=2665, d8=a68/a69`; dummy AA `cs74=1374, d8=55d/55e`.
+  - Confirms RSL15 `PERCOUNT_MODE[1:0]` semantics and live `0x600310d8` mirroring `CS[0]+74`.
+- **Probe 3A — Direct RX GPIO Matrix signals**: Pre-sync `2M ch22` (`2 ms`) showed `DATA_EN(105)=0`, `DATA(106)=0`, `CLK_GPIO(121)=0`, `SYNCFOUND(102)=0` (`RW_RX_ON` high `70%`). Ambient `1M ch37` (`150 ms`, `rxint=4, desc=5, ok=3`) showed `CLK_GPIO(121)=3552` edges (`~11 kHz`) with `DATA_EN=0`, `DATA=0`, `SYNCFOUND=0`.
+- **Probe 3B — `BLE_DIAGCNTL` `0x00..0x3F` bank sweep (`BLE_DIAGSTAT[7:0]`)**: `41/64` active banks in both RX & TX (`GPIO_LC_DIAG0..2` stayed `0`). High-rate toggling banks: **`0x3f`** (RX-only, `tog=0x3f`, `e=[320,308,276,254,76,76,0,0]` in `709` samples; static `0x9b` in TX), **`0x04`** (RX & TX binary dividers `tog=0x6f`), **`0x07`** (`tog=0x08`/`0x18`), **`0x08`/`0x34`** (`tog=0x08`), and TX-only **`0x12`** (`tog=0xf0`), **`0x25`** (`tog=0x30`), **`0x35`** (`tog=0x1c`). `0x00..0x03`, `0x15`, `0x28` were static control snapshots.
+
 ## `RFTESTCNTL` (`0x600310d0`) silicon verification (2026-12-23)
 
 - **Target & probe provenance**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, BT MAC `3c:84:27:af:3d:ea`, controller `[51d9dfd]`, `phy_version 1235,8bd8c6fc`, `prog_delay=3`). Standalone probe built in `/tmp/c3_rftestcntl_probe` (deleted after capture; zero tracked C/Kconfig files modified), ELF SHA-256 `1e5b0761001c3837d487a6e28c9a2f72718eb2a4f9962deecd61185e06dc362a`.

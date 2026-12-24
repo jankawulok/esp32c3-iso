@@ -189,6 +189,7 @@ if(CONFIG_C3_CIS_RE_KERNEL_DISPATCH_WRAP_PROBE OR
         "-Wl,--wrap=ble_con_funcs_reset")
 endif()
 
+set(_c3_wrap_sch_prog_push OFF)
 if(CONFIG_C3_CIS_RE_ACL_TRACE)
     target_link_libraries(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=r_lld_con_evt_start_cbk_eco"
@@ -213,6 +214,7 @@ if(CONFIG_C3_CIS_RE_ACL_TRACE)
     if(CONFIG_C3_CIS_RE_PROGRAM_TRACE AND NOT C3_CIS_RE_LEAN_BUILD)
         target_link_libraries(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=r_sch_prog_push")
+        set(_c3_wrap_sch_prog_push ON)
     endif()
 endif()
 
@@ -226,6 +228,7 @@ if(CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE)
         target_link_libraries(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=r_lld_sync_trunc_ind" "-Wl,--wrap=r_lld_calc_aux_rx"
             "-Wl,--wrap=r_lld_sync_process_pkt_rx_pkt_check" "-Wl,--wrap=r_sch_prog_push")
+        set(_c3_wrap_sch_prog_push ON)
     endif()
 endif()
 
@@ -393,7 +396,10 @@ endif()
 if(CONFIG_C3_CIS_RE_RX_BOUND_END_PROBE AND NOT C3_CIS_RE_LEAN_BUILD)
     target_link_libraries(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=r_sch_prog_push")
+    set(_c3_wrap_sch_prog_push ON)
 endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    C3_CIS_RE_SCH_PROG_PUSH_WRAPPED=$<BOOL:${_c3_wrap_sch_prog_push}>)
 
 if(CONFIG_C3_CIS_RE_PERIODIC_SYNC_TRACE AND CONFIG_C3_CIS_RE_DTM_DESCRIPTOR_PROBE
    AND NOT CONFIG_C3_CIS_RE_BIS_LIVE_RX_TEST)
