@@ -138,6 +138,9 @@ typedef struct {
     uint32_t empty_pdus;
     uint32_t whit_dsb_cleared_cnt;
     uint32_t rftestcntl_cleared_cnt;
+    int32_t min_lead_hus[C3_BIS_TX_MAX_BIS][C3_BIS_TX_MAX_SUBEVENTS];
+    uint32_t late_push[C3_BIS_TX_MAX_BIS][C3_BIS_TX_MAX_SUBEVENTS];
+    uint32_t deferred_cnt[C3_BIS_TX_MAX_BIS][C3_BIS_TX_MAX_SUBEVENTS];
     uint32_t fault;
 } c3_bis_tx_engine_t;
 

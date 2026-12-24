@@ -1,5 +1,28 @@
 # Packaging validation
 
+## Live Two-Board C3-to-C3 Auracast 2-BIS Stereo `1 kHz` LC3 Audio (`FORMAT=2`, 2026-12-24)
+
+- **Hardware**: Board 2 `/dev/cu.usbmodem13401` (Broadcaster, ESP32-C3 v0.4, MAC `8c:d0:b2:a9:52:34` / BT `8c:d0:b2:a9:52:36`) -> Board 1 `/dev/cu.usbmodem13201` (Receiver `examples/bis_player`, ESP32-C3 v0.4, MAC `3c:84:27:af:3d:e8`), controller `[51d9dfd]`, ESP-IDF `v6.1-dirty`. Both boards left running live after capture.
+- **ELFs**:
+  - Broadcaster (`tx_bis`, temp `/tmp/c3_bis_ota/tx_bis`, deleted after capture): `33dca7ec6e1f35a57a7d5df41e7f35ca7f1bb366daac9dbf3e57f44014eb898e` (`0x9cbf0` B, `39%` free).
+  - Receiver (`examples/bis_player -DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_CIS_RE_FIRST_BROADCAST=OFF -DC3_CIS_RE_BROADCAST_ID=4404034`): `139d4a9871789735ec29bce9988fa0c63035106a2655131d291aa618b29e994a` (`0x94540` B, `42%` free).
+- **Fixes verified in `components/c3_cis_re/c3_bis_tx_driver.c`, `c3_acl_controller_rx.c`, `c3_acl_controller_preflight.c` & broadcaster setup**:
+  - **Activation order**: `c3_rt_sched_activate()` must precede `ble_gap_ext_adv_start()`; otherwise `g_rt_sched.table[]` is zeroed, `rt_family()` returns `C3_RT_UNKNOWN`, and `r_lld_adv_start_schedule_asap()` hits `BLE assert lld_adv.c 2773`.
+  - **Coprime advertising intervals**: `ExtAdv` `63.75 ms` (`itvl=102`) and `PerAdv` `33.75 ms` (`itvl=27`) prevent phase-locking to the `10.0 ms` BIS period (`inj=1` -> `inj=222` in 1-BIS, `inj=149` in 2-BIS @ `1000/3000 µs`, `inj=56` in `15 s` @ `1100/3300 µs`).
+  - **2-BIS TX timing + 1-slot ISR-chain deferral (`g_tx_deferred_elt`)**: `1600/4800 µs` left only `1.356 ms` for `PerAdv` (`inj=0, sk=496`); `1000/3000 µs` and `1150/3450 µs` without deferral tripped `ef=0x31` (`g_tx_in_flight == true` because `rwip_prog_delay=3` HS fires `tx_evt_start_cbk` `937.5 µs` early). Adding 1-slot `g_tx_deferred_elt` chaining in `tx_frame_cbk()` with `sub_interval_us = 1100u, bis_spacing_us = 3300u`, `tx_pwr_idx = 8u` (`0 dBm`), and `min_lead_hus`/`late_push`/`deferred_cnt` telemetry gave zero skips, zero late pushes, and zero faults. Wider `1250/3750 µs` (`inj=7`) and `1400/4200 µs` (`inj=0`) starved `PerAdv` `BIGInfo` injection under `RT_BIS_NATIVE_GUARD_HUS=1400` + `RT_BIS_OPP_GUARD_HUS=2600`.
+  - **Receiver recovery & 3+3 copy tuning**:
+    - `c3_acl_controller_rx.c`: added dynamic `rmt_rec_rx_deadline_us()` (`clamp((11 + expected_wire_bytes()) * 4 + 86, 250, 580)` -> `530 µs` for 100 B, keeping 120 B at `580 µs`), lowered `lead_ok` floor from `440` to `390 HUS` (`195 µs`, `+40 HUS` above native `350 HUS` push floor), and added `c3_acl_controller_rx_get_rmt_rec_stats()` / `c3_acl_controller_rx_get_isr_chain_late()`.
+    - `c3_acl_controller_preflight.c`: gated `adv_overlap` 4-slice downgrade on `span6 > 15000 HUS` so `1100/3300 µs` (`span6 = 12900 HUS`) retains full 3+3 copies instead of downgrading BIS 2 to 1 copy.
+- **Broadcaster receipts (`13401`, 2-BIS stereo `0x433342`, 48 kHz / 10 ms / 100 B LC3 `1 kHz` sine, `LC3_1KHZ_READY len=100 head=fb 52 b0 22 LC3_1KHZ_DIFF_8_9=0`)**:
+  - Initial `1000/3000 µs, pwr=0` (`33dca7ec...`, `20 s`): `ok=12000/12000 sk=0 abrt=0 ef=0 sf=0 inj=149 sk_chm=0 sk_adv=0 sk_off=0`.
+  - Tuned `1100/3300 µs, pwr=8` (`bb9ff094d...`, `15.7 s`): `TX_LIVE seq=1503/1503 ev=3002 st=9000 end=8999 sk=0 ok=8999 miss=0 ovr=0 empty=4 abrt=0 ef=0 sf=0 inj=56 sk_chm=0 sk_adv=0 sk_off=0`, `TX_LEAD b0=[1831/870/870] b1=[867/870/869] late=[0/0/0|0/0/0] def=[0/1500/1500|1500/1500/1500]`.
+  - *(Intermediate 1-BIS `1600/4800 µs` run `fc7ee76f...`: `ok=6000/6000 sk=0 abrt=0 ef=0 sf=0 inj=222 sk_chm=0 sk_adv=0 sk_off=0`. Earlier `FORMAT=2` 1-BIS `100 B` bench soak `e1395fa2...` with `tx_bis` `inj=1`: `ok=5999/5999 sk=0 abrt=0 ef=0 sf=0`.)*
+- **Receiver receipts (`13201`, `bis_player` continuous flat-RT, `41 B` 2-BIS stereo BASE, `hw_u=0 sw_u=0`, `0` restarts, `fault=0`)**:
+  - `1000/3000 µs, pwr=0` (`139d4a98...`): locked in `2.1 s`, `150` `PLC_BURST` warnings in `18.4 s` (`8.1/s`).
+  - `1100/3300 µs, pwr=8`, `580 µs` deadline / `440 HUS` / 4-slice `adv_overlap`: `b0=1500/1481/0/17/1/18`, `b1=1385/1341/0/41/3/44` (`c2=0` dead — 100% of copy-0 misses skipped copy 1 late; `115` single-copy downgrades on `b1`), `chain_late=1`, `8` `PLC_BURST`s in `15 s` (`0.53/s`).
+  - `1100/3300 µs, pwr=8`, `500 µs` deadline / `440 HUS` / 4-slice `adv_overlap`: `b0=1500/1399/91/8/2/8`, `b1=1386/1345/23/18/0/18`, `chain_late=0`, `4` `PLC_BURST`s in `15 s` (`0.27/s`).
+  - **`1100/3300 µs, pwr=8`, `530 µs` deadline / `390 HUS` / `span6<=15000` 6-slice**: `b0=1499/1425/54/19/0/15`, `b1=1498/1457/7/33/1/34`, `chain_late=0`, **`1` `PLC_BURST` in first `15 s` (`0.067/s`)** and `3` more in `15..18.5 s` (`2` `ch=0/1 late=0/1`, `1` `ch=1/0 late=0/0`). **Note**: occasional single-frame dropouts are still audible and not yet completely eliminated (remaining asymmetry: `b1` `late=34` vs `b0` `late=15`).
+
 ## `BLE_DIAGSTAT bank=0x3f` 3-Bit Waveform Decode & `F25`/`F127` Mode B Test (2026-12-24)
 
 - **Hardware**: Board 2 `/dev/cu.usbmodem13401` (TX ELF `cdc261fcb2060417ba631e67e6a5b38695540ec3fc6acca0fd9788c601e475a4`) -> Board 1 `/dev/cu.usbmodem13201` (RX Run 1 ELF `7d1e214efbc0f468541e84df0fc306ffd772dbc684d24375ed11999e0adba72b`, RX Run 2 ELF `122512feb89851441b13e23d2ea6d9590959cc9e41f7549cb9e325cb76698339`). Temp dir `/tmp/c3_diag3f_decode/` deleted after capture; zero tracked C changes.

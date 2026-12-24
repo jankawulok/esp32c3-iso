@@ -1,5 +1,6 @@
 #include "c3_bis_tx_driver.h"
 #include "c3_native_iso_broadcaster.h"
+#include <limits.h>
 #include <string.h>
 
 #if defined(ESP_PLATFORM) && defined(__riscv)
@@ -175,6 +176,11 @@ bool c3_bis_tx_engine_init(c3_bis_tx_engine_t *eng, const c3_bis_tx_config_t *cf
     }
 
     memset(eng, 0, sizeof(*eng));
+    for (unsigned b = 0u; b < C3_BIS_TX_MAX_BIS; ++b) {
+        for (unsigned c = 0u; c < C3_BIS_TX_MAX_SUBEVENTS; ++c) {
+            eng->min_lead_hus[b][c] = INT32_MAX;
+        }
+    }
     eng->cfg = *cfg;
     for (unsigned b = 0u; b < cfg->num_bis; ++b) {
         if (!c3_biginfo_radio_parameters(cfg->seed_aa, cfg->base_crc_init,
@@ -439,6 +445,7 @@ static TX_DRAM esp_ble_iso_chan_t *g_tx_chans[C3_BIS_TX_MAX_BIS];
 static TX_DRAM uint16_t g_tx_seq[C3_BIS_TX_MAX_BIS];
 static TX_DRAM uint32_t g_tx_token;
 static TX_DRAM volatile bool g_tx_in_flight;
+static TX_DRAM uintptr_t g_tx_deferred_elt;
 static TX_DRAM uint8_t g_tx_slot_bank;
 static TX_DRAM uint8_t g_tx_slot_bis;
 static TX_DRAM uint8_t g_tx_slot_copy;
@@ -508,6 +515,7 @@ static void tx_remove_all_nodes(void)
         }
         g_tx_bank_pending[b] = 0u;
     }
+    g_tx_deferred_elt = 0u;
 }
 
 static bool tx_insert_subevent_node(uint8_t bank_idx, uint8_t bis_idx, uint8_t copy_idx,
@@ -657,7 +665,7 @@ static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t statu
 {
     (void)coarse;
     if (token != g_tx_token) {
-        g_tx_eng.fault = 1u;
+        g_tx_eng.fault = 0x20u;
         return;
     }
     if (g_tx_timer) {
@@ -699,6 +707,11 @@ static void TX_IRAM tx_frame_cbk(uint32_t coarse, uint32_t token, uint32_t statu
         g_tx_in_flight = false;
         (void)c3_rt_sched_remove((uintptr_t)g_tx_nodes[sb][sbis][scopy], 1u);
         tx_release_subevent_isr(sb, is_last_copy);
+        if (g_tx_deferred_elt != 0u && !g_tx_stopping && g_tx_eng.active) {
+            uintptr_t def = g_tx_deferred_elt;
+            g_tx_deferred_elt = 0u;
+            tx_evt_start_cbk(def);
+        }
         return;
     }
     g_tx_in_flight = false;
@@ -726,9 +739,18 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
     uint8_t nb = 0u, nbis = 0u, ncopy = 0u;
     bool is_bench = (elt == (uintptr_t)g_tx_node);
     bool is_pool = !is_bench && tx_node_decode(elt, &nb, &nbis, &ncopy);
+    if (is_pool && g_tx_eng.active && g_tx_in_flight) {
+        if (g_tx_deferred_elt == 0u) {
+            g_tx_deferred_elt = elt;
+            ++g_tx_eng.deferred_cnt[nbis][ncopy];
+            return;
+        }
+        g_tx_eng.fault = 0x31u;
+        return;
+    }
     if ((!is_bench && !is_pool) || g_tx_in_flight ||
         (!g_tx_eng.active && !g_tx_bench_active)) {
-        g_tx_eng.fault = 1u;
+        g_tx_eng.fault = 0x30u | (g_tx_in_flight ? 1u : 0u);
         return;
     }
 
@@ -779,7 +801,7 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
         txdesc = (uint16_t *)tx_em_map(c3_bis_tx_txdesc_em_offset(act_id));
         buf = (uint8_t *)tx_em_map(g_tx_eng.cfg.em_bufs[nbis][nb]);
         if (!cs || !txdesc || !buf) {
-            g_tx_eng.fault = 1u;
+            g_tx_eng.fault = 0x40u | (nbis & 3u);
             (void)c3_rt_sched_remove(elt, 1u);
             tx_release_subevent_isr(nb, false);
             return;
@@ -812,9 +834,24 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
     }
     c3_bis_tx_build_prog_desc(g_tx_prog_desc, (uint32_t)(uintptr_t)tx_frame_cbk,
                               anchor_hs, anchor_fine, dur_hus, g_tx_token, act_id);
+    if (is_pool) {
+        uint32_t now_c = 0u, now_f = 0u;
+        c3_bt_probe_time_read(&now_c, &now_f);
+        int32_t diff_hs = (int32_t)((anchor_hs - now_c) & TX_HS_MASK);
+        if (diff_hs >= (int32_t)((TX_HS_MASK + 1u) / 2u)) {
+            diff_hs -= (int32_t)(TX_HS_MASK + 1u);
+        }
+        int32_t lead_hus = diff_hs * 625 + ((int32_t)anchor_fine - (int32_t)now_f);
+        if (lead_hus < g_tx_eng.min_lead_hus[nbis][ncopy]) {
+            g_tx_eng.min_lead_hus[nbis][ncopy] = lead_hus;
+        }
+        if (lead_hus < 625) {
+            ++g_tx_eng.late_push[nbis][ncopy];
+        }
+    }
     if (!c3_rt_sched_prog_push(g_tx_prog_desc)) {
         tx_hygiene_clear_mmio(&g_tx_eng);
-        g_tx_eng.fault = 1u;
+        g_tx_eng.fault = 0x50u | ((nb & 1u) << 3) | ((nbis & 1u) << 2) | (ncopy & 3u);
         if (g_tx_bench_active) {
             g_tx_bench_done = true;
         }
@@ -830,7 +867,7 @@ static void TX_IRAM tx_evt_start_cbk(uintptr_t elt)
         *rwble |= C3_BIS_TX_RFTEST_ABORT_BIT;
         ++g_tx_eng.abort_writes;
         g_tx_bench_abort_fired = true;
-        g_tx_eng.fault = 1u;
+        g_tx_eng.fault = 0x60u | ((nb & 1u) << 3) | ((nbis & 1u) << 2) | (ncopy & 3u);
     }
     ++g_tx_eng.subevents_started;
 }
@@ -1002,10 +1039,10 @@ static esp_err_t on_big_create(uint8_t adv_handle,
         .phy = 1u,
         .max_pdu = (uint8_t)(chans[0]->qos->tx->max_pdu ? chans[0]->qos->tx->max_pdu
                                                         : chans[0]->qos->tx->sdu),
-        .tx_pwr_idx = 0u,
+        .tx_pwr_idx = 8u,
         .iso_interval = param->iso_interval ? param->iso_interval : 8u,
-        .sub_interval_us = 1600u,
-        .bis_spacing_us = 4800u,
+        .sub_interval_us = (num_bis >= 2u) ? 1100u : 1600u,
+        .bis_spacing_us = (num_bis >= 2u) ? 3300u : 4800u,
         .sdu_interval_us = param->interval ? param->interval : 10000u,
         .seed_aa = 0x8e89bed6u ^ 0x12345678u,
         .base_crc_init = 0x5a3cu,
@@ -1067,6 +1104,7 @@ static esp_err_t on_big_create(uint8_t adv_handle,
     c3_rt_sched_set_bis_tx_hooks(&hooks);
     g_tx_token = TX_TOKEN_BASE;
     g_tx_in_flight = false;
+    g_tx_deferred_elt = 0u;
 
     c3_biginfo_t bi;
     c3_bis_tx_engine_build_biginfo(&g_tx_eng, &bi);
@@ -1111,6 +1149,7 @@ static void on_big_terminate(void)
     tx_remove_all_nodes();
     g_tx_chain_armed = false;
     g_tx_in_flight = false;
+    g_tx_deferred_elt = 0u;
     g_tx_soak_mode = false;
     c3_per_adv_biginfo_disable();
     c3_rt_sched_set_bis_tx_hooks(NULL);
@@ -1284,6 +1323,7 @@ bool c3_bis_tx_bench_run_custom(uint8_t gate_id, uint8_t act_id, uint8_t channel
 
     g_tx_bench_active = false;
     g_tx_in_flight = false;
+    g_tx_deferred_elt = 0u;
     c3_rt_sched_set_bis_tx_hooks(NULL);
     if (owns_timer) {
         tx_timer_release();
@@ -1402,10 +1442,10 @@ bool c3_bis_tx_bench_continuous_soak(uint8_t act_id,
         .irc = nse,
         .phy = 1u,
         .max_pdu = payload_len ? payload_len : 1u,
-        .tx_pwr_idx = 0u,
+        .tx_pwr_idx = 8u,
         .iso_interval = 8u, /* 10 ms */
-        .sub_interval_us = 1600u,
-        .bis_spacing_us = 4800u,
+        .sub_interval_us = (num_bis >= 2u) ? 1100u : 1600u,
+        .bis_spacing_us = (num_bis >= 2u) ? 3300u : 4800u,
         .sdu_interval_us = 10000u,
         .seed_aa = 0x8e89bed6u ^ 0x12345678u,
         .base_crc_init = 0x5a3cu,
@@ -1447,6 +1487,7 @@ bool c3_bis_tx_bench_continuous_soak(uint8_t act_id,
     g_tx_stopping = false;
     g_tx_chain_armed = false;
     g_tx_in_flight = false;
+    g_tx_deferred_elt = 0u;
     g_tx_bank_flips = 0u;
     g_tx_token = TX_TOKEN_BASE;
 

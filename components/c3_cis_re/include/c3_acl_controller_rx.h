@@ -60,6 +60,8 @@ bool c3_acl_controller_rx_anchor_hus(uint64_t payload_count,uint64_t *out_anchor
 void c3_acl_controller_rx_get_stats(uint32_t *events,uint32_t good[2],
     uint32_t missing[2],uint32_t copy_good[3]);
 void c3_acl_controller_rx_get_diag(uint32_t out[6]);
+void c3_acl_controller_rx_get_rmt_rec_stats(uint32_t b0[6], uint32_t b1[6]);
+uint32_t c3_acl_controller_rx_get_isr_chain_late(void);
 typedef struct {
     uint32_t rx_on_high_max_us;
     uint32_t rx_on_low_min_us;

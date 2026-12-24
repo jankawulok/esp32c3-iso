@@ -281,6 +281,33 @@ void c3_acl_controller_rx_get_diag(uint32_t out[6])
 #endif
 }
 
+void c3_acl_controller_rx_get_rmt_rec_stats(uint32_t b0[6],uint32_t b1[6])
+{
+    uint32_t *dst[2]={b0,b1};
+    for(unsigned i=0u;i<2u;++i) {
+        if(!dst[i])continue;
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+        dst[i][0]=rmt_rec_state[i].started;
+        dst[i][1]=rmt_rec_state[i].copy1_good;
+        dst[i][2]=rmt_rec_state[i].copy2_recovered;
+        dst[i][3]=rmt_rec_state[i].copy3_recovered;
+        dst[i][4]=rmt_rec_state[i].all_missed;
+        dst[i][5]=rmt_rec_state[i].skips_late;
+#else
+        for(unsigned k=0u;k<6u;++k)dst[i][k]=0u;
+#endif
+    }
+}
+
+uint32_t c3_acl_controller_rx_get_isr_chain_late(void)
+{
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    return isr_chain_late;
+#else
+    return 0u;
+#endif
+}
+
 void c3_acl_controller_rx_get_rmt_diag(c3_acl_rmt_diag_t *out)
 {
     if(!out)return;
@@ -1024,7 +1051,7 @@ bool IRAM_ATTR c3_acl_controller_rx_rmt_copy_should_run(unsigned bi,unsigned cop
     uint64_t now=(uint64_t)c*625u+f;
     uint64_t target=(uint64_t)word((const uint8_t *)node,4)*625u+word((const uint8_t *)node,8);
     uint64_t lead=target>=now?(target-now):(C3_BT_CLOCK_WRAP_HUS-(now-target));
-    bool lead_ok=lead>=440u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
+    bool lead_ok=lead>=390u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
     bool run=false;
     portENTER_CRITICAL_SAFE(&mux);
     if(rmt_rec_multi_count[bi]>=3u && rmt_rec_plan[bi].valid) {
@@ -1183,6 +1210,15 @@ bool c3_acl_controller_rx_prepare(void)
 #endif
     return ok;
 }
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+static uint32_t IRAM_ATTR rmt_rec_rx_deadline_us(void)
+{
+    uint32_t air = (11u + expected_wire_bytes()) * 4u + 86u;
+    if (air < 250u) air = 250u;
+    if (air > C3_RMT_REC_DEFAULT_RX_DEADLINE_US) air = C3_RMT_REC_DEFAULT_RX_DEADLINE_US;
+    return air;
+}
+#endif
 static bool IRAM_ATTR start_locked(uintptr_t node)
 {
     if(!timer || RX_CURRENT.object || !node || word(sch_arb_env,8)!=node || Q8(258) || Q8(256)!=Q8(257))return false;
@@ -1242,9 +1278,10 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     if(rmt_bi<2u && rmt_rec_multi_count[rmt_bi]>=3u) {
         uint32_t lead_pkt_us=0u;
         if(c3_rx_deadline_delay_us(c,f,program[1],program[2],250u,&lead_pkt_us)) {
+            uint32_t rx_deadline=rmt_rec_rx_deadline_us();
             if(!rmt_rec_state[rmt_bi].active) {
                 if(c3_rmt_copy_recovery_build(&event_storage[rmt_bi].plan,0u,lead_pkt_us,
-                       C3_RMT_REC_DEFAULT_RX_DEADLINE_US,&rmt_rec_plan[rmt_bi])) {
+                       rx_deadline,&rmt_rec_plan[rmt_bi])) {
                     c3_rmt_rec_begin(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi]);
                     RX_CURRENT.deadline_alarm_count=count+rmt_rec_plan[rmt_bi].safety_timeout_us;
                     gptimer_alarm_config_t alarm={.alarm_count=RX_CURRENT.deadline_alarm_count};
@@ -1253,7 +1290,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
             }
             if(rmt_rec_state[rmt_bi].active) {
                 const c3_rmt_seq_hop_t hop={
-                    .delay_us=lead_pkt_us+C3_RMT_REC_DEFAULT_RX_DEADLINE_US,
+                    .delay_us=lead_pkt_us+rx_deadline,
                     .tag=(uint16_t)(C3_RMT_REC_TAG_DEADLINE_BASE|rmt_rec_state[rmt_bi].active_idx),
                     .bis=event_storage[rmt_bi].plan.bis_index,
                     .copy=rmt_rec_plan[rmt_bi].copy_indices[rmt_rec_state[rmt_bi].active_idx],
@@ -1363,7 +1400,7 @@ void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
                 uint64_t now=(uint64_t)c*625u+f;
                 uint64_t target=(uint64_t)word((const uint8_t *)held_copy,4)*625u+word((const uint8_t *)held_copy,8);
                 uint64_t lead=target>=now?(target-now):(C3_BT_CLOCK_WRAP_HUS-(now-target));
-                bool lead_ok=lead>=440u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
+                bool lead_ok=lead>=390u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
                 c3_rmt_rec_action_t slot_act=c3_rmt_rec_on_slot_start(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi],held_idx,lead_ok);
                 if(slot_act==C3_RMT_REC_ACT_NONE) {
                     clear_rx_record(rmt_bi);

@@ -455,6 +455,15 @@ void controller_stream_audio_poll_health(void)
             " stale=%" PRIu32 " future=%" PRIu32 " drop=%" PRIu32 " err=%" PRIu32
             " avg_dec=%" PRIu32 " max_dec=%" PRIu32 " ph=%" PRId32 "(%" PRId32 "..%" PRId32 ") fw=%" PRIu32,
             frames,plc0,plc1,d0,d1,stale,future,dropped,errors,avg_dec,max_dec,ph_us,ph_min,ph_max,fw);
+        uint32_t b0[6]={0},b1[6]={0};
+        c3_acl_controller_rx_get_rmt_rec_stats(b0,b1);
+        ESP_LOGW("acl_stereo_audio",
+            "RMT_REC b0=st/c1/c2/c3/m/late=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+            " b1=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+            " chain_late=%" PRIu32,
+            b0[0],b0[1],b0[2],b0[3],b0[4],b0[5],
+            b1[0],b1[1],b1[2],b1[3],b1[4],b1[5],
+            c3_acl_controller_rx_get_isr_chain_late());
     }
 #endif
 }

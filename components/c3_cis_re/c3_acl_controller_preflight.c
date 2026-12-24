@@ -322,7 +322,9 @@ static void stream_poll(void)
                rec_count==6u) {
                 batch_built=true;
                 static const unsigned slices[3]={6u,4u,3u};
-                unsigned first_slice=adv_overlap?1u:0u;
+                uint64_t span6=standalone_elapsed(stream_rec_batch[5].start_hus,stream_rec_batch[0].start_hus)+
+                               stream_rec_batch[5].duration_hus;
+                unsigned first_slice=(adv_overlap && span6>15000u)?1u:0u;
                 for(unsigned si=first_slice;si<2u && !admit;++si) {
                     admit=standalone_load_and_fit(now,stream_rec_batch,slices[si],has_cutoff,cutoff,min_lead);
                 }
