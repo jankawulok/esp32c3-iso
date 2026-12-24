@@ -41,10 +41,15 @@
 ### 2.1 C3 Binary & Silicon Anchor (CONFIRMED)
 
 - **Binary anchors (`libbtdm_app.a`, ROM):** `r_lld_core_init` writes `0` then `s1` to `0x60031050`; `arch_main.o` (`.L194`) writes `0x87828180` (`0x00/01/02/07`); `ble_debug_controller_snap` probes `0x83828180` (`0x00/01/02/03`) and `0x838295a8` (`0x28/15/02/03`); ROM `r_rwble_isr` (`0x4002e76e..0x4002e7a4`) logs `DIAG0`/`DIAG1` and `0x6001106c..0x60011080` on `ERRORINT`.
-- **Live ESP32-C3 v0.4 idle readbacks (`2026-12-23`):**
+- **Live ESP32-C3 v0.4 idle readbacks (`2026-12-23` / `2026-12-24`):**
   - `0x60031050` (`BLE_DIAGCNTL`): reset `0x00000000`, writability mask **`0xffffffff`** (**CONFIRMED** RW).
-  - `0x60031058` (`BLE_DIAGCNTL2`): reset `0x00000000`, writability mask **`0xffffffff`** (**CONFIRMED** physically implemented RW register, unused by C3 ROM/archive).
-  - `0x60031054` (`BLE_DIAGSTAT`) & `0x6003105c`: idle `0x00000000`.
+  - `0x60031058` (`BLE_DIAGCNTL2`): reset `0x00000000`, writability mask **`0xffffffff`** (**CONFIRMED** physically implemented RW register, unused by C3 ROM/archive; `0` active banks across `0x00..0x3F`).
+  - `0x6003105c`: reset `0x00000000`, writability mask **`0xffffffff`** (**CONFIRMED** RW, `2026-12-24` `rx_ext.elf` `6f8e9bd159bdaeb872d05d62ab048d754cf6d5f75087e764ed450ff52e7503b3`; unused by C3 ROM/archive, likely `DEBUGADDMAX`/`DEBUGADDMIN` or unrouted debug reg — **HYPOTHESIS**).
+  - `0x60031054` (`BLE_DIAGSTAT`): idle `0x00000000`.
+- **Extended `0x40..0x7F` banks & `0x60031000..0x600313fc` live diff (`2026-12-24`, `rx_ext.elf` `6f8e9bd15...`, **CONFIRMED**):**
+  - **`0x60031050` banks `0x40..0x7F` are NOT aliases of `0x00..0x3F`** (`alias_eq=24..26, alias_diff=38..40` across pre-sync `IDLE`/`PFF` and matched-AA `P0F`), have **`0` toggling banks**, and only **3 static non-zero banks**: `0x43=0x80`, `0x44=0x05`, `0x46=0x10` (pre- and post-sync).
+  - **`0x60031000..0x600313fc` live diff** (`256` words, skipping `0x60031018` `INTACK` and `0x600312d8` IRQ FIFO, `64` snapshots/mode across `IDLE`/`P00`/`PFF`/`P0F`, `99` non-zero regs): **`0` registers changed dynamically during any capture (`c=0`)**; the 14 inter-mode diffs were strictly timers/counters/event metadata (`0x1c, 0x20, 0x24, 0xec, 0x100, 0x104, 0x108, 0x10c, 0x110, 0x178, 0x17c, 0x2cc, 0x308, 0x30c`).
+  - **Matched-AA (`0x71764129`) `PAT_0F` check:** `INF1` printed `d8=0, cs74=0, SYNC=0/0, DEN=0/0, DATA=0/0, CLK=0/0` (because `tx_pat` used `INFINITETX=1` 15 ms bursts, emitting AA only once per burst; `INF0` summary line was missing before `P0_BEGIN`, while `P0` 128-bank sweep showed `42` active banks with `0x0e=0x64` static and only `0x07`/`0x3f` toggling `>=6` times). No new demodulator bitstream bank appeared. *(Note: `P00` in Test A and `P1` in Test C hit `BLE assert rwble.c 513, param 00008000` / `00400020`.)*
 - **GPIO Matrix direct RX signals (`Probe 3A`):**
   - Pre-sync `FORMAT=29` (`2M ch22`, dummy AA `0x12345678`, `INFINITERX=1`, `2 ms`): `RW_RX_ON(110)` high `70%`; `DATA_EN(105)=0`, `DATA(106)=0`, `CLK_GPIO(121)=0`, `SYNCFOUND(102)=0`.
   - Ambient `FORMAT=29` (`1M ch37`, `AA=0x8e89bed6`, `150 ms`, `rxint=4, desc=5, ok=3`): `RW_RX_ON(110)` `2031` edges (`98%` high); `CLK_GPIO(121)` **`3552` edges (`~11 kHz`)**; `DATA_EN(105)=0`, `DATA(106)=0`, `SYNCFOUND(102)=0`.
