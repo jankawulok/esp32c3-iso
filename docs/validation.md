@@ -1,5 +1,28 @@
 # Packaging validation
 
+## BIS RX vs. macOS ACL Connect & BLE Console TX Hardening (2026-12-25)
+
+- **Hardware & image**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `prog_delay=3`), live nRF52 2-BIS 48 kHz / 10 ms stereo broadcast + macOS CoreBluetooth (`bleak`) BLE NUS console (`examples/bis_player -DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, `c3_bis_player.bin` `0x988e0` B / `40%` free, ELF SHA-256 `2a27c54d997294bf570ebe3723188f2190b49a789ffbbd9b995f0475d01eb93a`, build/logs outside Git).
+- **Static & ELF audits**:
+  - `libbtdm_app.a(lld_con.o:r_lld_con_evt_time_update)`: confirmed `CS[act_id]+32` (`MAXEVTIME`) and `CS[act_id]+30` (`MINEVTIME`) in `625 µs` (`1250 hus`) slots, updated only on conn-param/PHY/DLE changes; `CONFIG_BT_NIMBLE_NVS_PERSIST` confirmed unset in `bis_player`.
+  - `tools/check_receiver_host.py`: **PASS** (incl. new `test_acl_coex_guards_maxevt_and_drop_diag()` in `test_rt_sched_v3.c` under Clang ASan/UBSan).
+  - `tools/check_iso_api.py`: **PASS** (`21/21`). `tools/check_ieee802154_api.py`: **PASS** (`51/18/69`).
+  - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`: **PASS** (`{'app': 0, 'rom': 39}`).
+  - `tools/check_scheduler_rt_closure.py` (7 V3 roots incl. `rt_prog_push_entry`): **PASS** (`direct_code_placement_pass: true`, `33` funcs / `11,082` B, `failures: []`).
+- **Live macOS A/B telemetry receipts (same board & nRF52 broadcaster)**:
+
+| Metric | Baseline (Step 1 telemetry) | Trial `fix1` (6-copy defer before 4-copy) | Trial `fix3` (`defer=7` on `itvl=9`, `mcap=1` steady) | Final (`4->6` defer order, `guard=1800`, `defer=5/6/8`, `mcap=2`, `DLE 80/680`) |
+| --- | --- | --- | --- | --- |
+| Connects succeeded / `reason` | `4/4` (`531`, 0 `520`) | `3/3` (`531`) | `2/4` (`2× 520` on `itvl=9` `420 ms` to; `stop_notify` stall on `mcap=1`) | **`4/4` (`531`, 0 `520`, 0 `BleakError`)** |
+| Negotiated steady ACL PHY / DLE | `phy=2/2`, `dle=251/2120/251/2120` | `phy=2/2`, `dle=80/680/251/2120` | `phy=2/2`, `dle=80/680/251/2120` | **`phy=2/2`, `dle=80/680/251/2120`** (`itvl=59 lat=0 to=500`) |
+| Steady `acl_air` / overruns (`ov`) | `772..7,098 hus` (`3.55 ms`), `ov=5/670` | `1,609..12,410 hus` (8-skip drift), `ov=0/0` | `776..8,077 hus`, `ov=0/0` | **`699..4,533 hus` (`0.35..2.27 ms`), `ov=0` steady** (`1/172` once on Cycle 2 connect), `mcap=358` |
+| `rt_arb_insert` refusals / `hold` / `plate` | `0/0/0/0` / `0` / `0(0)` | `0/0/0/0` / `0` / `0(0)` | `0/0/0/0` / `0` / `0(0)` | **`0/0/0/0` / `0` / `0(0)`**, `aprio=0(max=32)`, `anondef=0` |
+| Steady `as` (`diag_acl_streak`) | `0` (`52->52`, 45 s) | `1588` (starved Gap #2) | `0` (`38->38`, 91 s) | **`0` (`73->73`, 65 s / `7,320 B` / `183 pkts` / `33 cmds`)** |
+| `RMT_REC` 3-copy retention (`b0`) | `89.9%` (`5,390/5,998`) | `99.1%` | `99.3%` (`68.4 s` `0/0` PLC window) | **`98.6%` (`5,914/5,997`)** (`Cycle 1`: `0` handshake + `0` TX drops, `frames=6001 PLC=2/1`) |
+| `hw_u` / `sw_u` / `eof_late` / `fault` | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0`** (`rt=22/49/101 µs`) |
+
+- **Honest gap note**: During `final_verify` (`180 s`, `18,001` frames, `4` connects + `65 s` sustained TX), single-frame (`len=1`) PLCs still occur on macOS `CONNECT_IND` (`10.77–12.5 ms` `WinSize` holding `6.0–6.6 ms` RX on air), on occasional `itvl=9` handshake collisions (`1` each on Cycles 2/3/4, `0` on Cycle 1), and rarely (`4` ACL-adjacent + `4` ambient 2.4 GHz RF bursts over `65 s`) when `4`-copy Gap-#2 frames leave BIS2 with 1 copy.
+
 ## Live Two-Board C3-to-C3 Auracast 2-BIS Stereo `1 kHz` LC3 Audio (`FORMAT=2`, 2026-12-24)
 
 - **Hardware**: Board 2 `/dev/cu.usbmodem13401` (Broadcaster, ESP32-C3 v0.4, MAC `8c:d0:b2:a9:52:34` / BT `8c:d0:b2:a9:52:36`) -> Board 1 `/dev/cu.usbmodem13201` (Receiver `examples/bis_player`, ESP32-C3 v0.4, MAC `3c:84:27:af:3d:e8`), controller `[51d9dfd]`, ESP-IDF `v6.1-dirty`. Both boards left running live after capture.

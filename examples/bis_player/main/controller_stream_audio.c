@@ -41,6 +41,7 @@ typedef struct {
     uint32_t prog,wclose,aclose,astreak,fail;
     uint32_t acl_acc,adv_acc,skips,cancels;
     uint32_t acl_ends,acl_air_last,acl_node_last;
+    uint32_t d_ins_ref,d_plate,d_plate_bar,d_hold,d_cut_ret,d_cut_zero,d_ov;
     uint8_t planned;
 } plc_diag_snap_t;
 typedef struct {
@@ -50,6 +51,7 @@ typedef struct {
     uint16_t d_rmiss0,d_rmiss1,d_late0,d_late1;
     uint16_t d_prog,d_wclose,d_aclose,d_astreak,d_fail;
     uint16_t d_acl_acc,d_adv_acc,d_skips;
+    uint16_t d_ins_ref,d_plate,d_plate_bar,d_hold,d_cut_ret,d_cut_zero,d_ov;
     uint32_t acl_air_last,acl_node_last;
     uint8_t planned;
 } plc_burst_t;
@@ -92,6 +94,16 @@ static void capture_diag_snap(plc_diag_snap_t *s)
     s->acl_ends=ad.acl_ends;
     s->acl_air_last=ad.acl_air_last_hus;
     s->acl_node_last=ad.acl_node_dur_last_hus;
+    c3_rt_sched_drop_diag_t dd;
+    c3_rt_sched_get_drop_diag(&dd,false);
+    s->d_ins_ref=dd.bis_ins_refuse_early+dd.bis_ins_refuse_retained+
+        dd.bis_ins_refuse_curr+dd.bis_ins_refuse_wait;
+    s->d_plate=dd.bis_prep_late;
+    s->d_plate_bar=dd.bis_prep_late_after_barrier;
+    s->d_hold=dd.bis_barrier_holds;
+    s->d_cut_ret=dd.cutoff_ret_busy;
+    s->d_cut_zero=dd.cutoff_zero;
+    s->d_ov=dd.acl_overrun_count;
 #endif
 }
 static void push_plc_burst(uint32_t start_ms,uint32_t end_ms,uint32_t start_frame,
@@ -123,6 +135,13 @@ static void push_plc_burst(uint32_t start_ms,uint32_t end_ms,uint32_t start_fram
         .d_acl_acc=sat_delta16(cur.acl_acc,before->acl_acc),
         .d_adv_acc=sat_delta16(cur.adv_acc,before->adv_acc),
         .d_skips=sat_delta16(cur.skips,before->skips),
+        .d_ins_ref=sat_delta16(cur.d_ins_ref,before->d_ins_ref),
+        .d_plate=sat_delta16(cur.d_plate,before->d_plate),
+        .d_plate_bar=sat_delta16(cur.d_plate_bar,before->d_plate_bar),
+        .d_hold=sat_delta16(cur.d_hold,before->d_hold),
+        .d_cut_ret=sat_delta16(cur.d_cut_ret,before->d_cut_ret),
+        .d_cut_zero=sat_delta16(cur.d_cut_zero,before->d_cut_zero),
+        .d_ov=sat_delta16(cur.d_ov,before->d_ov),
         .acl_air_last=cur.acl_air_last,
         .acl_node_last=cur.acl_node_last,
         .planned=cur.planned,
@@ -421,13 +440,16 @@ void controller_stream_audio_poll_health(void)
         const plc_burst_t *b=&plc_bursts[bt%PLC_BURST_SLOTS];
         ESP_LOGW("acl_stereo_audio",
             "PLC_BURST t=%" PRIu32 "..%" PRIu32 "ms f=%" PRIu32 " len=%u ch=%u/%u both=%u dec=%uus hw_u=%" PRIu32 " sw_u=%" PRIu32
-            " rf=%u/%u late=%u/%u prog=%u wc=%u ac=%u as=%u fail=%u plan=%02x acl=%u adv=%u sk=%u air=%" PRIu32 "/%" PRIu32,
+            " rf=%u/%u late=%u/%u prog=%u wc=%u ac=%u as=%u fail=%u plan=%02x acl=%u adv=%u sk=%u air=%" PRIu32 "/%" PRIu32
+            " iref=%u pl=%u(%u) hd=%u cr=%u cz=%u ov=%u",
             b->start_ms,b->end_ms,b->start_frame,(unsigned)b->len,(unsigned)b->ch0,
             (unsigned)b->ch1,(unsigned)b->both_lost,(unsigned)b->max_dec_us,b->hw_u,b->sw_u,
             (unsigned)b->d_rmiss0,(unsigned)b->d_rmiss1,(unsigned)b->d_late0,(unsigned)b->d_late1,
             (unsigned)b->d_prog,(unsigned)b->d_wclose,(unsigned)b->d_aclose,(unsigned)b->d_astreak,
             (unsigned)b->d_fail,(unsigned)b->planned,(unsigned)b->d_acl_acc,(unsigned)b->d_adv_acc,
-            (unsigned)b->d_skips,b->acl_air_last,b->acl_node_last);
+            (unsigned)b->d_skips,b->acl_air_last,b->acl_node_last,
+            (unsigned)b->d_ins_ref,(unsigned)b->d_plate,(unsigned)b->d_plate_bar,
+            (unsigned)b->d_hold,(unsigned)b->d_cut_ret,(unsigned)b->d_cut_zero,(unsigned)b->d_ov);
         atomic_store_explicit(&plc_burst_tail,++bt,memory_order_release);
     }
     static uint32_t last_checked_frames,last_warn_frames,last_plc[2];

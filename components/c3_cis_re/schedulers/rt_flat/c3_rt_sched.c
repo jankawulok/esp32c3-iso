@@ -86,7 +86,9 @@ static inline uintptr_t rt_ptr(uint32_t u)
 #define RT_COARSE_MASK 0x0fffffffu
 #define RT_BIS_NATIVE_PRIO 250u
 #define RT_BIS_NATIVE_GUARD_HUS 1400u
+#define RT_BIS_AFTER_ACL_GUARD_HUS 1800u
 #define RT_BIS_OPP_GUARD_HUS 2600u
+#define RT_ACL_CONNECT_WIN_MIN_DUR_HUS 12000u
 
 static RT_DRAM c3_rt_bis_tx_hooks_t g_bis_tx_hooks;
 static RT_DRAM c3_rt_i154_hooks_t g_i154_hooks;
@@ -216,7 +218,27 @@ static RT_DRAM uint16_t i154_programs;
 static RT_DRAM uint32_t bis_prog_node;
 static RT_DRAM uint8_t start_dispatch_depth;
 static RT_DRAM uint8_t retained_fam[16];
+typedef struct {
+    uint8_t active;
+    uint8_t act_id;
+    uint16_t orig_max;
+    uint16_t orig_min;
+} rt_cs_cap_t;
+static RT_DRAM rt_cs_cap_t retained_cs_cap[16];
 static RT_DRAM c3_rt_sched_air_diag_t g_air_diag;
+static RT_DRAM c3_rt_sched_drop_diag_t g_drop_diag;
+static RT_DRAM uint32_t held_bis_node;
+
+static inline __attribute__((always_inline)) void rt_restore_cs_cap(unsigned slot)
+{
+    if (retained_cs_cap[slot].active && g_rt_sched.em_cs_base) {
+        volatile uint16_t *cs = (volatile uint16_t *)(g_rt_sched.em_cs_base +
+            90u * (uintptr_t)retained_cs_cap[slot].act_id);
+        cs[16] = retained_cs_cap[slot].orig_max;
+        cs[15] = retained_cs_cap[slot].orig_min;
+        retained_cs_cap[slot].active = 0u;
+    }
+}
 
 static void RT_IRAM rt_air_diag_reset(void)
 {
@@ -225,6 +247,11 @@ static void RT_IRAM rt_air_diag_reset(void)
     g_air_diag.acl_desc_dur_min_hus = UINT32_MAX;
     g_air_diag.acl_air_min_hus = UINT32_MAX;
     g_air_diag.bis_air_min_hus = UINT32_MAX;
+}
+
+static void RT_IRAM rt_drop_diag_reset(void)
+{
+    memset(&g_drop_diag, 0, sizeof g_drop_diag);
 }
 
 static inline __attribute__((always_inline)) c3_rt_family_t rt_sched_family(uintptr_t elt)
@@ -241,9 +268,11 @@ static inline __attribute__((always_inline)) uint32_t rt_bis_guard_after_fam(
 {
     if ((fa == C3_RT_BIS) == (fb == C3_RT_BIS)) return 0u;
     /* BIS finishes within NODE_DUR (<=1750 hus), so 1400 hus after BIS is safe
-     * and lets ADV start immediately in Gap #2. Opportunistic nodes (ADV/SCAN)
-     * can overrun NODE_DUR and need 2600 hus before BIS to avoid PREP_LATE. */
-    if (fa == C3_RT_BIS || fa == C3_RT_ACL) return RT_BIS_NATIVE_GUARD_HUS;
+     * and lets ACL/ADV start promptly in Gap #2. ACL -> BIS needs extra slack
+     * for (prog_delay - 1) * 625 + r_lld_con_frm_cbk + residual ACL overrun;
+     * opportunistic nodes (ADV/SCAN) keep 2600 hus before BIS. */
+    if (fa == C3_RT_BIS) return RT_BIS_NATIVE_GUARD_HUS;
+    if (fa == C3_RT_ACL) return RT_BIS_AFTER_ACL_GUARD_HUS;
     return RT_BIS_OPP_GUARD_HUS;
 }
 
@@ -687,7 +716,10 @@ static void RT_IRAM rt_arb_init(uint32_t reset)
     g_rt_sched.acl_skip_streak = 0u;
     g_rt_sched.acl_defer_max = 1u;
     memset(retained_fam, 0, sizeof retained_fam);
+    memset(retained_cs_cap, 0, sizeof retained_cs_cap);
+    held_bis_node = 0u;
     rt_air_diag_reset();
+    rt_drop_diag_reset();
     rt_unlock(saved);
 }
 
@@ -758,6 +790,7 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
 
     if (((cc - ec) & RT_COARSE_MASK) >= 0x07ffffffu || (cc == ec && cf < ef)) {
         if (!mode) {
+            if (family == C3_RT_BIS) ++g_drop_diag.bis_ins_refuse_early;
             rt_unlock(saved);
             return 1u;
         }
@@ -765,6 +798,7 @@ static uint32_t RT_IRAM rt_arb_insert(uint32_t elt_raw)
         NODE_COARSE(elt) = cc;
     }
     if (!rt_deadline_ok(elt)) {
+        if (family == C3_RT_BIS) ++g_drop_diag.bis_ins_refuse_early;
         rt_unlock(saved);
         return 1u;
     }
@@ -777,6 +811,7 @@ restart_gap_search:;
     c3_rt_family_t blocker_fam = C3_RT_UNKNOWN;
     while ((blocker = rt_retained_blocker_fam(elt, family, &blocker_fam)) != 0) {
         if (!rt_opportunistic(family) || !mode || shifted_programs++ >= 16) {
+            if (family == C3_RT_BIS) ++g_drop_diag.bis_ins_refuse_retained;
             if (family == C3_RT_ACL && blocker_fam == C3_RT_BIS &&
                 g_rt_sched.acl_skip_streak < 255u) {
                 ++g_rt_sched.acl_skip_streak;
@@ -800,6 +835,7 @@ restart_gap_search:;
         uint32_t act = rt_pair_action(rel, prio, NODE_PRIO(curr), true, mode);
         act = rt_tier_action_fam(rel, family, curr_fam, NODE_PRIO(curr), true, mode, act);
         if (act == ACT_REFUSE) {
+            if (family == C3_RT_BIS) ++g_drop_diag.bis_ins_refuse_curr;
             if (family == C3_RT_ACL && curr_fam == C3_RT_BIS &&
                 g_rt_sched.acl_skip_streak < 255u) {
                 ++g_rt_sched.acl_skip_streak;
@@ -828,6 +864,7 @@ restart_gap_search:;
         if (act == ACT_DISPLACE_STOP) {
             if (family == C3_RT_BIS && walk_fam == C3_RT_ACL) {
                 if (displaced_acl) {
+                    ++g_drop_diag.bis_ins_refuse_wait;
                     rt_unlock(saved);
                     return 1u;
                 }
@@ -840,6 +877,7 @@ restart_gap_search:;
         if (act == ACT_DISPLACE_WALK) {
             if (family == C3_RT_BIS && walk_fam == C3_RT_ACL) {
                 if (displaced_acl) {
+                    ++g_drop_diag.bis_ins_refuse_wait;
                     rt_unlock(saved);
                     return 1u;
                 }
@@ -864,6 +902,7 @@ restart_gap_search:;
             continue;
         }
         if (act == ACT_REFUSE) {
+            if (family == C3_RT_BIS) ++g_drop_diag.bis_ins_refuse_wait;
             if (family == C3_RT_ACL && walk_fam == C3_RT_BIS &&
                 g_rt_sched.acl_skip_streak < 255u) {
                 ++g_rt_sched.acl_skip_streak;
@@ -994,6 +1033,10 @@ static void RT_IRAM rt_arb_event_start_locked(void)
             ((i154_programs) ||
              (bis_programs && (!head_is_bis || bis_slot_held)) ||
              (!bis_programs && PROG_COUNT && (head_is_bis || head_is_i154)))) {
+            if (head_is_bis) {
+                ++g_drop_diag.bis_barrier_holds;
+                held_bis_node = rt_u32(head);
+            }
             held_by_barrier = true;
             break;
         }
@@ -1003,9 +1046,17 @@ static void RT_IRAM rt_arb_event_start_locked(void)
         NODE_NEXT(head) = 0u;
 
         if (kind == PREP_LATE) {
+            if (head_is_bis) {
+                ++g_drop_diag.bis_prep_late;
+                if (held_bis_node == rt_u32(head)) {
+                    ++g_drop_diag.bis_prep_late_after_barrier;
+                    held_bis_node = 0u;
+                }
+            }
             rt_cancel_append(head, head);
             continue;
         }
+        if (held_bis_node == rt_u32(head)) held_bis_node = 0u;
 
         ARB_CURR = rt_u32(head);
         c3_rt_family_t head_fam = rt_family(head);
@@ -1131,23 +1182,59 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
         return false;
     }
 #endif
+    c3_rt_family_t p_fam = node ? rt_family(node) : C3_RT_UNKNOWN;
     if (!node || prod >= 16u || PROG_VALID(prod) || (retained_mask & (1u << prod)) ||
-        g_rt_sched.fault || rt_family(node) == C3_RT_UNKNOWN) {
+        g_rt_sched.fault || p_fam == C3_RT_UNKNOWN) {
         g_rt_sched.fault = 1u;
         return false;
     }
-    if (prod >= 16u) {
-        g_rt_sched.fault = 1u;
-        return false;
+    const uint32_t *desc = descriptor;
+    retained_cs_cap[prod].active = 0u;
+    if (p_fam == C3_RT_ACL && g_rt_sched.em_cs_base &&
+        NODE_DUR(node) < RT_ACL_CONNECT_WIN_MIN_DUR_HUS) {
+        uint8_t act_id = ((const uint8_t *)descriptor)[24];
+        if (act_id < 12u) {
+            uint16_t cap_slots = g_rt_sched.acl_max_evt_slots;
+            uintptr_t w = rt_ptr(ARB_WAIT_FIRST);
+            for (unsigned hop = 0u; w && hop < 8u; ++hop, w = rt_ptr(NODE_NEXT(w))) {
+                if (rt_family(w) != C3_RT_BIS) continue;
+                uint32_t dc_raw = (NODE_COARSE(w) - desc[1]) & RT_COARSE_MASK;
+                int32_t dc = ((int32_t)(dc_raw << 4)) >> 4;
+                if (dc >= 0 && dc <= 2000) {
+                    int32_t lead_hus = dc * 625 + (int32_t)NODE_FINE(w) - (int32_t)desc[2];
+                    int32_t budget_hus = lead_hus - (int32_t)RT_BIS_AFTER_ACL_GUARD_HUS;
+                    uint16_t dyn_cap = (budget_hus > 1250) ? (uint16_t)(budget_hus / 1250) : 1u;
+                    if (!cap_slots || dyn_cap < cap_slots) cap_slots = dyn_cap;
+                }
+                break;
+            }
+            if (cap_slots > 0u) {
+                volatile uint16_t *cs = (volatile uint16_t *)(g_rt_sched.em_cs_base +
+                    90u * (uintptr_t)act_id);
+                uint16_t orig_max = cs[16];
+                uint16_t orig_min = cs[15];
+                if (orig_max > cap_slots) {
+                    retained_cs_cap[prod].active = 1u;
+                    retained_cs_cap[prod].act_id = act_id;
+                    retained_cs_cap[prod].orig_max = orig_max;
+                    retained_cs_cap[prod].orig_min = orig_min;
+                    cs[16] = cap_slots;
+                    if (orig_min > cap_slots) cs[15] = cap_slots;
+                    ++g_drop_diag.acl_maxevt_caps;
+                }
+            }
+        }
     }
 #if defined(ESP_PLATFORM)
     uint16_t ctrl = *(volatile const uint16_t *)(g_rt_sched.em_base + 16u * prod);
     unsigned state = (ctrl >> 3) & 7u;
     if (state == 1u || state == 2u || state == 7u) {
+        rt_restore_cs_cap(prod);
         g_rt_sched.fault = 1u;
         return false;
     }
     if (!g_rt_sched.stock_prog_push) {
+        rt_restore_cs_cap(prod);
         g_rt_sched.fault = 1u;
         return false;
     }
@@ -1162,23 +1249,24 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
         uint16_t ctrl = *(volatile const uint16_t *)(g_test_io->em_base + 16u * prod);
         unsigned state = (ctrl >> 3) & 7u;
         if (state == 1u || state == 2u || state == 7u) {
+            rt_restore_cs_cap(prod);
             g_rt_sched.fault = 1u;
             return false;
         }
     }
     ++g_test_io->rom_push_calls;
     if (g_test_io->on_rom_push && !g_test_io->on_rom_push(descriptor)) {
+        rt_restore_cs_cap(prod);
         g_rt_sched.fault = 1u;
         return false;
     }
 #endif
-    const uint32_t *desc = descriptor;
     if (!PROG_VALID(prod) || PROG_COUNT != count + 1u || PROG_PRODUCER != ((prod + 1u) & 15u) ||
         PROG_CBK(prod) != desc[0] || PROG_COARSE(prod) != desc[1] || PROG_TOKEN(prod) != desc[4]) {
+        rt_restore_cs_cap(prod);
         g_rt_sched.fault = 1u;
         return false;
     }
-    c3_rt_family_t p_fam = rt_family(node);
     bool is_bis = (p_fam == C3_RT_BIS);
     uintptr_t saved = (uintptr_t)retained[prod];
     retained_fam[prod] = (uint8_t)p_fam;
@@ -1251,6 +1339,10 @@ static void RT_IRAM rt_prog_end_isr(void)
         return;
     }
     finishing_mask |= bit;
+    /* Restore any temporary CS+32/CS+30 MAXEVTIME cap before r_lld_con_frm_cbk
+     * runs so controller parameter/DLE updates see stock values and cannot be
+     * clobbered by a post-callback restore. */
+    rt_restore_cs_cap(slot);
     uint32_t coarse = PROG_COARSE(slot);
     uint32_t cbk = PROG_CBK(slot);
     uint32_t token = PROG_TOKEN(slot);
@@ -1281,6 +1373,12 @@ static void RT_IRAM rt_prog_end_isr(void)
                     if (elu < g_air_diag.acl_air_min_hus) g_air_diag.acl_air_min_hus = elu;
                     if (elu > g_air_diag.acl_air_max_hus) g_air_diag.acl_air_max_hus = elu;
                     g_air_diag.acl_air_last_hus = elu;
+                    uint32_t decl = NODE_DUR(rs);
+                    if (elu > decl) {
+                        uint32_t ov = elu - decl;
+                        ++g_drop_diag.acl_overrun_count;
+                        if (ov > g_drop_diag.acl_overrun_max_hus) g_drop_diag.acl_overrun_max_hus = ov;
+                    }
                 } else {
                     ++g_air_diag.bis_ends;
                     if (elu < g_air_diag.bis_air_min_hus) g_air_diag.bis_air_min_hus = elu;
@@ -1386,6 +1484,7 @@ static void RT_IRAM rt_prog_skip_isr(void)
                     return;
                 }
                 finishing_mask |= bit;
+                rt_restore_cs_cap(cursor);
                 uint32_t coarse = PROG_COARSE(cursor);
                 uint32_t cbk = PROG_CBK(cursor);
                 uint32_t token = PROG_TOKEN(cursor);
@@ -1468,6 +1567,13 @@ void RT_IRAM c3_rt_sched_set_acl_defer_max(uint8_t max_skips)
     g_rt_sched.acl_defer_max = max_skips;
 }
 
+void RT_IRAM c3_rt_sched_set_acl_max_evt_slots(uint16_t max_slots)
+{
+    unsigned saved = rt_lock();
+    g_rt_sched.acl_max_evt_slots = max_slots;
+    rt_unlock(saved);
+}
+
 void RT_IRAM c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb)
 {
     unsigned saved = rt_lock();
@@ -1537,6 +1643,7 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
     for (unsigned slot = 0u; active_ret; ++slot, active_ret >>= 1) {
         if (!(active_ret & 1u)) continue;
         if ((c3_rt_family_t)retained[slot][0] != C3_RT_BIS) {
+            ++g_drop_diag.cutoff_ret_busy;
             rt_unlock(saved);
             return false;
         }
@@ -1564,16 +1671,23 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
         c3_rt_family_t wfam = rt_family(w);
         if (mode != 0u && prio < RT_BIS_NATIVE_PRIO &&
             lead >= RT_BIS_OPP_GUARD_HUS && lead < RT_WRAP_HUS / 2u) {
-            if (lead < 22000u) out->adv_overlap = true;
+            if (lead < 22000u) {
+                out->adv_overlap = true;
+                ++g_drop_diag.cutoff_adv_overlap;
+            }
             w = rt_ptr(NODE_NEXT(w));
             continue;
         }
         if (allow_acl_defer && !acl_deferred_one && mode == 0u) {
+            uint32_t close_hus = ((uint32_t)g_rt_sched.prog_delay + 1u) * 625u + 300u;
             if (prio > out->acl_prio_seen) out->acl_prio_seen = prio;
+            if (prio > g_drop_diag.cutoff_acl_prio_max) g_drop_diag.cutoff_acl_prio_max = prio;
             if (prio >= RT_BIS_NATIVE_PRIO) {
                 out->acl_prio_blocked = true;
-            } else if (lead < 3500u || lead >= RT_WRAP_HUS / 2u) {
+                ++g_drop_diag.cutoff_acl_prio;
+            } else if (lead < close_hus || lead >= RT_WRAP_HUS / 2u) {
                 out->acl_close_blocked = true;
+                ++g_drop_diag.cutoff_acl_close;
             } else {
                 if (wfam == C3_RT_ACL && g_rt_sched.acl_skip_streak < rt_acl_defer_limit()) {
                     acl_deferred_one = true;
@@ -1582,6 +1696,7 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
                     continue;
                 }
                 out->acl_nondef_blocked = true;
+                ++g_drop_diag.cutoff_acl_nondef;
             }
         }
         uint32_t wait_guard = (setup_guard_hus > RT_BIS_NATIVE_GUARD_HUS)
@@ -1594,6 +1709,7 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
             : RT_WRAP_HUS - (wait_guard - wait_start);
         uint64_t cutoff = rt_elapsed_hus(guarded, now_hus);
         if (!cutoff || cutoff >= RT_WRAP_HUS / 2u) {
+            ++g_drop_diag.cutoff_zero;
             rt_unlock(saved);
             return false;
         }
@@ -1625,6 +1741,18 @@ void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset)
     if (out->bis_air_min_hus == UINT32_MAX) out->bis_air_min_hus = 0u;
     if (reset) {
         rt_air_diag_reset();
+    }
+    rt_unlock(saved);
+}
+
+void c3_rt_sched_get_drop_diag(c3_rt_sched_drop_diag_t *out, bool reset)
+{
+    if (!out) return;
+    unsigned saved = rt_lock();
+    *out = g_drop_diag;
+    out->prog_delay = g_rt_sched.prog_delay;
+    if (reset) {
+        rt_drop_diag_reset();
     }
     rt_unlock(saved);
 }
@@ -1742,18 +1870,29 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
                      : : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
                          "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
     const uintptr_t em_base = em_a0;
+    register uintptr_t cs_a0 __asm__("a0") = 0x0400u;
+    __asm__ volatile("call r_emi_get_mem_addr_by_offset" : "+r"(cs_a0)
+                     : : "ra", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+                         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
+    const uintptr_t em_cs_base = cs_a0;
 
     bool ok = stock && !(stock & 3u) &&
         esp_ptr_in_dram((const void *)stock) &&
         rt_v3_baseline((const uint32_t *)stock) &&
         em_base && !(em_base & 1u) && esp_ptr_in_dram((const void *)em_base) &&
+        em_cs_base && !(em_cs_base & 1u) &&
+        esp_ptr_in_dram((const void *)em_cs_base) &&
+        esp_ptr_in_dram((const void *)(em_cs_base + 12u * 90u - 1u)) &&
         btdm_power_state_active() && idle_hardware();
 
     if (ok) {
         memset(&g_rt_sched, 0, sizeof g_rt_sched);
         memset(retained, 0, sizeof retained);
         memset(retained_fam, 0, sizeof retained_fam);
+        memset(retained_cs_cap, 0, sizeof retained_cs_cap);
+        held_bis_node = 0u;
         rt_air_diag_reset();
+        rt_drop_diag_reset();
         retained_mask = 0u;
         finishing_mask = 0u;
         bis_programs = 0u;
@@ -1763,6 +1902,7 @@ bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
         g_rt_sched.stock_table = stock;
         g_rt_sched.stock_prog_push = RT_REAL_PROG_PUSH_ADDR;
         g_rt_sched.em_base = em_base;
+        g_rt_sched.em_cs_base = em_cs_base;
         g_rt_sched.prog_delay = delay;
         g_rt_sched.finish_begin = finish_begin;
         g_rt_sched.finish_end = finish_end;
@@ -1872,12 +2012,16 @@ void c3_rt_sched_test_bind(c3_rt_sched_test_io_t *io,
     bis_prog_node = 0u;
     start_dispatch_depth = 0u;
     memset(retained_fam, 0, sizeof retained_fam);
+    memset(retained_cs_cap, 0, sizeof retained_cs_cap);
+    held_bis_node = 0u;
     rt_air_diag_reset();
+    rt_drop_diag_reset();
     s_host_ptr_count = 0u;
     g_test_io = io;
     if (io) {
         g_rt_sched.prog_delay = io->prog_delay;
         g_rt_sched.em_base = (uintptr_t)io->em_base;
+        g_rt_sched.em_cs_base = (uintptr_t)io->em_cs_base;
         g_rt_sched.active = 1u;
     }
     g_rt_sched.finish_begin = finish_begin;

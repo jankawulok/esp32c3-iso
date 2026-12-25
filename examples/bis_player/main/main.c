@@ -646,19 +646,25 @@ static void
 update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
 {
     if (conn_itvl == 0u) {
-        c3_rt_sched_set_acl_defer_max(4u);
+        c3_rt_sched_set_acl_defer_max(5u);
+        c3_rt_sched_set_acl_max_evt_slots(2u);
     } else if (conn_itvl <= 16u) {
         c3_rt_sched_set_acl_defer_max(6u);
+        c3_rt_sched_set_acl_max_evt_slots(2u);
     } else if (conn_itvl <= 48u) {
         c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
+        c3_rt_sched_set_acl_max_evt_slots(2u);
     } else {
         c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
+        c3_rt_sched_set_acl_max_evt_slots(2u);
     }
 }
 #endif
 
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
 static atomic_bool s_acl_upd_subscribed;
+static atomic_uint s_acl_tx_octets, s_acl_tx_time, s_acl_rx_octets, s_acl_rx_time;
+static atomic_uint s_acl_tx_phy, s_acl_rx_phy;
 #endif
 
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
@@ -742,20 +748,41 @@ drain_gap_logs(void)
 #if C3_CIS_RE_RT_SCHED
         c3_rt_sched_air_diag_t ad;
         c3_rt_sched_get_air_diag(&ad, true);
+        c3_rt_sched_drop_diag_t dd;
+        c3_rt_sched_get_drop_diag(&dd, false);
         const c3_rt_sched_t *rt = c3_rt_sched_state();
-        ESP_LOGW(TAG, "AIR kind=%u acl_ins=%" PRIu32 " node=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
+        ESP_LOGW(TAG, "AIR kind=%u pd=%u acl_ins=%" PRIu32 " node=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
                  " desc=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus"
-                 " acl_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")"
+                 " acl_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ",ov=%" PRIu32 "/%" PRIu32 ")"
                  " bis_air=%" PRIu32 "..%" PRIu32 "(%" PRIu32 ")hus(n=%" PRIu32 ")"
                  " rt=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "us",
-                 (unsigned)e->kind, ad.acl_ins_count,
+                 (unsigned)e->kind, (unsigned)dd.prog_delay, ad.acl_ins_count,
                  ad.acl_node_dur_min_hus, ad.acl_node_dur_max_hus, ad.acl_node_dur_last_hus,
                  ad.acl_desc_dur_min_hus, ad.acl_desc_dur_max_hus, ad.acl_desc_dur_last_hus,
                  ad.acl_air_min_hus, ad.acl_air_max_hus, ad.acl_air_last_hus, ad.acl_ends,
+                 dd.acl_overrun_count, dd.acl_overrun_max_hus,
                  ad.bis_air_min_hus, ad.bis_air_max_hus, ad.bis_air_last_hus, ad.bis_ends,
                  rt->insert_cycles_max / 160u,
                  rt->start_cycles_max / 160u,
                  rt->end_cycles_max / 160u);
+        ESP_LOGW(TAG, "DROP ins=%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+                 " hold=%" PRIu32 " plate=%" PRIu32 "(bar=%" PRIu32 ")"
+                 " cut=%" PRIu32 "/%" PRIu32 " aprio=%" PRIu32 "(max=%u) aclose=%" PRIu32
+                 " anondef=%" PRIu32 " advov=%" PRIu32 " mcap=%" PRIu32
+                 " phy=%u/%u dle=%u/%u/%u/%u",
+                 dd.bis_ins_refuse_early, dd.bis_ins_refuse_retained,
+                 dd.bis_ins_refuse_curr, dd.bis_ins_refuse_wait,
+                 dd.bis_barrier_holds, dd.bis_prep_late, dd.bis_prep_late_after_barrier,
+                 dd.cutoff_ret_busy, dd.cutoff_zero,
+                 dd.cutoff_acl_prio, (unsigned)dd.cutoff_acl_prio_max,
+                 dd.cutoff_acl_close, dd.cutoff_acl_nondef, dd.cutoff_adv_overlap,
+                 dd.acl_maxevt_caps,
+                 (unsigned)atomic_load_explicit(&s_acl_tx_phy, memory_order_relaxed),
+                 (unsigned)atomic_load_explicit(&s_acl_rx_phy, memory_order_relaxed),
+                 (unsigned)atomic_load_explicit(&s_acl_tx_octets, memory_order_relaxed),
+                 (unsigned)atomic_load_explicit(&s_acl_tx_time, memory_order_relaxed),
+                 (unsigned)atomic_load_explicit(&s_acl_rx_octets, memory_order_relaxed),
+                 (unsigned)atomic_load_explicit(&s_acl_rx_time, memory_order_relaxed));
 #endif
         ++t;
         atomic_store_explicit(&s_gap_log_tail, t, memory_order_release);
@@ -789,6 +816,12 @@ request_acl_conn_update(uint16_t handle)
         if (rc != 0) {
             ESP_LOGW(TAG, "request ACL update rc=%d", rc);
         }
+        /* Bound single-packet TX airtime on the BLE console ACL link (~372 us
+         * at 2M PHY for 80 B) and request 2M PHY explicitly. */
+        (void)ble_gap_set_prefered_le_phy(handle, BLE_GAP_LE_PHY_2M_MASK,
+                                          BLE_GAP_LE_PHY_2M_MASK,
+                                          BLE_GAP_LE_PHY_CODED_ANY);
+        (void)ble_gap_set_data_len(handle, 80u, 680u);
     }
 #else
     if (ble_gap_conn_find(handle, &desc) == 0 &&
@@ -827,6 +860,12 @@ gap_event(struct ble_gap_event *event, void *arg)
             acl_conn_upd_retries = 0u;
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
             atomic_store_explicit(&s_acl_upd_subscribed, false, memory_order_release);
+            atomic_store_explicit(&s_acl_tx_octets, 27u, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_tx_time, 328u, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_rx_octets, 27u, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_rx_time, 328u, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_tx_phy, 1u, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_rx_phy, 1u, memory_order_relaxed);
 #endif
             ble_console_on_connect(connection_handle);
 #if C3_CIS_RE_ACL_BIS_SINGLE_PROBE
@@ -1024,6 +1063,24 @@ gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_MTU:
         ble_console_on_mtu(event->mtu.value);
+        return 0;
+
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        atomic_store_explicit(&s_acl_tx_octets, event->data_len_chg.max_tx_octets, memory_order_relaxed);
+        atomic_store_explicit(&s_acl_tx_time, event->data_len_chg.max_tx_time, memory_order_relaxed);
+        atomic_store_explicit(&s_acl_rx_octets, event->data_len_chg.max_rx_octets, memory_order_relaxed);
+        atomic_store_explicit(&s_acl_rx_time, event->data_len_chg.max_rx_time, memory_order_relaxed);
+#endif
+        return 0;
+
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
+        if (event->phy_updated.status == 0) {
+            atomic_store_explicit(&s_acl_tx_phy, event->phy_updated.tx_phy, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_rx_phy, event->phy_updated.rx_phy, memory_order_relaxed);
+        }
+#endif
         return 0;
 
     default:

@@ -7,6 +7,7 @@
 /* Native prefix fields used by the flat arbiter, with naturally aligned storage. */
 static uint32_t acl[9], bis[9], bis2[9], bis3[9], scan[9], adv[9], aux[9], per_adv[9], sync_elt[9], i154_elt[9], unknown[9];
 static uint32_t arb[5], prog[65], em[64];
+static uint16_t em_cs[12 * 45];
 static uint8_t *const queue = (uint8_t *)prog;
 static c3_rt_family_t family(uintptr_t node)
 {
@@ -59,6 +60,7 @@ static void reset_hw(c3_rt_sched_test_io_t *io)
     memset(arb, 0, sizeof arb);
     memset(prog, 0, sizeof prog);
     memset(em, 0, sizeof em);
+    memset(em_cs, 0, sizeof em_cs);
     memset(acl, 0, sizeof acl);
     memset(bis, 0, sizeof bis);
     memset(bis2, 0, sizeof bis2);
@@ -72,6 +74,8 @@ static void reset_hw(c3_rt_sched_test_io_t *io)
     io->now_fine = 0u;
     io->on_cb_cancel = NULL;
     io->on_prog_cbk = NULL;
+    io->on_rom_push = publish;
+    io->em_cs_base = (uint8_t *)em_cs;
     io->timer_coarse = 0u;
     io->timer_fine = 0u;
     s_reinsert_on_prog = false;
@@ -102,6 +106,198 @@ static void on_foreign_idle_cb(void)
 static bool mock_tx_is_node(uintptr_t node, uint32_t start_cb, uint32_t cancel_cb)
 {
     return node == (uintptr_t)bis3 && start_cb == 0xaaaau && cancel_cb == 0xbbbbu;
+}
+
+static uint16_t s_seen_cs_max_on_push;
+static uint16_t s_seen_cs_min_on_push;
+static uint16_t s_seen_cs_max_on_cbk;
+static uint16_t s_seen_cs_min_on_cbk;
+static bool s_fail_next_push;
+
+static bool publish_capture_cs(void *raw)
+{
+    uint8_t act_id = ((const uint8_t *)raw)[24];
+    s_seen_cs_max_on_push = em_cs[act_id * 45u + 16u];
+    s_seen_cs_min_on_push = em_cs[act_id * 45u + 15u];
+    if (s_fail_next_push) {
+        s_fail_next_push = false;
+        return false;
+    }
+    return publish(raw);
+}
+
+static void on_prog_capture_cs(uintptr_t cbk, uint32_t coarse, uint32_t token, uint32_t status)
+{
+    (void)cbk;
+    (void)coarse;
+    (void)token;
+    (void)status;
+    /* Verify CS+32/CS+30 are restored BEFORE r_lld_con_frm_cbk executes. */
+    s_seen_cs_max_on_cbk = em_cs[2u * 45u + 16u];
+    s_seen_cs_min_on_cbk = em_cs[2u * 45u + 15u];
+}
+
+static void test_acl_coex_guards_maxevt_and_drop_diag(c3_rt_sched_test_io_t *io)
+{
+    c3_rt_sched_drop_diag_t dd;
+
+    /* 1. Asymmetric guards: BIS -> ACL = 1400 hus, ACL -> BIS = 1800 hus. */
+    reset_hw(io);
+    c3_rt_sched_set_acl_defer_max(1u);
+    /* BIS at 110*625 (68750), dur=625 -> end=69375; +1400 = 70775 = 113*625 + 150. */
+    bis[1] = 110u; bis[2] = 0u; bis[4] = 625u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    /* ACL at 113*625 + 149 (gap = 1399 hus) -> refused. */
+    acl[1] = 113u; acl[2] = 149u; acl[4] = 625u; acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 1u);
+    /* ACL at 113*625 + 150 (gap = 1400 hus) -> accepted. */
+    acl[1] = 113u; acl[2] = 150u; acl[4] = 625u; acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Now reverse direction: ACL at 110*625 (68750), dur=625 -> end=69375.
+     * With ACL -> BIS = 1800 hus, earliest non-colliding BIS is 71175 = 113*625 + 550. */
+    reset_hw(io);
+    c3_rt_sched_set_acl_defer_max(1u);
+    acl[1] = 110u; acl[2] = 0u; acl[4] = 625u; acl[5] = 250u << 16; /* non-deferrable prio */
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    /* Gap = 1799 hus (113*625 + 549) -> refused even though > 1400 hus. */
+    bis[1] = 113u; bis[2] = 549u; bis[4] = 625u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 1u);
+    c3_rt_sched_get_drop_diag(&dd, false);
+    assert(dd.bis_ins_refuse_wait == 1u);
+    /* Gap = 1800 hus (113*625 + 550) -> accepted cleanly. */
+    bis[1] = 113u; bis[2] = 550u; bis[4] = 625u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    assert(!c3_rt_sched_state()->fault);
+
+    /* 2. Consecutive phase-collision deferrals with acl_defer_max = 4. */
+    reset_hw(io);
+    c3_rt_sched_set_acl_defer_max(4u);
+    for (unsigned s = 1u; s <= 4u; ++s) {
+        acl[1] = 110u + 10u * s; acl[2] = 0u; acl[4] = 1250u; acl[5] = 31u << 16;
+        assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+        bis[1] = 110u + 10u * s; bis[2] = 0u; bis[4] = 1250u; bis[5] = 250u << 16;
+        assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+        assert(c3_rt_sched_state()->acl_skip_streak == s);
+        c3_rt_sched_test_arb_sw_isr();
+        assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+    }
+    /* 5th consecutive collision refused; ACL start resets streak back to 0. */
+    acl[1] = 160u; acl[2] = 0u; acl[4] = 1250u; acl[5] = 31u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    bis[1] = 160u; bis[2] = 0u; bis[4] = 1250u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 1u);
+    io->now_coarse = 158u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(acl));
+    assert(c3_rt_sched_state()->acl_skip_streak == 0u && c3_rt_sched_acl_defer_allowed());
+
+    /* 3. Barrier hold + PREP_LATE under extended ACL + overrun accounting. */
+    reset_hw(io);
+    io->prog_delay = 3u;
+    c3_rt_sched_test_bind(io, NULL, NULL);
+    acl[1] = 110u; acl[2] = 0u; acl[4] = 1250u; acl[5] = 31u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    uint32_t d_acl[8] = {0x1111u, 110u, 0u, 1250u, 2u, 0u, 2u, 0u};
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    /* BIS at 116*625 (gap = 2500 > 1800). At now=113 it is PREP_DUE (prog_delay=3)
+     * and held by PROG_COUNT barrier. */
+    bis[1] = 116u; bis[2] = 0u; bis[4] = 1250u; bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    io->now_coarse = 113u; io->now_fine = 0u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[0] == c3_rt_sched_test_track(bis) && !arb[2]);
+    /* ACL overruns past BIS's PREP_LATE boundary (116 - 3 + 1 = 114, now=115). */
+    io->now_coarse = 115u; io->now_fine = 0u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(!arb[0] && arb[3] == c3_rt_sched_test_track(bis));
+    c3_rt_sched_test_arb_sw_isr();
+    /* ACL finishes at 115*625 -> actual air = 5*625 = 3125 hus vs decl 1250 -> overrun 1875. */
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    c3_rt_sched_get_drop_diag(&dd, false);
+    assert(dd.prog_delay == 3u);
+    assert(dd.bis_barrier_holds == 1u);
+    assert(dd.bis_prep_late == 1u);
+    assert(dd.bis_prep_late_after_barrier == 1u);
+    assert(dd.acl_overrun_count == 1u && dd.acl_overrun_max_hus == 1875u);
+
+    /* 4. EM_BLE_CS->MAXEVTIME (CS+32) & MINEVTIME (CS+30) static cap, dynamic cap,
+     * pre-callback restore on end/skip, failed-push restore, and CONNECT_IND skip. */
+    reset_hw(io);
+    io->prog_delay = 2u;
+    c3_rt_sched_test_bind(io, NULL, NULL);
+    io->on_rom_push = publish_capture_cs;
+    io->on_prog_cbk = on_prog_capture_cs;
+    em_cs[2u * 45u + 16u] = 110u; /* stock MAXEVTIME */
+    em_cs[2u * 45u + 15u] = 4u;   /* stock MINEVTIME */
+    c3_rt_sched_set_acl_max_evt_slots(2u);
+    acl[1] = 110u; acl[2] = 0u; acl[4] = 3260u; acl[5] = 31u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    uint32_t d_cap[8] = {0x1111u, 110u, 0u, 3260u, 2u, 0u, 2u, 0u}; /* act_id=2 at byte 24 */
+    assert(c3_rt_sched_prog_push(d_cap));
+    assert(s_seen_cs_max_on_push == 2u && s_seen_cs_min_on_push == 2u);
+    assert(em_cs[2u * 45u + 16u] == 2u && em_cs[2u * 45u + 15u] == 2u);
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(s_seen_cs_max_on_cbk == 110u && s_seen_cs_min_on_cbk == 4u);
+    assert(em_cs[2u * 45u + 16u] == 110u && em_cs[2u * 45u + 15u] == 4u);
+    c3_rt_sched_get_drop_diag(&dd, false);
+    assert(dd.acl_maxevt_caps == 1u);
+
+    /* Dynamic cap against waiting BIS (static cap = 0) + restore on skip. */
+    c3_rt_sched_set_acl_max_evt_slots(0u);
+    bis[1] = 117u; bis[2] = 0u; bis[4] = 1250u; bis[5] = 250u << 16; /* 4375 hus after 110 */
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    acl[1] = 110u; acl[2] = 0u; acl[4] = 1250u; acl[5] = 31u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    uint32_t d_dyn[8] = {0x1111u, 110u, 0u, 1250u, 2u, 0u, 2u, 0u};
+    /* budget = 4375 - 1800 = 2575 -> 2575/1250 = 2 slots. */
+    assert(c3_rt_sched_prog_push(d_dyn));
+    assert(s_seen_cs_max_on_push == 2u && s_seen_cs_min_on_push == 2u);
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[1u * 4u] = 6u << 3;
+    c3_rt_sched_test_prog_skip_isr();
+    assert(s_seen_cs_max_on_cbk == 110u && s_seen_cs_min_on_cbk == 4u);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+
+    /* CONNECT_IND exemption (NODE_DUR >= 12000 hus must NOT be capped). */
+    c3_rt_sched_set_acl_max_evt_slots(1u);
+    acl[1] = 120u; acl[2] = 0u; acl[4] = 21546u; acl[5] = 31u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    uint32_t d_conn[8] = {0x1111u, 120u, 0u, 21546u, 2u, 0u, 2u, 0u};
+    assert(c3_rt_sched_prog_push(d_conn));
+    assert(s_seen_cs_max_on_push == 110u && s_seen_cs_min_on_push == 4u);
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[2u * 4u] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+
+    /* Failed stock_prog_push restores CS+32/CS+30 immediately. */
+    acl[1] = 130u; acl[2] = 0u; acl[4] = 3260u; acl[5] = 31u << 16;
+    arb[2] = c3_rt_sched_test_track(acl);
+    s_fail_next_push = true;
+    assert(!c3_rt_sched_prog_push(d_cap));
+    assert(em_cs[2u * 45u + 16u] == 110u && em_cs[2u * 45u + 15u] == 4u);
+
+    /* 5. Dynamic prog_delay close_hus in c3_rt_sched_standalone_cutoff(). */
+    reset_hw(io);
+    io->prog_delay = 3u;
+    c3_rt_sched_test_bind(io, NULL, NULL);
+    c3_rt_sched_set_acl_defer_max(4u);
+    c3_rt_sched_cutoff_t cut;
+    /* close_hus = (3+1)*625 + 300 = 2800 hus. ACL at 105*625 (lead=3125) is deferrable! */
+    acl[1] = 105u; acl[2] = 0u; acl[4] = 1250u; acl[5] = 31u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(100u * 625u, true, 1400u, &cut));
+    assert(cut.valid && cut.acl_deferred && !cut.acl_close_blocked);
+    /* Lead = 2500 (< 2800) -> acl_close_blocked. */
+    assert(c3_rt_sched_standalone_cutoff(101u * 625u, true, 1400u, &cut));
+    assert(cut.valid && cut.has_cutoff && cut.acl_close_blocked && !cut.acl_deferred);
+    io->prog_delay = 2u;
 }
 
 static void test_per_adv_and_bis_tx(c3_rt_sched_test_io_t *io)
@@ -990,6 +1186,7 @@ int main(void)
     test_per_adv_and_bis_tx(&io);
     test_i154_family_and_hygiene(&io);
     test_foreign_idle_callback(&io);
+    test_acl_coex_guards_maxevt_and_drop_diag(&io);
     test_conflict_equivalence(&io);
     puts("rt_sched_v3: PASS");
 }

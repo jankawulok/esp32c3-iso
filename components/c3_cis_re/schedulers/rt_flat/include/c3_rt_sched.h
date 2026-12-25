@@ -30,6 +30,8 @@ typedef struct {
     uintptr_t stock_table;
     uintptr_t stock_prog_push;
     uintptr_t em_base;
+    uintptr_t em_cs_base;
+    uint16_t acl_max_evt_slots;
     uint8_t prog_delay;
     volatile uint8_t active;
     volatile uint8_t fault;
@@ -83,6 +85,27 @@ typedef struct {
 } c3_rt_sched_air_diag_t;
 
 typedef struct {
+    uint32_t bis_ins_refuse_early;
+    uint32_t bis_ins_refuse_retained;
+    uint32_t bis_ins_refuse_curr;
+    uint32_t bis_ins_refuse_wait;
+    uint32_t bis_barrier_holds;
+    uint32_t bis_prep_late;
+    uint32_t bis_prep_late_after_barrier;
+    uint32_t cutoff_ret_busy;
+    uint32_t cutoff_zero;
+    uint32_t cutoff_acl_prio;
+    uint32_t cutoff_acl_close;
+    uint32_t cutoff_acl_nondef;
+    uint32_t cutoff_adv_overlap;
+    uint32_t acl_overrun_count;
+    uint32_t acl_overrun_max_hus;
+    uint32_t acl_maxevt_caps;
+    uint8_t cutoff_acl_prio_max;
+    uint8_t prog_delay;
+} c3_rt_sched_drop_diag_t;
+
+typedef struct {
     bool valid;
     bool has_cutoff;
     bool adv_overlap;
@@ -99,6 +122,7 @@ bool c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defer,
                                    uint32_t setup_guard_hus,
                                    c3_rt_sched_cutoff_t *out);
 void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset);
+void c3_rt_sched_get_drop_diag(c3_rt_sched_drop_diag_t *out, bool reset);
 
 bool c3_rt_sched_activate(c3_rt_finish_begin_fn_t finish_begin,
                           c3_rt_finish_end_fn_t finish_end);
@@ -113,6 +137,7 @@ bool c3_rt_sched_prog_skip(void);
 bool c3_rt_sched_reconcile(void);
 bool c3_rt_sched_acl_defer_allowed(void);
 void c3_rt_sched_set_acl_defer_max(uint8_t max_skips);
+void c3_rt_sched_set_acl_max_evt_slots(uint16_t max_slots);
 void c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb);
 void c3_rt_sched_set_bis_tx_hooks(const c3_rt_bis_tx_hooks_t *hooks);
 void c3_rt_sched_set_i154_hooks(const c3_rt_i154_hooks_t *hooks);
@@ -124,6 +149,7 @@ typedef struct {
     uint8_t *sch_arb_env;
     uint8_t *sch_prog_env;
     uint8_t *em_base;
+    uint8_t *em_cs_base;
     uint8_t prog_delay;
     uint32_t now_coarse;
     uint32_t now_fine;

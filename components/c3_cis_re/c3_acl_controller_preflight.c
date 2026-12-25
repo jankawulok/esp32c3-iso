@@ -325,8 +325,22 @@ static void stream_poll(void)
                 uint64_t span6=standalone_elapsed(stream_rec_batch[5].start_hus,stream_rec_batch[0].start_hus)+
                                stream_rec_batch[5].duration_hus;
                 unsigned first_slice=(adv_overlap && span6>15000u)?1u:0u;
+                /* 1. Try 6-copy then 4-copy WITHOUT deferring ACL first so ACL
+                 *    events landing in Gap #2 execute cleanly and keep
+                 *    acl_skip_streak / lld_con RX-window drift small. */
                 for(unsigned si=first_slice;si<2u && !admit;++si) {
                     admit=standalone_load_and_fit(now,stream_rec_batch,slices[si],has_cutoff,cutoff,min_lead);
+                }
+                /* 2. When ACL collides with BIS1/BIS2 c0 and must be deferred,
+                 *    run full 6-copy (3+3) first so both BIS channels retain
+                 *    c1/c2 RF recovery across the deferred interval. */
+                if(!admit && first_slice==0u) {
+                    admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[0],min_lead,
+                        &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                }
+                if(!admit) {
+                    admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[1],min_lead,
+                        &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
                 }
                 if(!admit) {
                     c3_iso_sched_request_t c0_pair[2]={stream_rec_batch[0],stream_rec_batch[3]};

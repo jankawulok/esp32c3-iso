@@ -491,15 +491,23 @@ static void control_task(void *context)
         if (atomic_exchange(&s_vol_dirty, false)) volume_due_us = now + 3000000;
         if (volume_due_us &&
             (now >= volume_due_us || !c3_le_audio_peripheral_is_connected())) {
-            uint8_t v = 0u;
-            bool m = false;
-            c3_le_audio_gatt_get_volume(&v, &m);
-            if ((v == s_saved_vol && m == s_saved_muted) || nvs_save_volume(v, m)) {
-                volume_due_us = 0;
-                s_saved_vol = v;
-                s_saved_muted = m;
-            } else {
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+            if (!speaker_sched_bis_is_idle() && c3_le_audio_peripheral_is_connected()) {
+                /* Defer flash/NVS volume writes while concurrent BIS RX is active. */
                 volume_due_us = now + 3000000;
+            } else
+#endif
+            {
+                uint8_t v = 0u;
+                bool m = false;
+                c3_le_audio_gatt_get_volume(&v, &m);
+                if ((v == s_saved_vol && m == s_saved_muted) || nvs_save_volume(v, m)) {
+                    volume_due_us = 0;
+                    s_saved_vol = v;
+                    s_saved_muted = m;
+                } else {
+                    volume_due_us = now + 3000000;
+                }
             }
         }
 
