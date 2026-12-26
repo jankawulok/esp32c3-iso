@@ -71,3 +71,18 @@ bool c3_playout_start_target(uint64_t target_hus,uint64_t now_hus,uint64_t wrap_
  *2ms startup lead is admitted; clock bracket and maximum horizon unchanged. */
 bool c3_playout_start_target_buffered(uint64_t target_hus,uint64_t now_hus,uint64_t wrap_hus,
  uint64_t before_us,uint64_t after_us,uint64_t *local_target_us);
+
+/* Stream-fractional PI + feedforward phase servo (200 ms / 20-frame cadence).
+ * Pulls residual startup offset and crystal drift smoothly to 0 us within
+ * [-100, +100] ppm with bounded slew and bumpless feedforward handoff. */
+typedef struct {
+    int32_t ff_ppm;
+    int32_t integral_milli;
+    int32_t command_ppm;
+    int64_t err_sum_us;
+    uint32_t err_count;
+    bool initialized;
+} c3_playout_phase_servo_t;
+void c3_playout_phase_servo_init(c3_playout_phase_servo_t *);
+void c3_playout_phase_servo_set_ff(c3_playout_phase_servo_t *,int32_t ff_ppm);
+bool c3_playout_phase_servo_observe(c3_playout_phase_servo_t *,int32_t err_us,int32_t *command_ppm);

@@ -1,5 +1,13 @@
 # Status and remaining work
 
+## Deterministic Hardware-Timed I2S Launch & Zero-Phase Convergence (`ph -> 0 µs`) (2026-12-26)
+
+- **Status: LIVE SILICON VERIFIED (`1 µs` peak-to-peak startup jitter across 6 consecutive boots, `skip=0`, steady-state `ph` centered at `-0.4 µs` / `-2..0 µs` across 60 s `watch=ON` soak with `dPLC=0/0`, `hw_u=0`, `sw_u=0`, `fault=0/0`)** — ESP32-C3 v0.4 (`/dev/cu.usbmodem13201`, `examples/bis_player`, ELF `66168686...`) against untouched nRF52840 `Max_PDU = 225U`.
+- **Implemented**:
+  - **Preemption-free hardware-timed launch** ([`c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c)): pre-stages I2S + GDMA via stock public `i2s_channel_preload_data()` + `i2s_channel_enable()` while holding `tx_slave_mod=1` so zero samples leak before `target`, pauses `tx_start=0` + latches master mode, then triggers `I2S0.tx_conf.tx_start = 1` from an on-demand one-shot `IRAM_ATTR` `gptimer` ISR (`intr_priority=2`, strictly below BLE/Flat-RT priority `3`, zero interrupt masking, immediately freed after launch; `1 µs` trigger window, `+2..+3 µs` from `target`).
+  - **Hardware-EOF phase measurement & closed-loop PI+FF phase servo** ([`c3_bis_playout_model.h`](../components/c3_cis_re/priv_include/c3_bis_playout_model.h), [`c3_bis_playout_model.c`](../components/c3_cis_re/c3_bis_playout_model.c), [`c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c)): timestamps GDMA `desc[1]` EOF inside `IRAM_ATTR` `sent()`, subtracts ISR→task wakeup/`memcpy` latency, adds the measured `52 µs` (~2.5-sample) ESP32-C3 I2S TX AFIFO/serializer pipeline lead, and runs an overdamped 200 ms PI+FF phase servo (`Kp=1.0`, `Ki=0.20`, `±15 ppm/step` slew, bumpless RF `ff_ppm` handoff) driving DOUT phase smoothly to `0 µs` (or `trim_us`).
+- [Validation details](validation.md#deterministic-hardware-timed-i2s-launch--zero-phase-convergence-2026-12-26).
+
 ## BLE CIS Feasibility Audit & Pre-PoC Silicon Gates + BIS `Max_PDU == SDU` Spacing Audit (2026-12-26)
 
 - **BLE CIS Feasibility Verdict: CONDITIONAL GO (C3 ↔ nRF52840: GO; C3 Central → Commercial LE Audio Headphones: CONDITIONAL GO; Commercial Phone/PC Central → C3 Peripheral: NO-GO general)** — read-only static RE (`esp32c3_rev3_rom.elf` + `libbtdm_app.a`) + two-board live silicon RF gates (ESP32-C3 rev v0.4 ↔ nRF52840 raw 2M `NRF_RADIO`) + live 160 MHz HW-AES CCM benchmark; zero production C changes. Full receipts in [`docs/reverse_engineering/cis_feasibility_audit.md`](reverse_engineering/cis_feasibility_audit.md):

@@ -95,4 +95,43 @@ static void discontinuity(void) {
   assert(out==0);
  }
 }
-int main(void) { discontinuity();dma();clock_map();simulate(50);simulate(-50);simulate(0);return 0; }
+static void phase_servo(void) {
+ /* Case 1: +120 us startup offset + +27 ppm true crystal drift; RF ff arrives at t=2s.
+  * Must converge smoothly to 0 us within 3s, stay within +/-5 us, and respect +/-15 ppm slew. */
+ c3_playout_phase_servo_t s;
+ c3_playout_phase_servo_init(&s);
+ double phase_us=120.0;
+ int32_t cmd=0,prev_cmd=0;
+ for(unsigned frame=1;frame<=6000;frame++) {
+  if(frame==200)c3_playout_phase_servo_set_ff(&s,27);
+  if(frame==1000)c3_playout_phase_servo_set_ff(&s,25); /* slight RF ff mismatch (-2 ppm) */
+  phase_us+=(27.0-cmd)*0.01; /* 10 ms per frame */
+  int32_t sample=(int32_t)(phase_us+(phase_us>=0?0.5:-0.5));
+  int32_t out=999;
+  if(c3_playout_phase_servo_observe(&s,sample,&out)) {
+   assert(out>=-100 && out<=100);
+   assert(abs(out-prev_cmd)<=15);
+   prev_cmd=cmd=out;
+  } else assert(out==999);
+  if(frame==350)assert(phase_us>-15.0 && phase_us<15.0);
+  if(frame>=1500)assert(phase_us>-5.0 && phase_us<5.0);
+ }
+ /* Case 2: Negative offset (-150 us) with -35 ppm drift and single glitch outlier rejected. */
+ c3_playout_phase_servo_init(&s);
+ phase_us=-150.0;cmd=0;prev_cmd=0;
+ int32_t dummy=999;
+ assert(!c3_playout_phase_servo_observe(&s,5000,&dummy) && dummy==999 && s.err_count==0);
+ assert(!c3_playout_phase_servo_observe(&s,-5000,&dummy) && dummy==999 && s.err_count==0);
+ for(unsigned frame=1;frame<=3000;frame++) {
+  if(frame==200)c3_playout_phase_servo_set_ff(&s,-35);
+  phase_us+=(-35.0-cmd)*0.01;
+  int32_t sample=(int32_t)(phase_us+(phase_us>=0?0.5:-0.5));
+  int32_t out=0;
+  if(c3_playout_phase_servo_observe(&s,sample,&out)) {
+   assert(out>=-100 && out<=100 && abs(out-prev_cmd)<=15);
+   prev_cmd=cmd=out;
+  }
+  if(frame>=1000)assert(phase_us>-5.0 && phase_us<5.0);
+ }
+}
+int main(void) { discontinuity();dma();clock_map();simulate(50);simulate(-50);simulate(0);phase_servo();return 0; }

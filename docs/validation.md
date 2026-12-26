@@ -1,5 +1,25 @@
 # Packaging validation
 
+## Deterministic Hardware-Timed I2S Launch & Zero-Phase Convergence (2026-12-26)
+
+- **Scope**: [`components/c3_cis_re/c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c), [`components/c3_cis_re/c3_bis_playout_model.c`](../components/c3_cis_re/c3_bis_playout_model.c), [`components/c3_cis_re/priv_include/c3_bis_playout_model.h`](../components/c3_cis_re/priv_include/c3_bis_playout_model.h), [`components/c3_cis_re/tests/test_playout_model.c`](../components/c3_cis_re/tests/test_playout_model.c).
+- **Host, Static & Closure Gates** (`examples/bis_player` `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, ELF SHA-256 `661686865e393a17dfa6c00a2b4a88496883599f23ef21531c425def89fb0eda`, `c3_bis_player.bin` `0x987f0` B / `40%` free):
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py`: **PASS** (incl. `phase_servo()` in `test_playout_model.c` and `check_pcm_recovery.py`, `ISO API 21/21`).
+  - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers`: **PASS** (`{'app': 0, 'rom': 39}`).
+  - `tools/check_scheduler_rt_closure.py` (**23 roots**: 14 V3 scheduler + 7 RMT/ILV + `presentation_start_alarm_cb` + `sent`): **PASS** (`direct_code_placement_pass: true`, `55` funcs / `11,772` B, `failures: []`).
+- **5-Start Repeatability + Soak Launch Receipts** (ESP32-C3 v0.4 `/dev/cu.usbmodem13201` vs. untouched nRF52840 `Max_PDU = 225U`):
+  - Run 1: `target=1151581 before=1151584 after=1151585 skip=0` (`+3 µs`, `1 µs` width)
+  - Run 2: `target=1091966 before=1091968 after=1091969 skip=0` (`+2 µs`, `1 µs` width)
+  - Run 3: `target=1071117 before=1071120 after=1071121 skip=0` (`+3 µs`, `1 µs` width), settled `phase=-1us (-17..88)`
+  - Run 4: `target=731235 before=731237 after=731238 skip=0` (`+2 µs`, `1 µs` width), settled `phase=-2us (-4..27)`
+  - Run 5: `target=1256426 before=1256428 after=1256429 skip=0` (`+2 µs`, `1 µs` width)
+  - Soak : `target=776913 before=776916 after=776917 skip=0` (`+3 µs`, `1 µs` width), settled `phase=0us (-10..65)`
+  - Peak-to-peak startup jitter across all 6 consecutive boots: **`1 µs`** (`+2..+3 µs`, `0` outliers, `skip=0`).
+- **60 s Steady-State Soak (`Max_PDU = 225U`, `ble_console=1` + `watch=ON`, `phy=2/2`, `dle=80/680/251/2120`, `itvl=59`)**:
+  - `f=3000`: `PLC=3/2 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=3710 max_dec=8597 ph=0(-4..60) fw=930`, `RMT_REC b0=2967/2965/2/0/0/0 b1=2966/2964/1/0/0/1 chain_late=2`.
+  - `f=6000`: `PLC=3/2 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=4060 max_dec=8597 ph=0(-10..65) fw=1763`, `RMT_REC b0=5959/5955/3/0/0/0 b1=5957/5952/5/0/0/1 chain_late=2`.
+  - 5 s `watch=ON` `[I2S] phase=` samples (`f=1108..6000`): `-2, -1, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0 µs` (mean `-0.4 µs`, `hw_u=0`, `sw_u=0`, `fault=0/0`, `astreak` delta `0`, `fail` delta `0`, `dPLC=0/0` across `4,811` steady-state frames).
+
 ## Timed I2S Startup Lead Gate Fix (`too_late_for_start` Deadlock) (2026-12-26)
 
 - **Scope**: [`examples/bis_player/main/controller_audio_pair.h`](../examples/bis_player/main/controller_audio_pair.h), [`examples/bis_player/main/controller_stream_audio.c`](../examples/bis_player/main/controller_stream_audio.c), [`components/c3_cis_re/c3_bis_playout_model.c`](../components/c3_cis_re/c3_bis_playout_model.c), [`components/c3_cis_re/priv_include/c3_bis_playout_model.h`](../components/c3_cis_re/priv_include/c3_bis_playout_model.h), [`components/c3_cis_re/c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c), [`tools/tests/controller_audio_pair_test.c`](../tools/tests/controller_audio_pair_test.c), [`components/c3_cis_re/tests/test_pcm_presentation_start.c`](../components/c3_cis_re/tests/test_pcm_presentation_start.c).

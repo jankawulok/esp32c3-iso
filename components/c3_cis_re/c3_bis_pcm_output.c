@@ -36,6 +36,10 @@
 #include "hal/i2s_ll.h"
 #endif
 #endif
+#if C3_CIS_RE_I2S_PRESENTATION_START && defined(ESP_PLATFORM)
+#include "hal/i2s_ll.h"
+#include "driver/gptimer.h"
+#endif
 #if C3_CIS_RE_I2S_AUTO_RATE
 #include "c3_bis_rate_feedback.h"
 #include "hal/i2s_hal.h"
@@ -59,6 +63,15 @@ static unsigned start_log_skip;
 static unsigned silence_debt;
 static atomic_uint phase_drops;
 static atomic_int phase_last_us,phase_min_us,phase_max_us;
+static atomic_uint hw_last_eof_us;
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+static c3_playout_phase_servo_t stream_phase_servo;
+static atomic_int stream_ff_ppm;
+#endif
+#ifdef ESP_PLATFORM
+static DRAM_ATTR atomic_bool start_isr_fired;
+static DRAM_ATTR uint64_t start_isr_before_us,start_isr_after_us;
+#endif
 #endif
 #if C3_CIS_RE_I2S_WRITE_TRACE
 #include "c3_bis_i2s_observer.h"
@@ -71,6 +84,9 @@ static atomic_int phase_last_us,phase_min_us,phase_max_us;
 #define SLOTS (C3_CIS_RE_LEAN_BUILD ? 4u : 6u)
 #define TRACE_SLOTS (C3_CIS_RE_LEAN_BUILD ? 4u : 32u)
 #define REFILL_GRACE_US 8000u
+/* Measured ESP32-C3 I2S0 TX GDMA EOF lead ahead of DOUT sample boundary at
+ * 48 kHz stereo (~2.5 samples = 52 us: serializer + TX AFIFO pipeline). */
+#define C3_I2S_TX_EOF_FIFO_LEAD_US 52u
 typedef struct {
     uintptr_t buffer;uint32_t bytes,local_us,generation;
 #if C3_CIS_RE_I2S_AUTO_RATE
@@ -259,6 +275,18 @@ static atomic_uint fractional_plan_max_us;
 #if C3_CIS_RE_I2S_STREAM_FRACTIONAL
 static atomic_int stream_frac_ppm;
 static atomic_uint stream_frac_updates,stream_frac_fault;
+static bool apply_stream_frac_ppm(int32_t ppm)
+{
+    if(ppm< -100 || ppm>100)return false;
+    if(ppm==atomic_load(&stream_frac_ppm))return true;
+    portENTER_CRITICAL(&fractional_mux);
+    bool ok=c3_i2s_fractional_target(&fractional,ppm);
+    portEXIT_CRITICAL(&fractional_mux);
+    if(!ok){atomic_store(&stream_frac_fault,1u);return false;}
+    atomic_store(&stream_frac_ppm,ppm);
+    atomic_fetch_add(&stream_frac_updates,1u);
+    return true;
+}
 #endif
 static void IRAM_ATTR fraction_step_mode(bool check_rate_feedback)
 {
@@ -419,6 +447,9 @@ static bool IRAM_ATTR sent(i2s_chan_handle_t channel,i2s_event_data_t *event,voi
 {
     (void)channel;(void)context;
     uint32_t now=(uint32_t)esp_timer_get_time();
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    atomic_store_explicit(&hw_last_eof_us,now,memory_order_relaxed);
+#endif
     hw_sniff_eof(event,now);
     if(!OBSERVE_DMA)return false;
     unsigned ordinal=atomic_fetch_add_explicit(&dma_blocks,1,memory_order_relaxed)+1u;
@@ -450,6 +481,98 @@ static bool IRAM_ATTR send_q_ovf(i2s_chan_handle_t channel,i2s_event_data_t *eve
     return false;
 }
 #if C3_CIS_RE_I2S_PRESENTATION_START
+#ifdef ESP_PLATFORM
+/* One-shot IRAM gptimer ISR: triggers I2S TX start at exact presentation
+ * target without task preemption and below BLE/Flat-RT ISR priority (prio 3). */
+static bool IRAM_ATTR presentation_start_alarm_cb(gptimer_handle_t timer,
+    const gptimer_alarm_event_data_t *edata,void *user_ctx)
+{
+    (void)timer;(void)edata;(void)user_ctx;
+    uint64_t t0=(uint64_t)esp_timer_get_time();
+    I2S_LL_GET_HW(I2S_NUM_0)->tx_conf.tx_start=1;
+    uint64_t t1=(uint64_t)esp_timer_get_time();
+    start_isr_before_us=t0;
+    start_isr_after_us=t1;
+    atomic_store_explicit(&start_isr_fired,true,memory_order_release);
+    BaseType_t woken=pdFALSE;
+    if(task)vTaskNotifyGiveFromISR(task,&woken);
+    return woken==pdTRUE;
+}
+static bool presentation_start_hw_timed(uint64_t target,uint64_t *out_before,uint64_t *out_after)
+{
+    gptimer_handle_t st=NULL;
+    gptimer_config_t tcfg={
+        .clk_src=GPTIMER_CLK_SRC_DEFAULT,
+        .direction=GPTIMER_COUNT_UP,
+        .resolution_hz=1000000u,
+        .intr_priority=2,
+    };
+    if(gptimer_new_timer(&tcfg,&st)!=ESP_OK)return false;
+    const gptimer_event_callbacks_t cbs={.on_alarm=presentation_start_alarm_cb};
+    if(gptimer_register_event_callbacks(st,&cbs,NULL)!=ESP_OK ||
+       gptimer_enable(st)!=ESP_OK || gptimer_start(st)!=ESP_OK) {
+        (void)gptimer_disable(st);
+        (void)gptimer_del_timer(st);
+        return false;
+    }
+    /* Pre-stage I2S + GDMA via stock public i2s_channel_enable() while
+     * tx_slave_mod=1 holds BCLK/WS idle so zero samples leak before target.
+     * Then pause tx_start=0 and latch master mode so ISR only sets tx_start=1. */
+    i2s_dev_t *hw=I2S_LL_GET_HW(I2S_NUM_0);
+    atomic_store_explicit(&start_isr_fired,false,memory_order_release);
+    hw->tx_conf.tx_slave_mod=1;
+    esp_err_t rc=i2s_channel_enable(output);
+    if(rc!=ESP_OK) {
+        hw->tx_conf.tx_slave_mod=0;
+        i2s_ll_tx_update(hw);
+        (void)gptimer_stop(st);
+        (void)gptimer_disable(st);
+        (void)gptimer_del_timer(st);
+        reanchor_failed=true;atomic_fetch_add(&errors,1);
+        return false;
+    }
+    hw->tx_conf.tx_start=0;
+    hw->tx_conf.tx_slave_mod=0;
+    i2s_ll_tx_update(hw);
+    /* Bracket esp_timer and gptimer count to compute exact alarm tick. */
+    uint64_t t0=(uint64_t)esp_timer_get_time();
+    uint64_t cnt=0u;
+    esp_err_t crc=gptimer_get_raw_count(st,&cnt);
+    uint64_t t1=(uint64_t)esp_timer_get_time();
+    uint64_t now_us=t0+(t1-t0)/2u;
+    if(crc==ESP_OK && target>now_us+20u) {
+        gptimer_alarm_config_t acfg={.alarm_count=cnt+(target-now_us)};
+        if(gptimer_set_alarm_action(st,&acfg)==ESP_OK) {
+            while(atomic_load_explicit(&active,memory_order_acquire) &&
+                  !atomic_load_explicit(&start_isr_fired,memory_order_acquire)) {
+                (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1));
+            }
+        }
+    }
+    (void)gptimer_set_alarm_action(st,NULL);
+    (void)gptimer_stop(st);
+    (void)gptimer_disable(st);
+    (void)gptimer_del_timer(st);
+    if(atomic_load_explicit(&start_isr_fired,memory_order_acquire)) {
+        *out_before=start_isr_before_us;
+        *out_after=start_isr_after_us;
+        return true;
+    }
+    if(!atomic_load_explicit(&active,memory_order_acquire)) {
+        /* Stream stopped while waiting for target; restore driver READY state. */
+        (void)i2s_channel_disable(output);
+        reanchor_failed=true;
+        return false;
+    }
+    /* Target was already imminent (<= 20 us away) or alarm arm failed: start now. */
+    uint64_t b=(uint64_t)esp_timer_get_time();
+    hw->tx_conf.tx_start=1;
+    uint64_t a=(uint64_t)esp_timer_get_time();
+    *out_before=b;
+    *out_after=a;
+    return true;
+}
+#endif
 /* Output task only. READY-state full-ring preload makes the first frame owned
  * before DMA starts. No active clock/divider writes or private driver access. */
 static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
@@ -499,7 +622,23 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
 #endif
     atomic_fetch_add(&consumed,1);
     atomic_store_explicit(&tail,t+1,memory_order_release);
-    uint64_t before;
+    uint64_t before=0u,after=0u;
+#ifdef ESP_PLATFORM
+    if(!presentation_start_hw_timed(target,&before,&after)) {
+        if(reanchor_failed)return false;
+        while(atomic_load_explicit(&active,memory_order_acquire) &&
+              (before=(uint64_t)esp_timer_get_time())<target) {
+            uint64_t remain=target-before;
+            if(remain>2500u)vTaskDelay(pdMS_TO_TICKS(1));
+            else esp_rom_delay_us((uint32_t)(remain>100u?100u:remain));
+        }
+        if(!atomic_load(&active)) { reanchor_failed=true;return false; }
+        before=(uint64_t)esp_timer_get_time();
+        rc=i2s_channel_enable(output);
+        after=(uint64_t)esp_timer_get_time();
+        if(rc!=ESP_OK) { reanchor_failed=true;atomic_fetch_add(&errors,1);return false; }
+    }
+#else
     while(atomic_load_explicit(&active,memory_order_acquire) &&
           (before=(uint64_t)esp_timer_get_time())<target) {
         uint64_t remain=target-before;
@@ -509,8 +648,9 @@ static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
     if(!atomic_load(&active)) { reanchor_failed=true;return false; }
     before=(uint64_t)esp_timer_get_time();
     rc=i2s_channel_enable(output);
-    uint64_t after=(uint64_t)esp_timer_get_time();
+    after=(uint64_t)esp_timer_get_time();
     if(rc!=ESP_OK) { reanchor_failed=true;atomic_fetch_add(&errors,1);return false; }
+#endif
     atomic_store(&output_started,true);
     /* The full10ms ring is preloaded. At startup a single-frame producer can
      * legitimately supply lookahead after4ms; allow8ms before admitting silence,
@@ -617,10 +757,21 @@ static void writer(void *unused)
             else {
                 refill_wait_until=(uint64_t)esp_timer_get_time()+REFILL_GRACE_US;
                 if(t!=h && pcm_tags[t%SLOTS].timed) {
+                    uint32_t tb=(uint32_t)esp_timer_get_time();
                     uint32_t pc=0u,pf=0u;c3_bt_probe_time_read(&pc,&pf);
+                    uint32_t ta=(uint32_t)esp_timer_get_time();
+                    uint32_t eof_us=atomic_load_explicit(&hw_last_eof_us,memory_order_relaxed);
                     if(pc<0x10000000u && pf<625u) {
                         uint64_t now_hus=(uint64_t)pc*625u+pf;
                         uint64_t wrap=625ULL<<28;
+                        /* Subtract ISR->task wakeup + memcpy delay and add the
+                         * deterministic 52 us TX FIFO/serializer pipeline lead
+                         * so err_us reflects DOUT presentation phase directly. */
+                        uint32_t t_mid=tb+(ta-tb)/2u;
+                        uint32_t wake_us=t_mid-eof_us;
+                        if(eof_us!=0u && (ta-tb)<=50u && wake_us<2000u) {
+                            now_hus=(now_hus+wrap-2u*(uint64_t)wake_us+2u*(uint64_t)C3_I2S_TX_EOF_FIFO_LEAD_US)%wrap;
+                        }
                         uint64_t target_hus=pcm_tags[t%SLOTS].presentation_hus;
                         uint64_t diff_hus=(now_hus+wrap-target_hus)%wrap;
                         int32_t err_us=(diff_hus<wrap/2u)
@@ -631,6 +782,14 @@ static void writer(void *unused)
                         if(err_us<prev_min)atomic_store_explicit(&phase_min_us,err_us,memory_order_relaxed);
                         int prev_max=atomic_load_explicit(&phase_max_us,memory_order_relaxed);
                         if(err_us>prev_max)atomic_store_explicit(&phase_max_us,err_us,memory_order_relaxed);
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+                        c3_playout_phase_servo_set_ff(&stream_phase_servo,
+                            atomic_load_explicit(&stream_ff_ppm,memory_order_acquire));
+                        int32_t servo_ppm=0;
+                        if(c3_playout_phase_servo_observe(&stream_phase_servo,err_us,&servo_ppm)) {
+                            (void)apply_stream_frac_ppm(servo_ppm);
+                        }
+#endif
                     }
                 }
             }
@@ -805,6 +964,11 @@ esp_err_t c3_bis_pcm_output_begin(unsigned rate,unsigned count)
 #endif
     silence_debt=0u;atomic_store(&phase_drops,0);
     atomic_store(&phase_last_us,0);atomic_store(&phase_min_us,INT32_MAX);atomic_store(&phase_max_us,INT32_MIN);
+    atomic_store(&hw_last_eof_us,0u);
+#if C3_CIS_RE_I2S_STREAM_FRACTIONAL && defined(ESP_PLATFORM)
+    c3_playout_phase_servo_init(&stream_phase_servo);
+    atomic_store(&stream_ff_ppm,0);
+#endif
 #else
     rc=i2s_channel_enable(output);
     if(rc!=ESP_OK) { if(reanchor_pending)reanchor_failed=true;return rc; }
@@ -1031,14 +1195,12 @@ bool c3_bis_pcm_output_set_rate_ppm(int32_t ppm)
     if(xPortInIsrContext() || !atomic_load_explicit(&active,memory_order_acquire) ||
        ppm< -100 || ppm>100)return false;
 #if defined(ESP_PLATFORM)
-    if(ppm==atomic_load(&stream_frac_ppm))return true;
-    portENTER_CRITICAL(&fractional_mux);
-    bool ok=c3_i2s_fractional_target(&fractional,ppm);
-    portEXIT_CRITICAL(&fractional_mux);
-    if(!ok){atomic_store(&stream_frac_fault,1u);return false;}
-    atomic_store(&stream_frac_ppm,ppm);
-    atomic_fetch_add(&stream_frac_updates,1u);
+#if C3_CIS_RE_I2S_PRESENTATION_START
+    atomic_store_explicit(&stream_ff_ppm,ppm,memory_order_release);
     return true;
+#else
+    return apply_stream_frac_ppm(ppm);
+#endif
 #else
     return true;
 #endif

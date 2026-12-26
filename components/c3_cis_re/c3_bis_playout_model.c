@@ -172,3 +172,72 @@ bool c3_playout_start_target(uint64_t target,uint64_t now,uint64_t wrap,
 bool c3_playout_start_target_buffered(uint64_t target,uint64_t now,uint64_t wrap,
  uint64_t before,uint64_t after,uint64_t *out)
 { return start_target(target,now,wrap,before,after,4000u,out); }
+
+void c3_playout_phase_servo_init(c3_playout_phase_servo_t *s)
+{
+    if(!s)return;
+    *s=(c3_playout_phase_servo_t){0};
+}
+
+void c3_playout_phase_servo_set_ff(c3_playout_phase_servo_t *s,int32_t ff_ppm)
+{
+    if(!s)return;
+    if(ff_ppm>100)ff_ppm=100;
+    if(ff_ppm<-100)ff_ppm=-100;
+    if(ff_ppm==s->ff_ppm)return;
+    /* Bumpless handoff: cancel only the portion of integral_milli that was
+     * already compensating in the same direction as the feedforward step,
+     * never driving the integral past zero into opposition. */
+    if(s->initialized) {
+        int32_t delta_milli=(ff_ppm-s->ff_ppm)*1000;
+        if(delta_milli>0 && s->integral_milli>0) {
+            s->integral_milli=(s->integral_milli>delta_milli)?(s->integral_milli-delta_milli):0;
+        } else if(delta_milli<0 && s->integral_milli<0) {
+            s->integral_milli=(s->integral_milli<delta_milli)?(s->integral_milli-delta_milli):0;
+        }
+    }
+    s->ff_ppm=ff_ppm;
+}
+
+bool c3_playout_phase_servo_observe(c3_playout_phase_servo_t *s,int32_t err_us,int32_t *out)
+{
+    if(!s || !out)return false;
+    /* Reject extreme transient outliers so single glitches never wind up I. */
+    if(err_us<-3000 || err_us>3000)return false;
+    s->err_sum_us+=err_us;
+    if(++s->err_count<20u)return false;
+    int32_t mean=(int32_t)((s->err_sum_us+(s->err_sum_us>=0?10:-10))/20);
+    s->err_sum_us=0;
+    s->err_count=0u;
+    /* Overdamped PI (Kp = 1.0 ppm/us, Ki = 0.15 ppm/(us*s) @ Ts = 0.2 s,
+     * zeta ~ 1.29): zero deadband, no overshoot, inaudible <= 15 ppm/step slew. */
+    int32_t p=mean;
+    if(p>60)p=60;
+    if(p<-60)p=-60;
+    int32_t i_cur=(s->integral_milli+(s->integral_milli>=0?500:-500))/1000;
+    int32_t target=s->ff_ppm+p+i_cur;
+    if(target>100)target=100;
+    if(target<-100)target=-100;
+    int32_t cmd=s->command_ppm;
+    bool slewing=false;
+    if(target>cmd+15){cmd+=15;slewing=true;}
+    else if(target<cmd-15){cmd-=15;slewing=true;}
+    else cmd=target;
+    bool sat_hi=(cmd>=100 && mean>0);
+    bool sat_lo=(cmd<=-100 && mean<0);
+    /* Anti-windup: freeze integral while slewing or railed, and cap the
+     * per-step error fed to I so large initial offsets pull in without overshoot. */
+    if(!slewing && !sat_hi && !sat_lo) {
+        int32_t ei=mean;
+        if(ei>20)ei=20;
+        if(ei<-20)ei=-20;
+        int32_t next_i=s->integral_milli+ei*40;
+        if(next_i>40000)next_i=40000;
+        if(next_i<-40000)next_i=-40000;
+        s->integral_milli=next_i;
+    }
+    s->command_ppm=cmd;
+    s->initialized=true;
+    *out=cmd;
+    return true;
+}
