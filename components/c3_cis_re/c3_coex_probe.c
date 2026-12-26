@@ -681,6 +681,36 @@ bool c3_coex_bis_chain_from_recovery_prepare(uint16_t handle,
     portEXIT_CRITICAL(&s_snapshot_mux);
     return valid;
 }
+bool c3_coex_bis_seq_rearm_prepare(uint16_t handle,
+    const uint32_t aa[6],const uint32_t crc[6],const uint8_t ch[6],
+    unsigned count,c3_bis_isr_rearm_t out_steps[15])
+{
+    if(!stage.held || !aa || !crc || !ch || !out_steps || count<2u || count>6u ||
+       !backing_authorized_for(handle))return false;
+    for(unsigned i=0u;i<count;++i) {
+        if(crc[i]>0xffffffu || ch[i]>36u)return false;
+    }
+    volatile uint16_t *record=(volatile uint16_t *)stage.binding.targets[0].address;
+    bool valid=true;
+    uint16_t virt[45];
+    portENTER_CRITICAL(&s_snapshot_mux);
+    for(unsigned i=0u;i<45u;++i) {
+        if(record[i]!=stage.expected[0][i])valid=false;
+        virt[i]=stage.expected[0][i];
+    }
+    for(unsigned i=0u;i<15u;++i)out_steps[i]=(c3_bis_isr_rearm_t){0};
+    for(unsigned to=1u;to<count && valid;++to) {
+        for(unsigned from=0u;from<to && valid;++from) {
+            unsigned idx=to*(to-1u)/2u+from;
+            seed_virtual_bis_words(virt,aa[from],crc[from],ch[from]);
+            valid=c3_bis_isr_rearm_prepare(stage.binding.targets[0].address,
+                virt,stage.saved[0],stage.staged_rx_reset,
+                aa[to],crc[to],ch[to],&out_steps[idx]);
+        }
+    }
+    portEXIT_CRITICAL(&s_snapshot_mux);
+    return valid;
+}
 #endif
 #endif
 

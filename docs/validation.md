@@ -1,5 +1,52 @@
 # Packaging validation
 
+## Interleaved (`0x01`) + BLE Console ACL Starvation Fix & DLE `80/680` Hardening (2026-12-26)
+
+- **Scope**: [`c3_rt_sched.h`](../components/c3_cis_re/schedulers/rt_flat/include/c3_rt_sched.h), [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c), [`c3_acl_controller_preflight.c`](../components/c3_cis_re/c3_acl_controller_preflight.c), [`examples/bis_player/main/main.c`](../examples/bis_player/main/main.c), [`examples/auracast_speaker/main/main.c`](../examples/auracast_speaker/main/main.c), [`test_rt_sched_v3.c`](../components/c3_cis_re/tests/test_rt_sched_v3.c).
+- **Host, API & ELF static gates**:
+  - `tools/check_receiver_host.py`: **PASS** (Clang ASan/UBSan, incl. new `test_early_rearm_gap2_acl_coex()` in `test_rt_sched_v3.c`).
+  - `tools/check_iso_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`21/21`).
+  - `tools/check_ieee802154_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`51` functional, `18` unsupported, `69` total).
+  - Continuous `examples/bis_player` (`-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, `c3_bis_player.bin` `0x98250` B / `41%` free, ELF SHA-256 `788fadade60e9f662b6c51db6473e48bd9d3317b17586d5ec78c3360dfc20871`, temp build removed):
+    - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers`: **PASS** (`{'app': 0, 'rom': 39}`).
+    - `tools/check_scheduler_rt_closure.py` (**21 roots**: 11 V3 scheduler roots + `c3_rt_sched_standalone_cutoff`, `c3_rt_sched_acl_skip_streak`, `c3_rt_sched_should_wait_gap_acl` + 7 interleaved/RMT ISR roots): **PASS** (`direct_code_placement_pass: true`, `70` funcs / `13,412` B, `failures: []`).
+  - `tools/check_examples_build.py`: **PASS** (`9/9` ESP32-C3 targets).
+- **Live Silicon A/B Receipts** (ESP32-C3 rev `v0.4` `/dev/cu.usbmodem13201`, MAC `3c:84:27:af:3d:e8`, vs. nRF52840 SoftDevice Interleaved `0x01` `bis_spacing=1198 µs` / `sub_interval=2396 µs` / `10 ms` PD + macOS CoreBluetooth BLE NUS console `watch=ON` + periodic `status` TX):
+
+| Metric | Before (Regression, ~30 s `watch=ON`) | After — Run 1 (`status` every 5 s, 74 s, ELF `c2d534cf...`) | After — Run 2 (`watch=ON (5s)` + `status` every 10 s, 73.4 s, ELF `788fadad...`) |
+| --- | --- | --- | --- |
+| Negotiated ACL PHY / DLE / Interval | `phy=2/2`, `dle=251/2120/251/2120`, `itvl=59` | **`phy=2/2`, `dle=80/680/251/2120`** (`try=1 rc=0`), `itvl=59` | **`phy=2/2`, `dle=80/680/251/2120`** (`try=1 rc=0`), `itvl=59` |
+| Steady-state `PLC_BURST` (`rf=0/0`) | **+8/+2** (`21/11 -> 29/13`, every `9×73.75 ms`) | **`0 / 0`** (`PLC=1/0` flat, `f=3001..9003+`) | **`0 / 0`** (`PLC=4/1` flat, `f=2968..10263`, `>7,300` stereo frames) |
+| `astreak` delta (`acl_skip_streak == 8`) | **+658** (`1299 -> 1957`) | **`0`** (`31 -> 31`) | **`0`** (`51 -> 51`) |
+| `fail` delta (`stream_poll`) | **+181** (`324 -> 505`) | **`0`** (`9 -> 9`) | **`0`** (`15 -> 15`) |
+| `acl_ins / acl_ends` | **`8.91:1`** (`205/23`, `409/46`) | **`4.00:1`** (`983 / 246`) | **`4.04:1`** (`994 / 246`) |
+| `node` / `acl_air` / `ov` | `node=3262..7026`, `acl_air=1923..3193`, `ov=0/0` | `node=3260..7688(4812)`, `acl_air=918..3877(1493)`, `ov=0/0` | `node=3260..7688(4812)`, `acl_air=917..3876(1494)`, `ov=0/0` |
+| `miss_all` / `fault` / `plate` / `hw_u` / `sw_u` / `restarts` | `6/6` / — | **`0/0` / `0/0` / `0(bar=0)` / `0` / `0` / `0`** | **`0/0` / `0/0` / `0(bar=0)` / `0` / `0` / `0`** |
+| BLE discovery (`span6 > 12500` ADV fix) | Slow (`2` scans; `span6=13880 < 15000`) | Slow on reconnect (`span6=13880 < 15000`) | **Instant on 1st scan** (`advov=414`) |
+
+- **Step 3 Decision**: Tail-sliced interleaved batch (`[B2c0, B1c1, ...]`) skipped — Steps 1 & 2 achieved `0` steady-state `rf=0/0` `PLC_BURST` drops and `0` `astreak` delta across >73 s (~110 `9×ConnInterval` periods).
+- **Pre-start `-175 µs` (`350 hus`) & `rec_lead=3500` / `gap=4200` Follow-Up (`1f5527e60e313f7903c365bee64397cf854fd4264dcaf7c0c81d3cbd16558ae1`)**:
+  - Static & host gates: `audit_scheduler_direct_calls.py` PASS (`app: 0, rom: 39`), 21-root `check_scheduler_rt_closure.py` PASS (`direct_code_placement_pass: true`, `70` funcs, `failures: []`), `check_receiver_host.py` PASS.
+  - Live `58 s` `watch=ON` + `status` soak against nRF52840 Interleaved `MaxPDU=225` (`bis_spacing=1094 µs`, `BIG_sync=6414 µs`) with Sony WH-CH730N paired: `bis_air = 1489..2158 (1502) hus` (`751 µs` typical across `11,661` slots, `-72 µs`/slot vs. `-250 µs` baseline), `dle=80/680/251/2120`, `astreak` delta `0` (`67->67`), `fail` delta `0` (`19->19`), `acl_ins/acl_ends = 786/197 = 3.99:1`, `dPLC=0/0` across final `37 s`, `ov=0/0`, `plate=0`, `fault=0/0`, `hw_u=0`.
+
+## Interleaved (`0x01`) 2-BIS Stereo Reception in Flat-RT Receiver (2026-12-25)
+
+- **Scope**: Active flat-RT receiver (`c3_rmt_copy_recovery.{h,c}`, `c3_coex_probe.c`, `c3_acl_protection.c`, `c3_acl_controller_rx.{h,c}`, `c3_acl_controller_noop.c`, `c3_acl_controller_preflight.c`, `c3_sync_probe.c`, `test_rmt_copy_recovery.c`, `test_big_control.c`) supporting interleaved 2-BIS (`[B1c0, B2c0, B1c1, B2c1, B1c2, B2c2]`, `4`-slot `2+2`, and `2`-slot `c0_pair` when `bis_spacing_us >= 950 µs`), plus review edge-case fixes (`c3_rmt_ilv_on_slot_cancel`, `slot 0` late-skip & symmetric `started[0]||started[1]`/`skipped_all` retirement, `last_slot` `early_cancels` suppression, no-defer-first interleaved `c0_pair`, no sequential fallthrough on `!bis2_three_copy`, and `BIGInfo` `sub_us`/`bis_sp_us`/`pack` logging).
+- **Verification gates (all PASS)**:
+  - `tools/check_receiver_host.py`: **PASS** (Clang ASan/UBSan, incl. interleaved `6`/`4`/`2`-slot protection, 8-path state machine incl. `PREP_LATE` cancel / `BIS1`-all-late+`BIS2`-win / `last_slot` win / all-skipped, 15-entry EM rearm in `test_rmt_copy_recovery.c`, and interleaved `BIG_Control_Offset` in `test_big_control.c`).
+  - `tools/check_iso_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`21/21` functional).
+  - `tools/check_ieee802154_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`51` functional, `18` unsupported, `69` total).
+  - Continuous `examples/bis_player` (`-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, `c3_bis_player.bin` `0x97e50` B / `41%` free, ELF SHA-256 `31da5783847fe2db7a48557293850fa4cf2a10a146740373713604b9c2580648`, temp build removed):
+    - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`: **PASS** (`{'app': 0, 'rom': 39}`, `unapproved_app_transfers: []`).
+    - `tools/check_scheduler_rt_closure.py` (**19 roots**: 7 V3 scheduler roots + `c3_acl_controller_rx_interleaved_{should_run,defer,canceled}`, `c3_acl_controller_rx_{end_after,start}`, `c3_acl_controller_noop_cancel_pending_rmt_copies_for`, and all 6 `c3_rmt_ilv_*` ISR helpers): **PASS** (`direct_code_placement_pass: true`, `87` funcs / `17,848` B, `failures: []`).
+  - `tools/check_examples_build.py`: **PASS** (`9/9` ESP32-C3 targets).
+- **Live Silicon OTA Receipts (2026-12-26)**:
+  - **Transmitter**: nRF52840 Dongle (`mac-bis-output`, SoftDevice `CONFIG_BT_LL_SOFTDEVICE=y`, `CONFIG_ISO_PACKING_INTERLEAVED=y`, `MAC_BIS_PRESENTATION_DELAY_US=10000U`, `48_4_1` 120 B/ch, `MaxPDU=251`, `+8 dBm`): `SOURCE_STATUS USB_valid=1847 CRC_errors=0 BIS1_sent=2506 BIS2_sent=2506 pair_overruns=0`.
+  - **Receiver**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, MAC `3c:84:27:af:3d:e8`, `examples/bis_player -DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, ELF SHA-256 `45bcc1dfeb0216c1465040fa089804dccc9b2efb0071b1221cae30a357d05a10`):
+    - Lock & timing: locked in `1.30–1.69 s`, `BIS standalone ready: frame=120B BIG_sync=7038us pres=10000us trim=0us free_ram=75300B ble_console=1`, `bis_i2s: presentation_start ... skip=0` (`BIG_sync = 1*1198 + 2*2396 + 1048 = 7038 µs` confirms interleaved `bis_spacing=1198 µs, sub_interval=2396 µs`).
+    - 30 s idle stereo summary: `frames=3001 PLC=1/1 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=3657 max_dec=6119 ph=78(30..149)`, `RMT_REC b0=3003/2993/8/0/1/0 b1=2999/2998/1/0/1/3 chain_late=3` (`plan=3f` full 6-slot interleaved; single `f=189` `b1` 3-slot late-skip recovered cleanly with `fault=0` and `0` PLCs over the following `42 s`).
+    - 72.6 s live run + macOS CoreBluetooth ACL connect (`MTU=256`, `phy=2/2`, `itvl=59 lat=0 to=500`) + 6× BLE NUS `status` commands: `frames=7258 valid=7256/7255 plc=2/3 drop=0 i2s_u=0 sw_u=0 hw_u=0 eof=4904..5096(0) zd=0/0`, `rx_ev=14517 good=7257/7256 miss=2/2 copy=14477/31/5`, `DROP ins=0/0/0/0 hold=0 plate=0(bar=0) aprio=0(max=32) aclose=0 anondef=0 ov=0/0 mcap=4`, `rt_max=29/54/105us`, `fault=0/0 restarts=0`.
+
 ## BIS RX vs. macOS ACL Connect & BLE Console TX Hardening (2026-12-25)
 
 - **Hardware & image**: ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`, MAC `3c:84:27:af:3d:e8`, controller `[51d9dfd]`, `prog_delay=3`), live nRF52 2-BIS 48 kHz / 10 ms stereo broadcast + macOS CoreBluetooth (`bleak`) BLE NUS console (`examples/bis_player -DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, `c3_bis_player.bin` `0x988e0` B / `40%` free, ELF SHA-256 `2a27c54d997294bf570ebe3723188f2190b49a789ffbbd9b995f0475d01eb93a`, build/logs outside Git).

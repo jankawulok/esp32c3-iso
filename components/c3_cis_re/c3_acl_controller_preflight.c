@@ -173,11 +173,13 @@ static bool standalone_check_fit(const c3_iso_scheduler_t *s,uint32_t generation
     return true;
 }
 static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
-    bool *out_has_cutoff,uint64_t *out_cutoff,bool *out_adv_overlap)
+    bool *out_has_cutoff,uint64_t *out_cutoff,bool *out_adv_overlap,
+    void *out_rt_cut)
 {
 #if C3_CIS_RE_RT_SCHED
     c3_rt_sched_cutoff_t cut;
     bool ok=c3_rt_sched_standalone_cutoff(now,allow_acl_defer,C3_CIS_RE_ACL_STREAM_SETUP_HUS,&cut);
+    if(out_rt_cut)*(c3_rt_sched_cutoff_t *)out_rt_cut=cut;
     if(cut.acl_prio_seen) {
         uint32_t prev=atomic_load_explicit(&diag_acl_prio_max,memory_order_relaxed);
         if(cut.acl_prio_seen>prev)
@@ -192,6 +194,7 @@ static bool standalone_find_cutoff(uint64_t now,bool allow_acl_defer,
     *out_cutoff=cut.cutoff_hus;
     return true;
 #else
+    (void)out_rt_cut;
     if(out_adv_overlap)*out_adv_overlap=false;
     uintptr_t w=*(volatile uintptr_t *)(sch_arb_env+0u);
     bool acl_deferred_one=false;
@@ -259,7 +262,7 @@ static bool standalone_try_defer_fit(uint64_t now,bool has_cutoff,const c3_iso_s
     }
     if(!*defer_cached) {
         *defer_cached=true;
-        *defer_valid=standalone_find_cutoff(now,true,defer_has_cutoff,defer_cutoff,NULL);
+        *defer_valid=standalone_find_cutoff(now,true,defer_has_cutoff,defer_cutoff,NULL,NULL);
     }
     if(!*defer_valid)return false;
     if(standalone_load_and_fit(now,reqs,count,*defer_has_cutoff,*defer_cutoff,min_lead)) {
@@ -295,7 +298,12 @@ static void stream_poll(void)
     bool used_acl_defer=false;
     bool defer_cached=false,defer_valid=false,defer_has_cutoff=false;
     uint64_t defer_cutoff=0u;
-    if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap)) {
+#if C3_CIS_RE_RT_SCHED
+    c3_rt_sched_cutoff_t base_cut={0};
+    if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap,&base_cut)) {
+#else
+    if(ok && !standalone_find_cutoff(now,false,&has_cutoff,&cutoff,&adv_overlap,NULL)) {
+#endif
         atomic_fetch_add_explicit(&diag_wait_close,1u,memory_order_relaxed);
         ok=false;
     }
@@ -305,6 +313,15 @@ static void stream_poll(void)
     portEXIT_CRITICAL(&mux);
     if(ok)atomic_fetch_add(&stream_stage[0],1u);
     if(ok)ok=c3_acl_controller_rx_request(now,&stream_request);
+#if C3_CIS_RE_RT_SCHED
+    /* When Interleaved packing rearms early (~7-8 ms before N+1), do not
+     * displace an ACL sitting cleanly in Gap #2 of interval N just to
+     * pre-insert N+1 early. Wait for the ACL to finish (on_foreign_idle wakes
+     * stream_poll() immediately) and admit N+1 afterwards with zero skips. */
+    if(ok && c3_rt_sched_should_wait_gap_acl(now,stream_request.start_hus,&base_cut)) {
+        return;
+    }
+#endif
     if(ok)atomic_fetch_add(&stream_stage[1],1u);
     bool selected=ok && stream_request.bis>=1u && stream_request.bis<=2u && stream_request.copy<3u;
     if(selected)atomic_fetch_add(&request_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
@@ -324,13 +341,33 @@ static void stream_poll(void)
                 static const unsigned slices[3]={6u,4u,3u};
                 uint64_t span6=standalone_elapsed(stream_rec_batch[5].start_hus,stream_rec_batch[0].start_hus)+
                                stream_rec_batch[5].duration_hus;
-                unsigned first_slice=(adv_overlap && span6>15000u)?1u:0u;
+                /* Any 6-copy span > 12500 hus (6.25 ms) leaves < 2300 hus after
+                 * +/-2600 hus BIS/ADV guards, starving 3-channel BLE ADV. Drop
+                 * to 4-copy on ADV-overlapping intervals so discovery/reconnect
+                 * remains fast for both Sequential and Interleaved packing. */
+                unsigned first_slice=(adv_overlap && span6>12500u)?1u:0u;
+                const bool batch_interleaved=(stream_rec_batch[1].bis==2u);
                 /* 1. Try 6-copy then 4-copy WITHOUT deferring ACL first so ACL
                  *    events landing in Gap #2 execute cleanly and keep
                  *    acl_skip_streak / lld_con RX-window drift small. */
                 for(unsigned si=first_slice;si<2u && !admit;++si) {
                     admit=standalone_load_and_fit(now,stream_rec_batch,slices[si],has_cutoff,cutoff,min_lead);
                 }
+#if C3_CIS_RE_RT_SCHED
+                /* 1b. For Interleaved packing, once ACL has been deferred at
+                 *     least twice in a row, allow a tight [B1c0, B2c0] pair
+                 *     (~1.95 ms) without deferring ACL so mid-interval Gap #2
+                 *     ACL phases (e.g. 3.75/5.00 ms) execute cleanly and reset
+                 *     acl_skip_streak before hitting acl_defer_max. */
+                if(!admit && batch_interleaved && c3_rt_sched_acl_skip_streak()>=2u) {
+                    c3_iso_sched_request_t c0_pair[2]={
+                        stream_rec_batch[0],
+                        stream_rec_batch[1]
+                    };
+                    c0_pair[1].token=2u;
+                    admit=standalone_load_and_fit(now,c0_pair,2u,has_cutoff,cutoff,min_lead);
+                }
+#endif
                 /* 2. When ACL collides with BIS1/BIS2 c0 and must be deferred,
                  *    run full 6-copy (3+3) first so both BIS channels retain
                  *    c1/c2 RF recovery across the deferred interval. */
@@ -343,12 +380,20 @@ static void stream_poll(void)
                         &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
                 }
                 if(!admit) {
-                    c3_iso_sched_request_t c0_pair[2]={stream_rec_batch[0],stream_rec_batch[3]};
+                    c3_iso_sched_request_t c0_pair[2]={
+                        stream_rec_batch[0],
+                        stream_rec_batch[batch_interleaved?1u:3u]
+                    };
                     c0_pair[1].token=2u;
-                    admit=standalone_try_defer_fit(now,has_cutoff,c0_pair,2u,min_lead,
-                        &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    if(batch_interleaved) {
+                        admit=standalone_load_and_fit(now,c0_pair,2u,has_cutoff,cutoff,min_lead);
+                    }
+                    if(!admit) {
+                        admit=standalone_try_defer_fit(now,has_cutoff,c0_pair,2u,min_lead,
+                            &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    }
                 }
-                if(!admit) {
+                if(!admit && !batch_interleaved) {
                     admit=standalone_load_and_fit(now,stream_rec_batch,slices[2],has_cutoff,cutoff,min_lead);
                     if(!admit) {
                         admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,slices[2],min_lead,
@@ -481,7 +526,10 @@ static void stream_poll(void)
                 if(c3_acl_controller_rx_rmt_recovery_batch(&stream_request,stream_rec_batch,&rec_count,true,true) &&
                    rec_count==6u) {
                     batch_built=true;
-                    static const unsigned slices[3]={6u,4u,3u};
+                    const bool batch_interleaved=(stream_rec_batch[1].bis==2u);
+                    static const unsigned seq_slices[3]={6u,4u,3u};
+                    static const unsigned ilv_slices[3]={6u,4u,2u};
+                    const unsigned *slices=batch_interleaved?ilv_slices:seq_slices;
                     for(unsigned si=0u;si<3u && !admit;++si) {
                         if(++stream_generation==0u)++stream_generation;
                         admit=c3_iso_scheduler_load_workspace(&stream_model,stream_generation,stream_rec_batch,slices[si],

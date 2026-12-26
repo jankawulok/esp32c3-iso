@@ -87,7 +87,9 @@ int main(void)
     assert(plan.offset_us == 7000 && plan.event_counter == 65535);
     info.bis_spacing_us=400; info.sub_interval_us=994;
     assert(c3_big_control_plan(&info, 0, 0, &plan) && plan.offset_us == 2982);
-    info.bis_spacing_us=1000;
+    info.bis_spacing_us=1200; info.sub_interval_us=2400;
+    assert(c3_big_control_plan(&info, 0, 0, &plan) && plan.offset_us == 7200 && plan.start_hus == 14400);
+    info.bis_spacing_us=1000; info.sub_interval_us=994;
     c3_big_control_plan_t saved_plan=plan;
     assert(!c3_big_control_plan(&info, 0, 0, &plan));
     assert(!memcmp(&saved_plan, &plan, sizeof plan));

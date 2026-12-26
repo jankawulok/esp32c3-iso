@@ -70,6 +70,10 @@ static void rmt_seq_hop_cb(unsigned hop_index, const c3_rmt_seq_hop_t *hop,
 extern uint8_t sch_arb_env[],sch_prog_env[];
 extern uintptr_t __real_r_sch_prog_push(uintptr_t);
 #define TOKEN 0x531101u
+#ifndef C3_BIS_RX_PRE_START_HUS
+#define C3_BIS_RX_PRE_START_HUS 350u
+#endif
+#define C3_BIS_RX_PRE_START_US (C3_BIS_RX_PRE_START_HUS / 2u)
 #if C3_CIS_RE_STANDALONE_STREAM
 #define RX_BACKING_ACTIVITY 8u
 #else
@@ -153,6 +157,10 @@ static DRAM_ATTR c3_rmt_copy_recovery_state_t rmt_rec_state[2];
 static DRAM_ATTR c3_rmt_seq_program_t rmt_shot_prog;
 static DRAM_ATTR c3_coex_bis_recovery_rearm_t rmt_rec_em[2];
 static DRAM_ATTR c3_bis_isr_rearm_t rmt_rec_chain_em[3];
+static DRAM_ATTR c3_rmt_ilv_state_t rmt_rec_ilv;
+static DRAM_ATTR c3_bis_isr_rearm_t rmt_rec_ilv_em[C3_RMT_ILV_EM_STEPS];
+static DRAM_ATTR bool rmt_rec_ilv_cancel_pending;
+static DRAM_ATTR uint8_t rmt_rec_ilv_cancel_bis;
 static DRAM_ATTR unsigned rmt_rec_multi_count[2];
 static DRAM_ATTR uintptr_t rmt_rec_deferred;
 static DRAM_ATTR uint8_t rmt_rec_deferred_copy;
@@ -190,7 +198,7 @@ static bool observe_phase_for(unsigned idx)
     if(error<INT32_MIN || error>INT32_MAX)return false;
     last_phase_error=(int32_t)error;
     if(!phase_clock.initialized)return c3_bis_clock_acquire(&phase_clock,
-        rec->plan.event_counter,last_phase_error,controller_applied,500);
+        rec->plan.event_counter,last_phase_error,controller_applied,(int32_t)C3_BIS_RX_PRE_START_HUS);
     return c3_bis_clock_observe_sparse(&phase_clock,rec->plan.event_counter,
         last_phase_error,controller_applied);
 }
@@ -220,10 +228,10 @@ static bool ppm_base_valid;
 static uint16_t ppm_base_counter;
 static uint32_t ppm_base_corr_hus;
 static c3_bis_crypto_t stream_crypto[2];
-static atomic_bool stream_crypto_enabled;
+static DRAM_ATTR atomic_bool stream_crypto_enabled;
 static atomic_uint stream_crypto_failures;
 
-static inline unsigned expected_wire_bytes(void)
+static IRAM_ATTR unsigned expected_wire_bytes(void)
 {
     unsigned frame_bytes=atomic_load_explicit(&expected_frame_bytes,memory_order_acquire);
     return frame_bytes+(atomic_load_explicit(&stream_crypto_enabled,memory_order_acquire)?4u:0u);
@@ -588,13 +596,13 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     if(!shifted_source(&owner_plan,C3_CIS_RE_ACL_STREAM_PAIR_BIS) || owner_plan.count!=3u ||
        !c3_bis_plan_advance(&owner_plan,&source_info,now,5500u))return false;
     *out=(c3_iso_sched_request_t){
-        .start_hus=(owner_plan.start_hus[0]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS,
+        .start_hus=(owner_plan.start_hus[0]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS,
         .duration_hus=C3_CIS_RE_ACL_STREAM_PAIR_RX_FIRST?3000u:625u,.token=1,.bis=owner_plan.bis_index,.copy=0,
         .payload_count=owner_plan.payload_count};return true;
 #elif C3_CIS_RE_ACL_STREAM_RECOVERY
     c3_bis_plan_t candidates[2];uint8_t copy;
     uint32_t rec_lead=C3_CIS_RE_ACL_STREAM_PAIR_REPEAT?C3_CIS_RE_ACL_STREAM_PAIR_LEAD_HUS:
-        (C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?3950u:6500u):
+        (C3_CIS_RE_RMT_COPY_RECOVERY?(C3_CIS_RE_RT_SCHED?3500u:6500u):
             (C3_CIS_RE_ACL_STREAM_EARLY_END?5000u:6000u));
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_ACL_STREAM_EARLY_END
     uint32_t rec_dur=C3_RMT_REC_COPY_DURATION_HUS;
@@ -610,7 +618,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     bool picked=false;
 #if C3_CIS_RE_RMT_COPY_RECOVERY && C3_CIS_RE_RT_SCHED && !C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
     if(cand_count==2u && c3_bis_plan_select_receive(&source_info,candidates,2u,now,
-           3700u,have_previous,previous_payload,&owner_plan,&copy) &&
+           3400u,have_previous,previous_payload,&owner_plan,&copy) &&
        (owner_plan.bis_index==2u || copy>0u)) {
         picked=true;
     }
@@ -618,7 +626,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
     if(!picked && !c3_bis_plan_select_receive(&source_info,candidates,cand_count,now,
            rec_lead,have_previous,previous_payload,&owner_plan,&copy))return false;
     *out=(c3_iso_sched_request_t){
-        .start_hus=(owner_plan.start_hus[copy]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS,
+        .start_hus=(owner_plan.start_hus[copy]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS,
         .duration_hus=rec_dur,.token=1,.bis=owner_plan.bis_index,.copy=copy,
         .payload_count=owner_plan.payload_count};
     return true;
@@ -639,7 +647,7 @@ bool c3_acl_controller_rx_request(uint64_t now,c3_iso_sched_request_t *out)
 #endif
     if(!c3_bis_plan_advance_remaining(&owner_plan,&source_info,now,adv_lead,have_previous[next_bis-1u],previous_payload[next_bis-1u]))return false;
     for(unsigned i=0;i<owner_plan.count;++i) {
-        uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t target=(owner_plan.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
         uint64_t lead=(target+C3_BT_CLOCK_WRAP_HUS-now)%C3_BT_CLOCK_WRAP_HUS;
         if(lead<min_lead || lead>=C3_BT_CLOCK_WRAP_HUS/2u)continue;
         *out=(c3_iso_sched_request_t){.start_hus=target,.duration_hus=req_dur,.token=1,
@@ -653,9 +661,9 @@ bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *first,c3_iso_s
 {
     if(!first || !tail || first->copy || first->token!=1u || owner_plan.count!=3u ||
        first->bis!=owner_plan.bis_index || first->payload_count!=owner_plan.payload_count ||
-       (first->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS!=owner_plan.start_hus[0])return false;
+       (first->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS!=owner_plan.start_hus[0])return false;
     *tail=*first;tail->token=2u;tail->copy=2u;tail->duration_hus=3000u;
-    tail->start_hus=(owner_plan.start_hus[2]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+    tail->start_hus=(owner_plan.start_hus[2]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     return true;
 }
 #endif
@@ -669,7 +677,7 @@ bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *req
 #else
     controller_plan=source_plan;
 #endif
-    uint64_t packet=(request->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+    uint64_t packet=(request->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     if(!c3_bis_plan_advance_remaining(&controller_plan,&source_info,packet,0,false,0) ||
        controller_plan.payload_count!=request->payload_count || request->copy>=controller_plan.count ||
        controller_plan.bis_index!=request->bis || controller_plan.start_hus[request->copy]!=packet)return false;
@@ -690,7 +698,7 @@ bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *req
             event_storage[1].selected_channel=controller_plan.channel[2];
         }
 #if C3_CIS_RE_RMT_SEQUENCER && !C3_CIS_RE_RMT_COPY_RECOVERY
-        if(!c3_rmt_seq_build_bis_subevents(500u,&controller_plan,NULL,0u,1u,&rmt_seq_prog))
+        if(!c3_rmt_seq_build_bis_subevents(C3_BIS_RX_PRE_START_HUS,&controller_plan,NULL,0u,1u,&rmt_seq_prog))
             rmt_seq_prog.valid=false;
 #endif
     }
@@ -717,7 +725,7 @@ bool c3_acl_controller_rx_chain_partner(const c3_iso_sched_request_t *first,c3_i
        source_bis_count<2u || !c3_acl_controller_rx_source_ready())return false;
     c3_bis_plan_t partner;
     if(!shifted_source(&partner,2u))return false;
-    uint64_t packet=(first->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+    uint64_t packet=(first->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     if(!c3_bis_plan_advance_remaining(&partner,&source_info,packet,0,false,0) ||
        partner.bis_index!=2u || partner.payload_count!=first->payload_count)return false;
     if(have_previous[1] && previous_payload[1]==partner.payload_count)return false;
@@ -728,7 +736,7 @@ bool c3_acl_controller_rx_chain_partner(const c3_iso_sched_request_t *first,c3_i
 #endif
     uint32_t min_dist=(first->duration_hus==1900u && partner_dur==1900u)?1900u:3000u;
     for(unsigned i=0;i<partner.count && i<3u;++i) {
-        uint64_t target=(partner.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t target=(partner.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
         uint64_t distance=target>=first->start_hus?target-first->start_hus:
             C3_BT_CLOCK_WRAP_HUS-(first->start_hus-target);
         if(distance>=min_dist && distance<=17000u) {
@@ -753,7 +761,7 @@ bool c3_acl_controller_rx_bind_chain(uint16_t handle,
     if(!c3_acl_controller_rx_bind(handle,first,false))return false;
     c3_bis_plan_t plan2;
     if(!shifted_source(&plan2,2u))return false;
-    uint64_t packet2=(second->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+    uint64_t packet2=(second->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     if(!c3_bis_plan_advance_remaining(&plan2,&source_info,packet2,0,false,0) ||
        plan2.payload_count!=second->payload_count || second->copy>=plan2.count ||
        plan2.bis_index!=2u || plan2.start_hus[second->copy]!=packet2)return false;
@@ -764,7 +772,7 @@ bool c3_acl_controller_rx_bind_chain(uint16_t handle,
     if(!c3_coex_bis_rearm_prepare(handle,plan2.access_address,plan2.crc_init,
         event_storage[1].selected_channel,&isr_chain_rearm))return false;
 #if C3_CIS_RE_RMT_SEQUENCER && !C3_CIS_RE_RMT_COPY_RECOVERY
-    if(!c3_rmt_seq_build_bis_subevents(500u,&event_storage[0].plan,&event_storage[1].plan,
+    if(!c3_rmt_seq_build_bis_subevents(C3_BIS_RX_PRE_START_HUS,&event_storage[0].plan,&event_storage[1].plan,
         0u,1u,&rmt_seq_prog))rmt_seq_prog.valid=false;
 #endif
     isr_chain_active=true;
@@ -772,6 +780,12 @@ bool c3_acl_controller_rx_bind_chain(uint16_t handle,
 }
 #endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
+static bool is_interleaved_dual(void)
+{
+    return source_bis_count==2u && source_info.num_bis==2u && source_info.nse>1u &&
+        (uint64_t)source_info.bis_spacing_us<(uint64_t)source_info.nse*source_info.sub_interval_us &&
+        (uint64_t)source_info.sub_interval_us>=2u*(uint64_t)source_info.bis_spacing_us;
+}
 static bool IRAM_ATTR apply_rmt_em_step(unsigned bi,uint8_t from_idx,uint8_t to_idx)
 {
     if(bi>=2u)return false;
@@ -787,12 +801,48 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
        first->bis<1u || first->bis>2u || !c3_acl_controller_rx_source_ready())return false;
     c3_bis_plan_t p1;
     if(!shifted_source(&p1,first->bis))return false;
-    uint64_t pkt0=(first->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+    uint64_t pkt0=(first->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     if(!c3_bis_plan_advance_remaining(&p1,&source_info,pkt0,0u,false,0u) ||
        p1.count!=3u || p1.bis_index!=first->bis ||
        p1.payload_count!=first->payload_count || p1.start_hus[0]!=pkt0)return false;
+    if(with_bis2 && first->bis==1u && is_interleaved_dual()) {
+        const unsigned pairs=bis2_three_copy?3u:2u;
+        const unsigned total=2u*pairs;
+        c3_bis_plan_t p2;
+        if(!shifted_source(&p2,2u) ||
+           !c3_bis_plan_advance_remaining(&p2,&source_info,pkt0,0u,false,0u) ||
+           p2.count<pairs || p2.bis_index!=2u || p2.payload_count!=first->payload_count ||
+           (have_previous[1] && previous_payload[1]==p2.payload_count))return false;
+        for(unsigned k=0u;k<pairs;++k) {
+            uint64_t t1=(p1.start_hus[k]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
+            uint64_t t2=(p2.start_hus[k]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
+            out[2u*k]=(c3_iso_sched_request_t){
+                .start_hus=t1,.duration_hus=C3_RMT_REC_COPY_DURATION_HUS,
+                .payload_count=p1.payload_count,.token=(uint32_t)(2u*k+1u),
+                .bis=1u,.copy=(uint8_t)k
+            };
+            out[2u*k+1u]=(c3_iso_sched_request_t){
+                .start_hus=t2,.duration_hus=C3_RMT_REC_COPY_DURATION_HUS,
+                .payload_count=p2.payload_count,.token=(uint32_t)(2u*k+2u),
+                .bis=2u,.copy=(uint8_t)k
+            };
+        }
+        for(unsigned i=1u;i<total;++i) {
+            uint64_t dist=out[i].start_hus>=out[i-1u].start_hus?
+                (out[i].start_hus-out[i-1u].start_hus):
+                (C3_BT_CLOCK_WRAP_HUS-(out[i-1u].start_hus-out[i].start_hus));
+            if(dist<1900u || dist>10000u)return false;
+        }
+        uint64_t span=out[total-1u].start_hus>=out[0].start_hus?
+            (out[total-1u].start_hus-out[0].start_hus):
+            (C3_BT_CLOCK_WRAP_HUS-(out[0].start_hus-out[total-1u].start_hus));
+        if(span>20000u)return false;
+        *out_count=total;
+        return true;
+    }
+    uint64_t max_step=(with_bis2 && first->bis==1u && source_bis_count==2u)?6000u:10000u;
     for(unsigned i=0u;i<3u;++i) {
-        uint64_t tgt=(p1.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t tgt=(p1.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
         out[i]=(c3_iso_sched_request_t){
             .start_hus=tgt,.duration_hus=C3_RMT_REC_COPY_DURATION_HUS,
             .payload_count=p1.payload_count,.token=(uint32_t)(i+1u),
@@ -802,9 +852,13 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
             uint64_t dist=out[i].start_hus>=out[i-1u].start_hus?
                 (out[i].start_hus-out[i-1u].start_hus):
                 (C3_BT_CLOCK_WRAP_HUS-(out[i-1u].start_hus-out[i].start_hus));
-            if(dist<1900u || dist>6000u)return false;
+            if(dist<1900u || dist>max_step)return false;
         }
     }
+    uint64_t span3=out[2].start_hus>=out[0].start_hus?
+        (out[2].start_hus-out[0].start_hus):
+        (C3_BT_CLOCK_WRAP_HUS-(out[0].start_hus-out[2].start_hus));
+    if(span3>20000u)return false;
     unsigned cnt=3u;
     if(with_bis2 && first->bis==1u && source_bis_count==2u) {
         c3_bis_plan_t p2;
@@ -815,7 +869,7 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
         if(bis2_three_copy) {
             if(p2.count!=3u)return false;
             for(unsigned i=0u;i<3u;++i) {
-                uint64_t tgt2=(p2.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+                uint64_t tgt2=(p2.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
                 out[3u+i]=(c3_iso_sched_request_t){
                     .start_hus=tgt2,.duration_hus=C3_RMT_REC_COPY_DURATION_HUS,
                     .payload_count=p2.payload_count,.token=(uint32_t)(4u+i),
@@ -835,7 +889,7 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
             bool found=false;
             uint32_t bis2_dur=C3_CIS_RE_ACL_STREAM_EARLY_END?C3_RMT_REC_COPY_DURATION_HUS:3000u;
             for(unsigned i=0u;i<p2.count && i<3u;++i) {
-                uint64_t tgt2=(p2.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-500u)%C3_BT_CLOCK_WRAP_HUS;
+                uint64_t tgt2=(p2.start_hus[i]+C3_BT_CLOCK_WRAP_HUS-C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
                 uint64_t dist32=tgt2>=out[2].start_hus?(tgt2-out[2].start_hus):
                     (C3_BT_CLOCK_WRAP_HUS-(out[2].start_hus-tgt2));
                 uint64_t dist30=tgt2>=out[0].start_hus?(tgt2-out[0].start_hus):
@@ -863,6 +917,9 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
         rmt_rec_state[bi].last_em_idx=0u;
         rmt_rec_state[bi].active=rmt_rec_state[bi].recovered=rmt_rec_state[bi].finished=false;
     }
+    rmt_rec_ilv=(c3_rmt_ilv_state_t){0};
+    rmt_rec_ilv_cancel_pending=false;
+    rmt_rec_ilv_cancel_bis=0u;
     rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
     if(!entries || count<1u || count==5u || count>6u)return false;
     if(count<=2u) {
@@ -879,6 +936,45 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
     isr_chain_active=isr_chain_first_retired=isr_chain_second_skipped_late=false;
     isr_chain_deferred=0u;
 #endif
+    if((count==4u || count==6u) &&
+       entries[0].request.bis==1u && entries[1].request.bis==2u) {
+        for(unsigned i=0u;i<count;++i) {
+            if(entries[i].request.bis!=(uint8_t)((i&1u)+1u) ||
+               entries[i].request.copy!=(uint8_t)(i>>1) ||
+               entries[i].request.payload_count!=entries[0].request.payload_count)return false;
+        }
+        if(!c3_acl_controller_rx_bind(handle,&entries[0].request,false))return false;
+        if(controller_plan.bis_index!=1u || controller_plan.count<count/2u)return false;
+        c3_bis_plan_t plan2;
+        if(!shifted_source(&plan2,2u))return false;
+        uint64_t packet2=(entries[1].request.start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
+        if(!c3_bis_plan_advance_remaining(&plan2,&source_info,packet2,0u,false,0u) ||
+           plan2.bis_index!=2u || plan2.payload_count!=controller_plan.payload_count ||
+           plan2.count<count/2u || plan2.start_hus[0]!=packet2)return false;
+        for(unsigned i=0u;i<count;++i) {
+            const c3_bis_plan_t *bp=((i&1u)==0u)?&controller_plan:&plan2;
+            uint64_t expected_pkt=(entries[i].request.start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
+            if(bp->start_hus[i>>1]!=expected_pkt)return false;
+        }
+        clear_rx_record(1u);
+        event_storage[1].plan=plan2;
+        event_storage[1].selected_copy=0u;
+        event_storage[1].selected_channel=plan2.channel[0];
+        uint32_t aa[6]={0},crc[6]={0};
+        uint8_t ch[6]={0},slot_bis[6]={0},slot_copy[6]={0};
+        for(unsigned i=0u;i<count;++i) {
+            unsigned bi=i&1u,ci=i>>1;
+            const c3_bis_plan_t *bp=(bi==0u)?&event_storage[0].plan:&event_storage[1].plan;
+            aa[i]=bp->access_address;
+            crc[i]=bp->crc_init;
+            ch[i]=bp->channel[ci];
+            slot_bis[i]=(uint8_t)bi;
+            slot_copy[i]=(uint8_t)ci;
+        }
+        if(!c3_coex_bis_seq_rearm_prepare(handle,aa,crc,ch,count,rmt_rec_ilv_em))return false;
+        if(!c3_rmt_ilv_init(&rmt_rec_ilv,slot_bis,slot_copy,(uint8_t)count))return false;
+        return true;
+    }
     if(!c3_acl_controller_rx_bind(handle,&entries[0].request,false))return false;
     if(!c3_coex_bis_recovery_prepare(handle,controller_plan.access_address,
         controller_plan.crc_init,controller_plan.channel,controller_plan.count,&rmt_rec_em[0]))
@@ -894,7 +990,7 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
            entries[5].request.bis!=2u || entries[5].request.copy!=2u))return false;
         c3_bis_plan_t plan2;
         if(!shifted_source(&plan2,2u))return false;
-        uint64_t packet2=(bis2->start_hus+500u)%C3_BT_CLOCK_WRAP_HUS;
+        uint64_t packet2=(bis2->start_hus+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
         if(!c3_bis_plan_advance_remaining(&plan2,&source_info,packet2,0u,false,0u) ||
            plan2.payload_count!=bis2->payload_count || bis2->copy>=plan2.count ||
            plan2.bis_index!=2u || plan2.start_hus[bis2->copy]!=packet2)return false;
@@ -1022,9 +1118,13 @@ static void IRAM_ATTR rmt_seq_hop_cb(unsigned hop_index,const c3_rmt_seq_hop_t *
     active_ok=active_ok || (isr_chain_deferred && arb==isr_chain_deferred);
 #endif
     unsigned rmt_bi=event_storage_index;
-    if(rmt_bi<2u &&
-       c3_rmt_rec_on_hop(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi],hop->tag)==C3_RMT_REC_ACT_ABORT_RX &&
-       !atomic_load(&RX_CURRENT.eof) && owned() && active_ok) {
+    bool fire_abort=false;
+    if(rmt_rec_ilv.active) {
+        fire_abort=c3_rmt_ilv_on_hop(&rmt_rec_ilv,rmt_rec_state,hop->tag);
+    } else if(rmt_bi<2u) {
+        fire_abort=c3_rmt_rec_on_hop(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi],hop->tag)==C3_RMT_REC_ACT_ABORT_RX;
+    }
+    if(fire_abort && !atomic_load(&RX_CURRENT.eof) && owned() && active_ok) {
         volatile uint32_t *mode=(volatile uint32_t *)0x60031000u;
         if(!(*mode&0x04000000u)){*mode|=0x04000000u;++RX_CURRENT.stops;}
     }
@@ -1091,6 +1191,67 @@ bool IRAM_ATTR c3_acl_controller_rx_rmt_copy_should_run(unsigned bi,unsigned cop
             if(timer)(void)gptimer_set_alarm_action(timer,NULL);
 #endif
         }
+    }
+    portEXIT_CRITICAL_SAFE(&mux);
+    return run;
+}
+bool IRAM_ATTR c3_acl_controller_rx_interleaved_defer(unsigned slot,uintptr_t node)
+{
+    if(!node || !rmt_rec_ilv.active || slot==0u || slot>=rmt_rec_ilv.slot_count ||
+       rmt_rec_deferred || atomic_load(&fault) || !owned() || Q8(258)!=1u ||
+       word(sch_arb_env,8)!=node)return false;
+    rmt_rec_deferred=node;rmt_rec_deferred_copy=(uint8_t)slot;
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    ++isr_chain_deferred_count;
+#endif
+    return true;
+}
+void IRAM_ATTR c3_acl_controller_rx_interleaved_canceled(unsigned slot)
+{
+    portENTER_CRITICAL_SAFE(&mux);
+    if(rmt_rec_ilv.active && slot<rmt_rec_ilv.slot_count) {
+        c3_rmt_ilv_on_slot_cancel(&rmt_rec_ilv,rmt_rec_state,(uint8_t)slot);
+    }
+    portEXIT_CRITICAL_SAFE(&mux);
+}
+bool IRAM_ATTR c3_acl_controller_rx_interleaved_should_run(unsigned slot,uintptr_t node)
+{
+    if(!node || !rmt_rec_ilv.active || slot>=rmt_rec_ilv.slot_count ||
+       atomic_load(&fault))return false;
+    uint32_t c,f;c3_bt_probe_time_read(&c,&f);
+    uint64_t now=(uint64_t)c*625u+f;
+    uint64_t target=(uint64_t)word((const uint8_t *)node,4)*625u+word((const uint8_t *)node,8);
+    uint64_t lead=target>=now?(target-now):(C3_BT_CLOCK_WRAP_HUS-(now-target));
+    bool lead_ok=lead>=390u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
+    bool run=false;
+    portENTER_CRITICAL_SAFE(&mux);
+    uint8_t from_em=0u;
+    c3_rmt_rec_action_t act=c3_rmt_ilv_on_slot_start(&rmt_rec_ilv,rmt_rec_state,(uint8_t)slot,lead_ok,&from_em);
+    if(act==C3_RMT_REC_ACT_NONE) {
+        if(slot==0u && event_storage_index==0u) {
+            rmt_rec_ilv.active_slot=0u;
+            run=true;
+        }
+    } else if(act==C3_RMT_REC_ACT_REARM_NEXT) {
+        bool quiet=Q8(258)==0u && Q8(256)==Q8(257) && word(sch_arb_env,8)==node;
+        unsigned step_idx=c3_rmt_ilv_em_index(from_em,(uint8_t)slot);
+        if(!quiet || step_idx>=C3_RMT_ILV_EM_STEPS ||
+           !c3_coex_bis_rearm_apply(&rmt_rec_ilv_em[step_idx])) {
+            atomic_store(&fault,true);portEXIT_CRITICAL_SAFE(&mux);return false;
+        }
+        unsigned bi=rmt_rec_ilv.slot_bis[slot];
+        uint8_t ci=rmt_rec_ilv.slot_copy[slot];
+        c3_rmt_ilv_note_em_armed(&rmt_rec_ilv,rmt_rec_state,(uint8_t)slot);
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+        if(event_storage_index!=bi)++isr_chain_switches;
+#endif
+        event_storage_index=bi;
+        clear_rx_record(bi);
+        event_storage[bi].selected_copy=ci;
+        event_storage[bi].selected_channel=event_storage[bi].plan.channel[ci];
+        rmt_rec_ilv.active_slot=(uint8_t)slot;
+        ++attempt;
+        run=true;
     }
     portEXIT_CRITICAL_SAFE(&mux);
     return run;
@@ -1175,11 +1336,18 @@ static void IRAM_ATTR frame(uintptr_t coarse,uintptr_t token,uintptr_t status)
 #endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     unsigned rmt_bi=event_storage_index;
-    if(rmt_bi<2u && rmt_rec_state[rmt_bi].active) {
-        if(c3_rmt_rec_on_copy_eof(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi],wdog_pkt_good)==C3_RMT_REC_ACT_STOP_AND_DONE)
-            c3_rmt_seq_stop();
+    bool disarm_timer=true;
+    if(rmt_rec_ilv.active) {
+        c3_rmt_seq_stop();
+        rmt_rec_ilv_cancel_pending=c3_rmt_ilv_on_eof(&rmt_rec_ilv,rmt_rec_state,
+            wdog_pkt_good,&rmt_rec_ilv_cancel_bis);
+    } else {
+        if(rmt_bi<2u && rmt_rec_state[rmt_bi].active) {
+            if(c3_rmt_rec_on_copy_eof(&rmt_rec_state[rmt_bi],&rmt_rec_plan[rmt_bi],wdog_pkt_good)==C3_RMT_REC_ACT_STOP_AND_DONE)
+                c3_rmt_seq_stop();
+        }
+        disarm_timer = !(rmt_bi<2u && rmt_rec_state[rmt_bi].active && !rmt_rec_state[rmt_bi].finished);
     }
-    bool disarm_timer = !(rmt_bi<2u && rmt_rec_state[rmt_bi].active && !rmt_rec_state[rmt_bi].finished);
 #else
     bool disarm_timer = true;
 #endif
@@ -1275,9 +1443,28 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     if(gptimer_get_raw_count(timer,&count)!=ESP_OK){atomic_store(&fault,true);return false;}
     bool rmt_timer_armed=false;
     unsigned rmt_bi=event_storage_index;
-    if(rmt_bi<2u && rmt_rec_multi_count[rmt_bi]>=3u) {
+    if(rmt_rec_ilv.active) {
+        c3_rmt_ilv_on_rf_start(&rmt_rec_ilv,rmt_rec_state,rmt_rec_ilv.active_slot);
         uint32_t lead_pkt_us=0u;
-        if(c3_rx_deadline_delay_us(c,f,program[1],program[2],250u,&lead_pkt_us)) {
+        if(c3_rx_deadline_delay_us(c,f,program[1],program[2],C3_BIS_RX_PRE_START_US,&lead_pkt_us)) {
+            uint32_t rx_deadline=rmt_rec_rx_deadline_us();
+            RX_CURRENT.deadline_alarm_count=count+lead_pkt_us+rx_deadline+400u;
+            gptimer_alarm_config_t alarm={.alarm_count=RX_CURRENT.deadline_alarm_count};
+            if(gptimer_set_alarm_action(timer,&alarm)!=ESP_OK){atomic_store(&fault,true);return false;}
+            const c3_rmt_seq_hop_t hop={
+                .delay_us=lead_pkt_us+rx_deadline,
+                .tag=(uint16_t)(C3_RMT_REC_TAG_DEADLINE_BASE|rmt_rec_ilv.active_slot),
+                .bis=event_storage[rmt_bi].plan.bis_index,
+                .copy=event_storage[rmt_bi].selected_copy,
+                .channel=event_storage[rmt_bi].selected_channel,
+            };
+            if(!c3_rmt_seq_build_program(&hop,1u,1u,&rmt_shot_prog) ||
+               !c3_rmt_seq_start(&rmt_shot_prog)){atomic_store(&fault,true);return false;}
+            rmt_timer_armed=true;
+        }
+    } else if(rmt_bi<2u && rmt_rec_multi_count[rmt_bi]>=3u) {
+        uint32_t lead_pkt_us=0u;
+        if(c3_rx_deadline_delay_us(c,f,program[1],program[2],C3_BIS_RX_PRE_START_US,&lead_pkt_us)) {
             uint32_t rx_deadline=rmt_rec_rx_deadline_us();
             if(!rmt_rec_state[rmt_bi].active) {
                 if(c3_rmt_copy_recovery_build(&event_storage[rmt_bi].plan,0u,lead_pkt_us,
@@ -1316,7 +1503,7 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
     if(gptimer_set_alarm_action(timer,&alarm)!=ESP_OK){atomic_store(&fault,true);return false;}
 #endif
 #if defined(ESP_PLATFORM) && C3_CIS_RE_ACL_STREAM_PROFILE
-    bis_prof.pkt_hus=((uint64_t)program[1]*625u+program[2]+500u)%C3_BT_CLOCK_WRAP_HUS;
+    bis_prof.pkt_hus=((uint64_t)program[1]*625u+program[2]+C3_BIS_RX_PRE_START_HUS)%C3_BT_CLOCK_WRAP_HUS;
     for(unsigned i=1u;i<7u;++i)bis_prof.cyc[i]=0u;
     bis_prof.cyc[0]=esp_cpu_get_cycle_count();
     bis_prof.armed=true;
@@ -1382,6 +1569,58 @@ void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
 #endif
     c3_acl_controller_noop_rx_retired(RX_CURRENT.object,clean);
 #if C3_CIS_RE_RMT_COPY_RECOVERY
+    if(clean && rmt_rec_ilv.active) {
+        if(rmt_rec_ilv_cancel_pending) {
+            rmt_rec_ilv_cancel_pending=false;
+            unsigned canceled=0u;
+            if(!c3_acl_controller_noop_cancel_pending_rmt_copies_for(rmt_rec_ilv_cancel_bis,&canceled)) {
+                atomic_store(&fault,true);return;
+            }
+            if(canceled)c3_rmt_rec_note_canceled(&rmt_rec_state[rmt_rec_ilv_cancel_bis],canceled);
+        }
+        uintptr_t held_slot_node=rmt_rec_deferred;
+        uint8_t held_slot=rmt_rec_deferred_copy;
+        if(held_slot_node) {
+            rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
+            uint32_t c,f;c3_bt_probe_time_read(&c,&f);
+            uint64_t now=(uint64_t)c*625u+f;
+            uint64_t target=(uint64_t)word((const uint8_t *)held_slot_node,4)*625u+
+                            word((const uint8_t *)held_slot_node,8);
+            uint64_t lead=target>=now?(target-now):(C3_BT_CLOCK_WRAP_HUS-(now-target));
+            bool lead_ok=lead>=390u && lead<C3_BT_CLOCK_WRAP_HUS/2u;
+            uint8_t from_em=0u;
+            c3_rmt_rec_action_t slot_act=c3_rmt_ilv_on_slot_start(&rmt_rec_ilv,rmt_rec_state,
+                held_slot,lead_ok,&from_em);
+            if(slot_act==C3_RMT_REC_ACT_REARM_NEXT) {
+                bool quiet=Q8(258)==0u && Q8(256)==Q8(257) && word(sch_arb_env,8)==held_slot_node;
+                unsigned step_idx=c3_rmt_ilv_em_index(from_em,held_slot);
+                if(!quiet || step_idx>=C3_RMT_ILV_EM_STEPS ||
+                   !c3_coex_bis_rearm_apply(&rmt_rec_ilv_em[step_idx])) {
+                    atomic_store(&fault,true);return;
+                }
+                unsigned hbi=rmt_rec_ilv.slot_bis[held_slot];
+                uint8_t hci=rmt_rec_ilv.slot_copy[held_slot];
+                c3_rmt_ilv_note_em_armed(&rmt_rec_ilv,rmt_rec_state,held_slot);
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+                if(event_storage_index!=hbi)++isr_chain_switches;
+                ++isr_chain_resumed;
+#endif
+                event_storage_index=hbi;
+                clear_rx_record(hbi);
+                event_storage[hbi].selected_copy=hci;
+                event_storage[hbi].selected_channel=event_storage[hbi].plan.channel[hci];
+                rmt_rec_ilv.active_slot=held_slot;
+                ++attempt;
+                if(!start_locked(held_slot_node))atomic_store(&fault,true);
+                return;
+            }
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+            if(!lead_ok)++isr_chain_late;
+#endif
+            if(!release_held_node(held_slot_node,NULL))atomic_store(&fault,true);
+        }
+        return;
+    }
     unsigned rmt_bi=event_storage_index;
     if(clean && rmt_bi<2u && rmt_rec_multi_count[rmt_bi]>=3u && rmt_rec_state[rmt_bi].active) {
         uintptr_t held_copy=rmt_rec_deferred;
@@ -1570,13 +1809,29 @@ bool c3_acl_controller_stream_cancel_idle(void)
     return clean;
 }
 #endif
-bool c3_acl_controller_rx_cleanup(void)
+static bool rx_records_retired_ok(void)
 {
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+    if(rmt_rec_ilv.active) {
+        for(unsigned bi=0u;bi<2u;++bi) {
+            bool ok=rmt_rec_ilv.started[bi]
+                ?atomic_load_explicit(&event_storage[bi].retired,memory_order_acquire)
+                :rmt_rec_ilv.skipped_all[bi];
+            if(!ok)return false;
+        }
+        return rmt_rec_ilv.started[0] || rmt_rec_ilv.started[1] ||
+            (rmt_rec_ilv.skipped_all[0] && rmt_rec_ilv.skipped_all[1]);
+    }
+#endif
     bool retired_ok=atomic_load_explicit(&RX_CURRENT.retired,memory_order_acquire);
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
     retired_ok=retired_ok || (isr_chain_second_skipped_late && atomic_load_explicit(&event_storage[0].retired,memory_order_acquire));
 #endif
-    if(!retired_ok || atomic_load(&fault))return false;
+    return retired_ok;
+}
+bool c3_acl_controller_rx_cleanup(void)
+{
+    if(!rx_records_retired_ok() || atomic_load(&fault))return false;
     bool clean=gptimer_set_alarm_action(timer,NULL)==ESP_OK && gptimer_stop(timer)==ESP_OK &&
         gptimer_disable(timer)==ESP_OK && gptimer_del_timer(timer)==ESP_OK;
     if(clean) {
@@ -1814,7 +2069,7 @@ void c3_acl_controller_rx_drain(void)
 }
 
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
-#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
 static bool report_stream_record(unsigned idx)
 {
     if(atomic_load_explicit(&fault,memory_order_acquire) ||
@@ -1866,6 +2121,28 @@ bool c3_acl_controller_rx_reported(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     if(!atomic_load_explicit(&logged,memory_order_acquire)) {
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+        if(rmt_rec_ilv.active) {
+            for(unsigned bi=0u;bi<2u;++bi) {
+                if(rmt_rec_ilv.started[bi]) {
+                    if(!report_stream_record(bi))return false;
+                } else if(rmt_rec_ilv.skipped_all[bi]) {
+                    if(atomic_load(&fault) || event_storage[bi].plan.bis_index!=bi+1u ||
+                       event_storage[bi].selected_copy>=3u)return false;
+                    atomic_fetch_add(&stream_missing[bi],1u);
+                    atomic_fetch_add(&stream_copy_miss[event_storage[bi].selected_copy],1u);
+                    atomic_fetch_add(&stream_events,1u);
+                    if(stream_sink && !stream_sink((uint8_t)(bi+1u),
+                           event_storage[bi].plan.payload_count,NULL,0u,stream_context))
+                        atomic_store(&stream_stop,true);
+                } else {
+                    return false;
+                }
+            }
+            atomic_store_explicit(&logged,true,memory_order_release);
+            return true;
+        }
+#endif
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
         if(isr_chain_first_retired) {
             if(!report_stream_record(0u))return false;
@@ -1960,11 +2237,7 @@ bool c3_acl_controller_rx_reported(void)
 #if C3_CIS_RE_ACL_CONTROLLER_RECYCLE
 bool c3_acl_controller_rx_node_absent(uintptr_t candidate)
 {
-    bool retired_ok=atomic_load_explicit(&RX_CURRENT.retired,memory_order_acquire);
-#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
-    retired_ok=retired_ok || (isr_chain_second_skipped_late && atomic_load_explicit(&event_storage[0].retired,memory_order_acquire));
-#endif
-    if(!candidate || !retired_ok || atomic_load(&fault))return false;
+    if(!candidate || !rx_records_retired_ok() || atomic_load(&fault))return false;
     portENTER_CRITICAL(&mux);
     bool absent=word(sch_arb_env,0)!=candidate && word(sch_arb_env,8)!=candidate &&
         word(sch_arb_env,12)!=candidate;
@@ -1975,13 +2248,71 @@ bool c3_acl_controller_rx_node_absent(uintptr_t candidate)
 #endif
 bool c3_acl_controller_rx_rearm(void)
 {
-    bool retired_ok=atomic_load_explicit(&RX_CURRENT.retired,memory_order_acquire);
-#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
-    retired_ok=retired_ok || (isr_chain_second_skipped_late && atomic_load_explicit(&event_storage[0].retired,memory_order_acquire));
-#endif
-    if(!c3_acl_controller_rx_reported() || !retired_ok ||
+    if(!c3_acl_controller_rx_reported() || !rx_records_retired_ok() ||
        atomic_load(&fault) || !timer || gptimer_set_alarm_action(timer,NULL)!=ESP_OK)return false;
     portENTER_CRITICAL(&mux);
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+    if(rmt_rec_ilv.active) {
+        bool absent=rmt_rec_ilv.started[0] || rmt_rec_ilv.started[1] ||
+            (rmt_rec_ilv.skipped_all[0] && rmt_rec_ilv.skipped_all[1]);
+        for(unsigned bi=0u;bi<2u && absent;++bi) {
+            if(rmt_rec_ilv.started[bi]) {
+                rx_event_record_t *rec=&event_storage[bi];
+                if(!atomic_load(&rec->published) || !atomic_load(&rec->eof) ||
+                   !atomic_load(&rec->retired) || rec->removal || !rec->object ||
+                   word(sch_arb_env,0)==rec->object || word(sch_arb_env,8)==rec->object ||
+                   word(sch_arb_env,12)==rec->object ||
+                   !(rec->alarms==1u || (C3_CIS_RE_ACL_STREAM_EARLY_END && rec->packet_ends==1u) ||
+                     rec->stops>=1u)) {
+                    absent=false;
+                }
+            } else if(!rmt_rec_ilv.skipped_all[bi] || event_storage[bi].object!=0u) {
+                absent=false;
+            }
+        }
+        for(unsigned i=0u;i<16u && absent;++i)
+            if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)absent=false;
+        bool observed=false;
+        if(absent) {
+            if(rmt_rec_ilv.started[0])observed=observe_phase_for(0u);
+            if(!observed && rmt_rec_ilv.started[1])observed=observe_phase_for(1u);
+            update_clock_ppm_locked();
+            unsigned wire_bytes=expected_wire_bytes();
+            for(unsigned bi=0u;bi<2u;++bi) {
+                if(rmt_rec_ilv.started[bi] &&
+                   (!C3_CIS_RE_ACL_STREAM_RECOVERY ||
+                    (event_storage[bi].copied==wire_bytes && !event_storage[bi].bad))) {
+                    previous_payload[bi]=event_storage[bi].plan.payload_count;
+                    have_previous[bi]=true;
+                }
+            }
+            next_bis=(source_bis_count==2u)?1u:source_plan.bis_index;
+            event_storage_index=0u;
+            ++attempt;
+            clear_rx_record(0u);
+            clear_rx_record(1u);
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+            isr_chain_rearm.ready=false;
+            isr_chain_active=isr_chain_first_retired=isr_chain_second_skipped_late=false;
+            isr_chain_deferred=0u;
+#endif
+            for(unsigned bi=0u;bi<2u;++bi) {
+                rmt_rec_multi_count[bi]=0u;
+                rmt_rec_plan[bi].valid=false;
+                rmt_rec_state[bi].last_em_idx=0u;
+                rmt_rec_state[bi].active=rmt_rec_state[bi].recovered=rmt_rec_state[bi].finished=false;
+            }
+            rmt_rec_ilv=(c3_rmt_ilv_state_t){0};
+            rmt_rec_ilv_cancel_pending=false;
+            rmt_rec_ilv_cancel_bis=0u;
+            rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
+            atomic_store_explicit(&logged,false,memory_order_release);
+        } else atomic_store(&fault,true);
+        portEXIT_CRITICAL(&mux);
+        (void)observed;
+        return absent;
+    }
+#endif
     /* A fallback receipt cannot authorize reuse unless its first event also
      * retains a complete, successful native-pop receipt. No inferred reset. */
     bool first_complete=event_storage_index==0u ||
@@ -2186,6 +2517,9 @@ bool c3_acl_controller_rx_reset_session(void)
             rmt_rec_plan[bi].valid=false;
             rmt_rec_state[bi]=(c3_rmt_copy_recovery_state_t){0};
         }
+        rmt_rec_ilv=(c3_rmt_ilv_state_t){0};
+        rmt_rec_ilv_cancel_pending=false;
+        rmt_rec_ilv_cancel_bis=0u;
         rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT

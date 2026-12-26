@@ -118,6 +118,9 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
     const c3_iso_sched_entry_t *entries, unsigned count);
 bool c3_acl_controller_rx_rmt_copy_should_run(unsigned bi, unsigned copy_idx, uintptr_t node);
 bool c3_acl_controller_rx_rmt_copy_defer(unsigned bi, unsigned copy_idx, uintptr_t node);
+bool c3_acl_controller_rx_interleaved_should_run(unsigned slot, uintptr_t node);
+bool c3_acl_controller_rx_interleaved_defer(unsigned slot, uintptr_t node);
+void c3_acl_controller_rx_interleaved_canceled(unsigned slot);
 #endif
 
 #if C3_CIS_RE_ACL_CONTROLLER_RX

@@ -663,6 +663,7 @@ update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
 
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
 static atomic_bool s_acl_upd_subscribed;
+static atomic_bool s_acl_dle_retry_needed;
 static atomic_uint s_acl_tx_octets, s_acl_tx_time, s_acl_rx_octets, s_acl_rx_time;
 static atomic_uint s_acl_tx_phy, s_acl_rx_phy;
 #endif
@@ -818,10 +819,13 @@ request_acl_conn_update(uint16_t handle)
         }
         /* Bound single-packet TX airtime on the BLE console ACL link (~372 us
          * at 2M PHY for 80 B) and request 2M PHY explicitly. */
-        (void)ble_gap_set_prefered_le_phy(handle, BLE_GAP_LE_PHY_2M_MASK,
-                                          BLE_GAP_LE_PHY_2M_MASK,
-                                          BLE_GAP_LE_PHY_CODED_ANY);
-        (void)ble_gap_set_data_len(handle, 80u, 680u);
+        int prc = ble_gap_set_prefered_le_phy(handle, BLE_GAP_LE_PHY_2M_MASK,
+                                              BLE_GAP_LE_PHY_2M_MASK,
+                                              BLE_GAP_LE_PHY_CODED_ANY);
+        int drc = ble_gap_set_data_len(handle, 80u, 680u);
+        if (prc != 0 || drc != 0) {
+            ESP_LOGW(TAG, "request ACL PHY/DLE rc=%d/%d", prc, drc);
+        }
     }
 #else
     if (ble_gap_conn_find(handle, &desc) == 0 &&
@@ -860,6 +864,7 @@ gap_event(struct ble_gap_event *event, void *arg)
             acl_conn_upd_retries = 0u;
 #if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_ACL_STREAM_SECONDS == 0
             atomic_store_explicit(&s_acl_upd_subscribed, false, memory_order_release);
+            atomic_store_explicit(&s_acl_dle_retry_needed, false, memory_order_release);
             atomic_store_explicit(&s_acl_tx_octets, 27u, memory_order_relaxed);
             atomic_store_explicit(&s_acl_tx_time, 328u, memory_order_relaxed);
             atomic_store_explicit(&s_acl_rx_octets, 27u, memory_order_relaxed);
@@ -1071,6 +1076,9 @@ gap_event(struct ble_gap_event *event, void *arg)
         atomic_store_explicit(&s_acl_tx_time, event->data_len_chg.max_tx_time, memory_order_relaxed);
         atomic_store_explicit(&s_acl_rx_octets, event->data_len_chg.max_rx_octets, memory_order_relaxed);
         atomic_store_explicit(&s_acl_rx_time, event->data_len_chg.max_rx_time, memory_order_relaxed);
+        if (event->data_len_chg.max_tx_octets > 80u || event->data_len_chg.max_tx_time > 680u) {
+            atomic_store_explicit(&s_acl_dle_retry_needed, true, memory_order_release);
+        }
 #endif
         return 0;
 
@@ -1079,6 +1087,7 @@ gap_event(struct ble_gap_event *event, void *arg)
         if (event->phy_updated.status == 0) {
             atomic_store_explicit(&s_acl_tx_phy, event->phy_updated.tx_phy, memory_order_relaxed);
             atomic_store_explicit(&s_acl_rx_phy, event->phy_updated.rx_phy, memory_order_relaxed);
+            atomic_store_explicit(&s_acl_dle_retry_needed, true, memory_order_release);
         }
 #endif
         return 0;
@@ -1523,6 +1532,9 @@ static void controller_source_task(void *arg)
         bool clean=false;
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
         unsigned upd_wait = 0u, upd_tries = 0u;
+#if C3_CIS_RE_STANDALONE_STREAM
+        unsigned dle_tries = 0u, dle_wait = 0u;
+#endif
 #if C3_CIS_RE_LEAN_BUILD
         unsigned drain_wait = 0u;
 #endif
@@ -1536,7 +1548,32 @@ static void controller_source_task(void *arg)
             if (h == BLE_HS_CONN_HANDLE_NONE) {
                 upd_wait = 0u;
                 upd_tries = 0u;
+#if C3_CIS_RE_STANDALONE_STREAM
+                dle_tries = 0u;
+                dle_wait = 0u;
+                atomic_store_explicit(&s_acl_dle_retry_needed, false, memory_order_release);
+#endif
             } else {
+#if C3_CIS_RE_STANDALONE_STREAM
+                if (dle_tries < 3u) {
+                    if (dle_wait < 10u) {
+                        ++dle_wait;
+                    } else {
+                        unsigned tx_oct = atomic_load_explicit(&s_acl_tx_octets, memory_order_relaxed);
+                        unsigned tx_time = atomic_load_explicit(&s_acl_tx_time, memory_order_relaxed);
+                        unsigned tx_phy = atomic_load_explicit(&s_acl_tx_phy, memory_order_relaxed);
+                        bool trig_dle = atomic_exchange_explicit(&s_acl_dle_retry_needed, false, memory_order_acq_rel);
+                        bool over_cap = (tx_oct > 80u || tx_time > 680u);
+                        if (over_cap || (trig_dle && tx_phy == BLE_GAP_LE_PHY_2M && tx_oct < 80u)) {
+                            int drc = ble_gap_set_data_len(h, 80u, 680u);
+                            ++dle_tries;
+                            dle_wait = 0u;
+                            ESP_LOGW(TAG, "request ACL DLE 80/680 try=%u rc=%d cur=%u/%u phy=%u",
+                                     dle_tries, drc, tx_oct, tx_time, tx_phy);
+                        }
+                    }
+                }
+#endif
                 if (upd_tries < (C3_CIS_RE_STANDALONE_STREAM ? 3u : 5u)) {
                     struct ble_gap_conn_desc desc;
                     bool itvl_ok = false;

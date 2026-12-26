@@ -1560,6 +1560,11 @@ bool RT_IRAM c3_rt_sched_acl_defer_allowed(void)
     return g_rt_sched.acl_skip_streak < rt_acl_defer_limit();
 }
 
+uint8_t RT_IRAM c3_rt_sched_acl_skip_streak(void)
+{
+    return g_rt_sched.acl_skip_streak;
+}
+
 void RT_IRAM c3_rt_sched_set_acl_defer_max(uint8_t max_skips)
 {
     if (max_skips < 1u) max_skips = 1u;
@@ -1630,7 +1635,10 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
     out->acl_prio_blocked = false;
     out->acl_close_blocked = false;
     out->acl_nondef_blocked = false;
+    out->wait_is_acl = false;
     out->acl_prio_seen = 0u;
+    out->wait_dur_hus = 0u;
+    out->wait_start_hus = 0u;
     out->guarded_hus = 0u;
     out->cutoff_hus = 0u;
     if (now_hus >= RT_WRAP_HUS) return false;
@@ -1715,6 +1723,9 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
         }
         out->valid = true;
         out->has_cutoff = true;
+        out->wait_is_acl = (wfam == C3_RT_ACL);
+        out->wait_dur_hus = NODE_DUR(w);
+        out->wait_start_hus = wait_start;
         out->guarded_hus = guarded;
         out->cutoff_hus = cutoff;
         rt_unlock(saved);
@@ -1728,6 +1739,28 @@ bool RT_IRAM c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defe
     out->has_cutoff = false;
     rt_unlock(saved);
     return true;
+}
+
+bool RT_IRAM c3_rt_sched_should_wait_gap_acl(uint64_t now_hus, uint64_t bis_start_hus,
+                                             const c3_rt_sched_cutoff_t *cut)
+{
+    if (!cut || !cut->valid || !cut->has_cutoff || !cut->wait_is_acl ||
+        now_hus >= RT_WRAP_HUS || bis_start_hus >= RT_WRAP_HUS) {
+        return false;
+    }
+    uint64_t req_lead = rt_elapsed_hus(bis_start_hus, now_hus);
+    uint64_t wait_lead = rt_elapsed_hus(cut->wait_start_hus, now_hus);
+    if (req_lead >= RT_WRAP_HUS / 2u || wait_lead >= RT_WRAP_HUS / 2u ||
+        wait_lead >= req_lead || req_lead <= 6000u) {
+        return false;
+    }
+    uint64_t est_acl = cut->wait_dur_hus;
+    uint64_t min_est = g_rt_sched.acl_max_evt_slots
+        ? ((uint64_t)g_rt_sched.acl_max_evt_slots * 1250u + 100u)
+        : 2600u;
+    if (est_acl < min_est) est_acl = min_est;
+    uint64_t gap_to_bis = req_lead - wait_lead;
+    return gap_to_bis >= est_acl + 4200u;
 }
 
 void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset)

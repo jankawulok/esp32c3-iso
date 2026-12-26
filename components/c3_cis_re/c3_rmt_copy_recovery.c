@@ -207,3 +207,193 @@ c3_rmt_rec_action_t IRAM_ATTR c3_rmt_rec_on_slot_start(c3_rmt_copy_recovery_stat
     }
     return C3_RMT_REC_ACT_SKIP_RF;
 }
+
+bool IRAM_ATTR c3_rmt_ilv_init(c3_rmt_ilv_state_t *ilv,
+                               const uint8_t slot_bis[6],
+                               const uint8_t slot_copy[6],
+                               uint8_t slot_count)
+{
+    if (!ilv || !slot_bis || !slot_copy || (slot_count != 4u && slot_count != 6u)) {
+        return false;
+    }
+    for (uint8_t s = 0u; s < slot_count; ++s) {
+        if (slot_bis[s] != (uint8_t)(s & 1u) || slot_copy[s] != (uint8_t)(s >> 1)) {
+            return false;
+        }
+    }
+    *ilv = (c3_rmt_ilv_state_t){
+        .slot_count = slot_count,
+        .last_slot = {(uint8_t)(slot_count - 2u), (uint8_t)(slot_count - 1u)},
+        .active_slot = 0u,
+        .em_slot = 0u,
+        .active = true,
+    };
+    for (uint8_t s = 0u; s < slot_count; ++s) {
+        ilv->slot_bis[s] = slot_bis[s];
+        ilv->slot_copy[s] = slot_copy[s];
+    }
+    return true;
+}
+
+void IRAM_ATTR c3_rmt_ilv_on_rf_start(c3_rmt_ilv_state_t *ilv,
+                                      c3_rmt_copy_recovery_state_t stats[2],
+                                      uint8_t slot)
+{
+    if (!ilv || !ilv->active || slot >= ilv->slot_count) {
+        return;
+    }
+    ilv->active_slot = slot;
+    uint8_t bi = ilv->slot_bis[slot];
+    if (bi < 2u && !ilv->started[bi]) {
+        ilv->started[bi] = true;
+        if (stats) {
+            ++stats[bi].started;
+        }
+    }
+}
+
+bool IRAM_ATTR c3_rmt_ilv_on_hop(const c3_rmt_ilv_state_t *ilv,
+                                 c3_rmt_copy_recovery_state_t stats[2],
+                                 uint16_t hop_tag)
+{
+    if (!ilv || !ilv->active || ilv->active_slot >= ilv->slot_count) {
+        return false;
+    }
+    if (hop_tag == (uint16_t)(C3_RMT_REC_TAG_DEADLINE_BASE | ilv->active_slot)) {
+        uint8_t bi = ilv->slot_bis[ilv->active_slot];
+        if (stats && bi < 2u) {
+            ++stats[bi].deadlines_fired;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool IRAM_ATTR c3_rmt_ilv_on_eof(c3_rmt_ilv_state_t *ilv,
+                                 c3_rmt_copy_recovery_state_t stats[2],
+                                 bool packet_good,
+                                 uint8_t *out_cancel_bis)
+{
+    if (!ilv || !ilv->active || ilv->active_slot >= ilv->slot_count) {
+        return false;
+    }
+    uint8_t s = ilv->active_slot;
+    uint8_t bi = ilv->slot_bis[s];
+    uint8_t ci = ilv->slot_copy[s];
+    if (bi >= 2u) {
+        return false;
+    }
+    if (packet_good) {
+        bool has_more = (s < ilv->last_slot[bi]);
+        ilv->good[bi] = true;
+        ilv->done[bi] = true;
+        if (stats) {
+            if (has_more) {
+                ++stats[bi].early_cancels;
+            }
+            if (ci == 0u) {
+                ++stats[bi].copy1_good;
+            } else if (ci == 1u) {
+                ++stats[bi].copy2_recovered;
+            } else {
+                ++stats[bi].copy3_recovered;
+            }
+        }
+        if (has_more && out_cancel_bis) {
+            *out_cancel_bis = bi;
+        }
+        return has_more;
+    }
+    if (s == ilv->last_slot[bi]) {
+        ilv->done[bi] = true;
+        if (stats) {
+            ++stats[bi].all_missed;
+        }
+    }
+    return false;
+}
+
+c3_rmt_rec_action_t IRAM_ATTR c3_rmt_ilv_on_slot_start(c3_rmt_ilv_state_t *ilv,
+                                                       c3_rmt_copy_recovery_state_t stats[2],
+                                                       uint8_t slot,
+                                                       bool lead_ok,
+                                                       uint8_t *out_from_em_slot)
+{
+    if (!ilv || !ilv->active || slot >= ilv->slot_count) {
+        return C3_RMT_REC_ACT_SKIP_RF;
+    }
+    uint8_t bi = ilv->slot_bis[slot];
+    if (bi >= 2u) {
+        return C3_RMT_REC_ACT_SKIP_RF;
+    }
+    if (ilv->done[bi]) {
+        if (stats) {
+            ++stats[bi].skips_after_win;
+        }
+        return C3_RMT_REC_ACT_SKIP_RF;
+    }
+    if (!lead_ok) {
+        if (stats) {
+            ++stats[bi].skips_late;
+        }
+        if (slot == ilv->last_slot[bi]) {
+            ilv->done[bi] = true;
+            if (!ilv->good[bi] && stats) {
+                ++stats[bi].all_missed;
+            }
+            if (!ilv->started[bi]) {
+                ilv->skipped_all[bi] = true;
+            }
+        }
+        return C3_RMT_REC_ACT_SKIP_RF;
+    }
+    if (slot == 0u) {
+        return C3_RMT_REC_ACT_NONE;
+    }
+    if (ilv->em_slot >= slot) {
+        return C3_RMT_REC_ACT_SKIP_RF;
+    }
+    if (out_from_em_slot) {
+        *out_from_em_slot = ilv->em_slot;
+    }
+    return C3_RMT_REC_ACT_REARM_NEXT;
+}
+
+void IRAM_ATTR c3_rmt_ilv_on_slot_cancel(c3_rmt_ilv_state_t *ilv,
+                                         c3_rmt_copy_recovery_state_t stats[2],
+                                         uint8_t slot)
+{
+    if (!ilv || !ilv->active || slot >= ilv->slot_count) {
+        return;
+    }
+    uint8_t bi = ilv->slot_bis[slot];
+    if (bi >= 2u || ilv->done[bi]) {
+        return;
+    }
+    if (stats) {
+        ++stats[bi].skips_late;
+    }
+    if (slot == ilv->last_slot[bi]) {
+        ilv->done[bi] = true;
+        if (!ilv->good[bi] && stats) {
+            ++stats[bi].all_missed;
+        }
+        if (!ilv->started[bi]) {
+            ilv->skipped_all[bi] = true;
+        }
+    }
+}
+
+void IRAM_ATTR c3_rmt_ilv_note_em_armed(c3_rmt_ilv_state_t *ilv,
+                                        c3_rmt_copy_recovery_state_t stats[2],
+                                        uint8_t slot)
+{
+    if (!ilv || slot >= ilv->slot_count) {
+        return;
+    }
+    ilv->em_slot = slot;
+    uint8_t bi = ilv->slot_bis[slot];
+    if (stats && bi < 2u && ilv->slot_copy[slot] > 0u) {
+        ++stats[bi].rearms_applied;
+    }
+}

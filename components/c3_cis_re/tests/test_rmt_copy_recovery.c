@@ -265,6 +265,256 @@ static void test_acl_protection_three_copy(void)
     s.entries[1].request.duration_hus = 1900u;
     s.entries[3].request.payload_count = 100u;
     assert(!c3_acl_protection_selection(&s, 2u, &first, &omitted));
+
+    /* Interleaved 6-node (3+3) and 4-node (2+2) stereo batches */
+    const uint64_t ilv_a0 = now + 4000u;
+    /* bis_spacing = 1500 us (3000 hus), sub_interval = 3300 us (6600 hus) */
+    c3_iso_sched_request_t ilv6[6] = {
+        {.start_hus = ilv_a0,          .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 3000u,  .duration_hus = 1900u, .token = 2u, .bis = 2u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 6600u,  .duration_hus = 1900u, .token = 3u, .bis = 1u, .copy = 1u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 9600u,  .duration_hus = 1900u, .token = 4u, .bis = 2u, .copy = 1u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 13200u, .duration_hus = 1900u, .token = 5u, .bis = 1u, .copy = 2u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 16200u, .duration_hus = 1900u, .token = 6u, .bis = 2u, .copy = 2u, .payload_count = 123u},
+    };
+    c3_iso_scheduler_t sil6 = {0};
+    assert(c3_iso_scheduler_load(&sil6, 1u, ilv6, 6u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    snap_a.scheduled_coarse = snap_b.scheduled_coarse = 140u; /* beyond horizon */
+    assert(c3_acl_protection_check_before_anchor(&sil6, 1u, &snap_a, &snap_b, 1u, now, 2000u, 500u, 500u, 3075u) == C3_ACL_ADMIT_OK);
+    snap_a.scheduled_coarse = snap_b.scheduled_coarse = 128u; /* now + 17500 HUS: overlaps B2c2 */
+    assert(c3_acl_protection_check_before_anchor(&sil6, 1u, &snap_a, &snap_b, 1u, now, 2000u, 500u, 500u, 3075u) == C3_ACL_ADMIT_OVERLAP);
+
+    /* Interleaved 4-node (2+2) slice */
+    c3_iso_scheduler_t sil4 = {0};
+    assert(c3_iso_scheduler_load(&sil4, 1u, ilv6, 4u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sil4, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    assert(c3_acl_protection_check_before_anchor(&sil4, 1u, &snap_a, &snap_b, 1u, now, 2000u, 500u, 500u, 3075u) == C3_ACL_ADMIT_OK);
+
+    /* Wide single-BIS 3-copy (sub_interval = 3300 us = 6600 hus) */
+    c3_iso_sched_request_t wide3[3] = {
+        {.start_hus = ilv_a0,          .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 6600u,  .duration_hus = 1900u, .token = 2u, .bis = 1u, .copy = 1u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 13200u, .duration_hus = 1900u, .token = 3u, .bis = 1u, .copy = 2u, .payload_count = 123u},
+    };
+    c3_iso_scheduler_t sw3 = {0};
+    assert(c3_iso_scheduler_load(&sw3, 1u, wide3, 3u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sw3, 1u, &first, &omitted));
+
+    /* Interleaved 2-slot c0_pair at tight 950 us (1900 hus) bis_spacing */
+    c3_iso_sched_request_t ilv2[2] = {
+        {.start_hus = ilv_a0,         .duration_hus = 1900u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 1900u, .duration_hus = 1900u, .token = 2u, .bis = 2u, .copy = 0u, .payload_count = 123u},
+    };
+    c3_iso_scheduler_t sil2 = {0};
+    assert(c3_iso_scheduler_load(&sil2, 1u, ilv2, 2u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sil2, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    sil2.entries[1].request.start_hus = ilv_a0 + 1899u;
+    assert(!c3_acl_protection_selection(&sil2, 1u, &first, &omitted));
+
+    /* Negative interleaved validation */
+    sil6.entries[3].request.copy = 2u;
+    assert(!c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
+    sil6.entries[3].request.copy = 1u;
+    sil6.entries[4].request.bis = 2u;
+    assert(!c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
+    sil6.entries[4].request.bis = 1u;
+    sil6.entries[5].request.duration_hus = 3000u;
+    assert(!c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
+    sil6.entries[5].request.duration_hus = 1900u;
+    sil6.entries[5].request.start_hus = ilv_a0 + 20001u;
+    assert(!c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
+}
+
+static void test_interleaved_state_machine_and_em(void)
+{
+    static const uint8_t bis6[6] = {0u, 1u, 0u, 1u, 0u, 1u};
+    static const uint8_t copy6[6] = {0u, 0u, 1u, 1u, 2u, 2u};
+    c3_rmt_ilv_state_t ilv;
+    c3_rmt_copy_recovery_state_t st[2];
+    memset(st, 0, sizeof(st));
+
+    /* Invalid init checks */
+    assert(!c3_rmt_ilv_init(&ilv, bis6, copy6, 3u));
+    assert(!c3_rmt_ilv_init(&ilv, bis6, copy6, 5u));
+    uint8_t bad_bis[6] = {0u, 0u, 0u, 1u, 1u, 1u};
+    assert(!c3_rmt_ilv_init(&ilv, bad_bis, copy6, 6u));
+
+    /* Path 1: Both B1c0 & B2c0 win -> remaining 4 slots skip */
+    uint8_t cancel_bis = 99u, from_em = 99u;
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 0u);
+    assert(ilv.good[0] && ilv.done[0] && !ilv.done[1]);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    assert(from_em == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 1u);
+    assert(ilv.good[1] && ilv.done[1]);
+    for (uint8_t s = 2u; s < 6u; ++s) {
+        assert(c3_rmt_ilv_on_slot_start(&ilv, st, s, true, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    }
+    assert(st[0].copy1_good == 1u && st[1].copy1_good == 1u);
+    assert(st[0].skips_after_win == 2u && st[1].skips_after_win == 2u);
+
+    /* Path 2: B1c0 good, B2c0 miss (RMT hop) -> B1c1 skips, B2c1 jumps EM 1->3 & recovers */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 0u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(!c3_rmt_ilv_on_hop(&ilv, st, C3_RMT_REC_TAG_DEADLINE_BASE | 0u)); /* stale hop ignored */
+    assert(c3_rmt_ilv_on_hop(&ilv, st, C3_RMT_REC_TAG_DEADLINE_BASE | 1u));
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, true, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 3u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 1u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 3u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 3u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 1u);
+    assert(st[1].copy2_recovered == 1u && st[1].deadlines_fired == 1u && st[1].rearms_applied == 1u);
+
+    /* Path 3: B1c0 miss, B2c0 good -> B1c1 miss, B2c1 skip, B1c2 (last_slot) jumps 2->4 & recovers (no early_cancel) */
+    uint32_t b0_early_before = st[0].early_cancels;
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 0u, true, &from_em) == C3_RMT_REC_ACT_NONE);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 1u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 1u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 2u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 2u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 3u, true, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 4u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 2u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 4u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 4u);
+    /* Winning on last_slot[0] == 4 must return false and not increment early_cancels */
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis));
+    assert(st[0].early_cancels == b0_early_before);
+    assert(st[0].copy3_recovered == 1u && ilv.good[0] && ilv.good[1]);
+
+    /* Path 4: B1c0 good, ALL BIS2 slots skipped late -> skipped_all[1] == true */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(!ilv.skipped_all[1] && !ilv.done[1]);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 3u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(!ilv.skipped_all[1] && !ilv.done[1]);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 5u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(ilv.skipped_all[1] && ilv.done[1] && !ilv.started[1] && st[1].all_missed == 1u);
+
+    /* Path 5: 4-slot (2+2) interleaved batch; B1c1 (last_slot=2) win must not increment early_cancels */
+    b0_early_before = st[0].early_cancels;
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 4u));
+    assert(ilv.last_slot[0] == 2u && ilv.last_slot[1] == 3u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 2u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 2u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis));
+    assert(st[0].early_cancels == b0_early_before);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 3u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 3u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 3u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &cancel_bis));
+    assert(ilv.done[0] && ilv.good[0] && ilv.done[1] && !ilv.good[1] && st[1].all_missed == 2u);
+
+    /* Path 6: PREP_LATE cancel on final BIS2 slot (after earlier !lead_ok, and all-canceled) */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 3u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    uint32_t b1_miss_before = st[1].all_missed;
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 5u);
+    assert(ilv.done[1] && ilv.skipped_all[1] && !ilv.started[1] && st[1].all_missed == b1_miss_before + 1u);
+    /* Cancel on already-done BIS1 is a no-op */
+    uint32_t b0_late_before = st[0].skips_late;
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 4u);
+    assert(st[0].skips_late == b0_late_before);
+
+    /* Path 6b: All BIS2 slots canceled via PREP_LATE in 4-slot (2+2) batch */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 4u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis));
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 1u);
+    assert(!ilv.done[1] && !ilv.skipped_all[1]);
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 3u);
+    assert(ilv.done[1] && ilv.skipped_all[1] && !ilv.started[1]);
+
+    /* Path 7: BIS1 all-late/canceled (started[0]==false, skipped_all[0]==true) while BIS2 wins */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 6u));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 0u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(!ilv.started[0] && !ilv.done[0] && ilv.em_slot == 0u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &from_em) == C3_RMT_REC_ACT_REARM_NEXT && from_em == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &cancel_bis) && cancel_bis == 1u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 4u);
+    assert(!ilv.started[0] && ilv.skipped_all[0] && ilv.done[0]);
+    assert(ilv.started[1] && ilv.good[1] && ilv.done[1] && !ilv.skipped_all[1]);
+
+    /* Path 8: Entire batch canceled/late (skipped_all[0] && skipped_all[1]) */
+    assert(c3_rmt_ilv_init(&ilv, bis6, copy6, 4u));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 0u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 1u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, false, &from_em) == C3_RMT_REC_ACT_SKIP_RF);
+    c3_rmt_ilv_on_slot_cancel(&ilv, st, 3u);
+    assert(!ilv.started[0] && ilv.skipped_all[0] && ilv.done[0]);
+    assert(!ilv.started[1] && ilv.skipped_all[1] && ilv.done[1]);
+
+    /* Verify 15-entry upper-triangular EM rearm matrix with non-adjacent jumps */
+    uint16_t rec[45], exp[45], saved[45], rx_reset[3] = {0x1111u, 0x2222u, 0x3333u};
+    const uint32_t aa[6] = {0x11112222u, 0xAABBCCDDu, 0x11112222u, 0xAABBCCDDu, 0x11112222u, 0xAABBCCDDu};
+    const uint32_t crc[6] = {0x123456u, 0x654321u, 0x123456u, 0x654321u, 0x123456u, 0x654321u};
+    const uint8_t ch[6] = {3u, 11u, 17u, 23u, 29u, 35u};
+    for (unsigned i = 0u; i < 45u; ++i) rec[i] = exp[i] = saved[i] = (uint16_t)(0x100u + i);
+    rec[1] = exp[1] = 0x55AAu;
+    rec[43] = exp[43] = saved[43] = 0u;
+    rec[6] = exp[6] = (uint16_t)aa[0];
+    rec[7] = exp[7] = (uint16_t)(aa[0] >> 16);
+    rec[8] = exp[8] = (uint16_t)crc[0];
+    rec[9] = exp[9] = (uint16_t)((exp[9] & 0xff00u) | (crc[0] >> 16));
+    rec[11] = exp[11] = (uint16_t)((exp[11] & ~63u) | ch[0]);
+
+    c3_bis_isr_rearm_t steps[C3_RMT_ILV_EM_STEPS];
+    for (uint8_t to = 1u; to < 6u; ++to) {
+        for (uint8_t from = 0u; from < to; ++from) {
+            uint16_t virt[45];
+            memcpy(virt, exp, sizeof(virt));
+            virt[6] = (uint16_t)aa[from];
+            virt[7] = (uint16_t)(aa[from] >> 16);
+            virt[8] = (uint16_t)crc[from];
+            virt[9] = (uint16_t)((virt[9] & 0xff00u) | (crc[from] >> 16));
+            virt[11] = (uint16_t)((virt[11] & ~63u) | ch[from]);
+            unsigned idx = c3_rmt_ilv_em_index(from, to);
+            assert(idx < C3_RMT_ILV_EM_STEPS);
+            assert(c3_bis_isr_rearm_prepare((uintptr_t)rec, virt, saved, rx_reset,
+                aa[to], crc[to], ch[to], &steps[idx]));
+        }
+    }
+    /* Jump 0 -> 3 (skip B2c0 late & B1c1 won), then 3 -> 5 */
+    assert(c3_bis_isr_rearm_apply(&steps[c3_rmt_ilv_em_index(0u, 3u)], rec, exp));
+    assert((rec[11] & 63u) == 23u && rec[6] == 0xCCDDu && rec[7] == 0xAABBu);
+    assert(c3_bis_isr_rearm_apply(&steps[c3_rmt_ilv_em_index(3u, 5u)], rec, exp));
+    assert((rec[11] & 63u) == 35u && rec[6] == 0xCCDDu && rec[7] == 0xAABBu);
+    /* Reusing an already consumed step fails closed */
+    assert(!c3_bis_isr_rearm_apply(&steps[c3_rmt_ilv_em_index(3u, 5u)], rec, exp));
 }
 
 int main(void)
@@ -273,6 +523,7 @@ int main(void)
     test_recovery_state_machine_paths();
     test_multistep_em_rearm();
     test_acl_protection_three_copy();
+    test_interleaved_state_machine_and_em();
     puts("rmt_copy_recovery: PASS");
     return 0;
 }

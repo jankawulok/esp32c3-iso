@@ -1176,10 +1176,19 @@ static void drain_snapshots_task(void)
                             uint32_t aa, crc;
                             c3_biginfo_radio_parameters(info.seed_access_address,
                                 info.base_crc_init, 1, &aa, &crc);
-                            if(!atomic_load_explicit(&bis_candidate_ready,memory_order_acquire)) ESP_LOGI("c3_sync_probe", "BIGInfo BIS=%u ISO=%u NSE=%u BN=%u PHY=%u"
+                            if(!atomic_load_explicit(&bis_candidate_ready,memory_order_acquire)) {
+                                const char *pack="1bis";
+                                if (info.num_bis >= 2u && info.nse > 1u) {
+                                    pack = ((uint64_t)info.bis_spacing_us >= (uint64_t)info.nse * info.sub_interval_us)
+                                        ? "seq" : "ilv";
+                                }
+                                ESP_LOGI("c3_sync_probe", "BIGInfo BIS=%u ISO=%u NSE=%u BN=%u PHY=%u"
+                                     " sub_us=%" PRIu32 " bis_sp_us=%" PRIu32 " pack=%s"
                                      " offset=%u units=%u AA=%08" PRIx32 " CRC=%06" PRIx32,
                                      info.num_bis, info.iso_interval, info.nse, info.bn,
-                                     info.phy, info.offset, info.offset_units, aa, crc);
+                                     info.phy, info.sub_interval_us, info.bis_spacing_us, pack,
+                                     info.offset, info.offset_units, aa, crc);
+                            }
                             if(!atomic_load_explicit(&bis_candidate_ready,memory_order_acquire)) ESP_LOGI("c3_sync_probe","BIGInfo channel_map=%02x%02x%02x%02x%02x payload_count=%" PRIu64,
                                 info.channel_map[0],info.channel_map[1],info.channel_map[2],
                                 info.channel_map[3],info.channel_map[4],info.payload_count);

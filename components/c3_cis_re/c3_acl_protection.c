@@ -77,6 +77,25 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
         const c3_iso_sched_entry_t *e=s->entries;
         uint8_t bis=e[0].request.bis;
         if(bis<1u || bis>2u || e[0].request.payload_count>=(UINT64_C(1)<<39))goto split_check;
+        if((s->count==4u || s->count==6u) && bis==1u && e[1].request.bis==2u) {
+            bool ilv=true;
+            for(unsigned i=0u;i<s->count && ilv;++i) {
+                if(e[i].state!=C3_ISO_JOB_PENDING ||
+                   e[i].request.bis!=(uint8_t)((i&1u)+1u) ||
+                   e[i].request.copy!=(uint8_t)(i>>1) ||
+                   e[i].request.token!=i+1u ||
+                   e[i].request.duration_hus!=1900u ||
+                   e[i].request.payload_count!=e[0].request.payload_count ||
+                   e[i].request.start_hus>=C3_ISO_SCHED_WRAP)ilv=false;
+                if(i>0u && ilv) {
+                    uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
+                    if(dist<1900u || dist>10000u)ilv=false;
+                }
+            }
+            if(ilv && elapsed(e[s->count-1u].request.start_hus,e[0].request.start_hus)<=20000u) {
+                *first=0u;*omitted=0u;return true;
+            }
+        }
         bool narrow=true;
         for(unsigned i=0u;i<3u && narrow;++i) {
             if(e[i].state!=C3_ISO_JOB_PENDING || e[i].request.bis!=bis ||
@@ -86,9 +105,12 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
                e[i].request.start_hus>=C3_ISO_SCHED_WRAP)narrow=false;
             if(i>0u && narrow) {
                 uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
-                if(dist<1900u || dist>6000u)narrow=false;
+                uint64_t max_dist=(s->count==3u)?10000u:6000u;
+                if(dist<1900u || dist>max_dist)narrow=false;
             }
         }
+        if(narrow && s->count==3u && elapsed(e[2].request.start_hus,e[0].request.start_hus)>20000u)
+            narrow=false;
         if(narrow && s->count==4u) {
             uint64_t dist32=elapsed(e[3].request.start_hus,e[2].request.start_hus);
             uint64_t dist30=elapsed(e[3].request.start_hus,e[0].request.start_hus);

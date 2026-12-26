@@ -522,6 +522,109 @@ static void test_i154_family_and_hygiene(c3_rt_sched_test_io_t *io)
     c3_rt_sched_set_i154_hooks(NULL);
 }
 
+static void test_early_rearm_gap2_acl_coex(c3_rt_sched_test_io_t *io)
+{
+    c3_rt_sched_cutoff_t cut;
+    const uint64_t anchor = 100u * 625u;
+    const uint64_t now = anchor + 4000u;       /* t = 2.00 ms (early rearm) */
+    const uint64_t bis_next = anchor + 20000u; /* t = 10.00 ms (N+1) */
+
+    /* Positive case: Gap #2 ACL at t = 4.50 ms with 2000 hus dur leaves
+     * 11000 hus >= max(2000, 2600) + 4200 -> wait instead of displacing ACL. */
+    reset_hw(io);
+    c3_rt_sched_set_acl_defer_max(8u);
+    c3_rt_sched_set_acl_max_evt_slots(2u);
+    acl[1] = 114u;
+    acl[2] = 250u; /* anchor + 9000 hus = t = 4.50 ms */
+    acl[4] = 2000u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(cut.valid && cut.has_cutoff && cut.wait_is_acl);
+    assert(cut.wait_dur_hus == 2000u && cut.wait_start_hus == anchor + 9000u);
+    assert(c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+
+    /* Let the Gap #2 ACL run cleanly; streak stays 0 and N+1 admits cleanly. */
+    io->now_coarse = 113u;
+    c3_rt_sched_test_arb_start_isr();
+    assert(arb[2] == c3_rt_sched_test_track(acl));
+    uint32_t d_acl[8] = {0u, 114u, 250u, 2000u, 7u};
+    assert(c3_rt_sched_prog_push(d_acl));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 1u) == 0u);
+    em[0] = 3u << 3;
+    c3_rt_sched_test_prog_end_isr();
+    assert(c3_rt_sched_acl_skip_streak() == 0u);
+    assert(c3_rt_sched_standalone_cutoff(anchor + 11500u, false, 1400u, &cut));
+    assert(cut.valid && !cut.has_cutoff);
+    bis[1] = 132u;
+    bis[2] = 0u;
+    bis[4] = 1900u;
+    bis[5] = 250u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
+    assert(c3_rt_sched_acl_skip_streak() == 0u);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
+
+    /* Positive case: Gap #2 ACL at t = 6.25 ms (gap_to_bis = 7500 >= 6800). */
+    reset_hw(io);
+    c3_rt_sched_set_acl_max_evt_slots(2u);
+    acl[1] = 120u;
+    acl[2] = 0u; /* anchor + 12500 hus = t = 6.25 ms */
+    acl[4] = 2000u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Negative case 1: ACL at t = 7.50 ms is too close to N+1 (5000 < 6800). */
+    acl[1] = 124u;
+    acl[2] = 0u; /* anchor + 15000 hus = t = 7.50 ms */
+    acl[4] = 2000u;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Negative case 2: wide ACL NODE_DUR = 6600 at t = 5.00 ms overlaps guard. */
+    acl[1] = 116u;
+    acl[2] = 0u; /* anchor + 10000 hus = t = 5.00 ms */
+    acl[4] = 6600u;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(cut.wait_dur_hus == 6600u);
+    assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Negative case 3: req_lead <= 6000 hus must not wait. */
+    acl[1] = 125u;
+    acl[2] = 375u; /* anchor + 16000 hus */
+    acl[4] = 1000u;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(anchor + 14000u, false, 1400u, &cut));
+    assert(!c3_rt_sched_should_wait_gap_acl(anchor + 14000u, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Negative case 4: ACL after bis_next must not wait. */
+    acl[1] = 138u;
+    acl[2] = 250u; /* anchor + 24000 hus > bis_next */
+    acl[4] = 2000u;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
+
+    /* Negative case 5: non-ACL rigid waiter must not trigger ACL gap wait. */
+    sync_elt[1] = 114u;
+    sync_elt[2] = 250u;
+    sync_elt[4] = 2000u;
+    sync_elt[5] = 240u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)sync_elt) == 0u);
+    assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
+    assert(cut.valid && cut.has_cutoff && !cut.wait_is_acl);
+    assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
+    assert(c3_rt_sched_remove((uintptr_t)sync_elt, 0u) == 0u);
+}
+
 int main(void)
 {
     c3_rt_sched_test_io_t io = {
@@ -1187,6 +1290,7 @@ int main(void)
     test_i154_family_and_hygiene(&io);
     test_foreign_idle_callback(&io);
     test_acl_coex_guards_maxevt_and_drop_diag(&io);
+    test_early_rearm_gap2_acl_coex(&io);
     test_conflict_equivalence(&io);
     puts("rt_sched_v3: PASS");
 }

@@ -134,6 +134,9 @@ static atomic_uint pair_started,pair_retired,pair_absent_checks,pair_expired;
 static DRAM_ATTR uint8_t rmt_rec_copy_slots;
 static DRAM_ATTR int8_t rmt_rec_bis2_slot=-1;
 static DRAM_ATTR uint8_t rmt_rec_bis2_slots;
+static DRAM_ATTR bool rmt_rec_interleaved;
+static DRAM_ATTR uint8_t rmt_rec_slot_count;
+static DRAM_ATTR uint8_t rmt_rec_slot_bis[6];
 #endif
 static int IRAM_ATTR slot_of(uintptr_t object)
 {
@@ -207,29 +210,37 @@ static void IRAM_ATTR started(uintptr_t object)
 #endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     if(receive && atomic_load_explicit(&fault,memory_order_acquire))receive=false;
-    if(receive && slot>0 && slot<(int)rmt_rec_copy_slots) {
-        if(!empty && r->before==(uintptr_t)node &&
-           c3_acl_controller_rx_rmt_copy_defer(0u,(unsigned)slot,object)) {
+    if(receive && rmt_rec_interleaved && slot>=0 && slot<(int)rmt_rec_slot_count) {
+        if(slot>0 && !empty && r->before==(uintptr_t)node &&
+           c3_acl_controller_rx_interleaved_defer((unsigned)slot,object)) {
             r->kind=4u;return;
         }
-        if(!c3_acl_controller_rx_rmt_copy_should_run(0u,(unsigned)slot,object))receive=false;
-    }
+        if(!c3_acl_controller_rx_interleaved_should_run((unsigned)slot,object))receive=false;
+    } else {
+        if(receive && slot>0 && slot<(int)rmt_rec_copy_slots) {
+            if(!empty && r->before==(uintptr_t)node &&
+               c3_acl_controller_rx_rmt_copy_defer(0u,(unsigned)slot,object)) {
+                r->kind=4u;return;
+            }
+            if(!c3_acl_controller_rx_rmt_copy_should_run(0u,(unsigned)slot,object))receive=false;
+        }
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY
-    if(receive && rmt_rec_bis2_slot>=0 && slot==(int)rmt_rec_bis2_slot && r->before==(uintptr_t)node &&
-       (!empty || !c3_acl_controller_rx_chain_ready()) &&
-       c3_acl_controller_rx_chain_defer(object)) {
-        r->kind=4u;return;
-    }
-    if(receive && rmt_rec_bis2_slot>=0 && rmt_rec_bis2_slots>1u &&
-       slot>(int)rmt_rec_bis2_slot && slot<(int)(rmt_rec_bis2_slot+rmt_rec_bis2_slots)) {
-        unsigned bis2_copy=(unsigned)(slot-(int)rmt_rec_bis2_slot);
-        if(!empty && r->before==(uintptr_t)node &&
-           c3_acl_controller_rx_rmt_copy_defer(1u,bis2_copy,object)) {
+        if(receive && rmt_rec_bis2_slot>=0 && slot==(int)rmt_rec_bis2_slot && r->before==(uintptr_t)node &&
+           (!empty || !c3_acl_controller_rx_chain_ready()) &&
+           c3_acl_controller_rx_chain_defer(object)) {
             r->kind=4u;return;
         }
-        if(!c3_acl_controller_rx_rmt_copy_should_run(1u,bis2_copy,object))receive=false;
-    }
+        if(receive && rmt_rec_bis2_slot>=0 && rmt_rec_bis2_slots>1u &&
+           slot>(int)rmt_rec_bis2_slot && slot<(int)(rmt_rec_bis2_slot+rmt_rec_bis2_slots)) {
+            unsigned bis2_copy=(unsigned)(slot-(int)rmt_rec_bis2_slot);
+            if(!empty && r->before==(uintptr_t)node &&
+               c3_acl_controller_rx_rmt_copy_defer(1u,bis2_copy,object)) {
+                r->kind=4u;return;
+            }
+            if(!c3_acl_controller_rx_rmt_copy_should_run(1u,bis2_copy,object))receive=false;
+        }
 #endif
+    }
 #elif C3_CIS_RE_ACL_STREAM_ISR_CHAIN
     if(slot==1 && atomic_load_explicit(&fault,memory_order_acquire))receive=false;
     if(receive && slot==1 && r->before==(uintptr_t)node &&
@@ -279,6 +290,11 @@ static void IRAM_ATTR canceled(uintptr_t object)
         c3_bt_probe_time_read(&r->callback_c,&r->callback_f);
         r->before=*(volatile uint32_t *)(sch_arb_env+8u);
         r->queue_before=queue_word();
+#if C3_CIS_RE_RMT_COPY_RECOVERY
+        if(rmt_rec_interleaved && (unsigned)slot<rmt_rec_slot_count) {
+            c3_acl_controller_rx_interleaved_canceled((unsigned)slot);
+        }
+#endif
         atomic_store_explicit(&states[slot],5u,memory_order_release);
     }
     atomic_store_explicit(&fault,true,memory_order_release);
@@ -542,6 +558,11 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
     unsigned planned=(1u<<model->count)-1u;
     atomic_store_explicit(&planned_mask,planned,memory_order_release);
 #if C3_CIS_RE_RMT_COPY_RECOVERY
+    rmt_rec_slot_count=(uint8_t)model->count;
+    rmt_rec_interleaved=(model->count==4u || model->count==6u) &&
+        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u;
+    for(unsigned si=0u;si<6u;++si)
+        rmt_rec_slot_bis[si]=(si<model->count)?(uint8_t)(model->entries[si].request.bis-1u):0xffu;
     rmt_rec_copy_slots=model->count>=3u?3u:1u;
     rmt_rec_bis2_slot=(model->count==4u || model->count==6u)?3:((model->count==2u && C3_CIS_RE_ACL_STREAM_ISR_CHAIN)?1:-1);
     rmt_rec_bis2_slots=(model->count==6u)?3u:((rmt_rec_bis2_slot>=0)?1u:0u);
@@ -631,6 +652,11 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #if C3_CIS_RE_RMT_COPY_RECOVERY
+    rmt_rec_slot_count=(uint8_t)model->count;
+    rmt_rec_interleaved=(model->count==4u || model->count==6u) &&
+        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u;
+    for(unsigned si=0u;si<6u;++si)
+        rmt_rec_slot_bis[si]=(si<model->count)?(uint8_t)(model->entries[si].request.bis-1u):0xffu;
     rmt_rec_copy_slots=model->count>=3u?3u:1u;
     rmt_rec_bis2_slot=(model->count==4u || model->count==6u)?3:((model->count==2u && C3_CIS_RE_ACL_STREAM_ISR_CHAIN)?1:-1);
     rmt_rec_bis2_slots=(model->count==6u)?3u:((rmt_rec_bis2_slot>=0)?1u:0u);
@@ -1276,13 +1302,16 @@ bool IRAM_ATTR c3_acl_controller_noop_cancel_pending_rmt_copies_for(unsigned bi,
     if(canceled_count)*canceled_count=0u;
     if(atomic_load_explicit(&fault,memory_order_acquire) || bi>=2u)return false;
     int first_slot=-1,last_slot=-1;
-    if(bi==0u) {
+    if(rmt_rec_interleaved) {
+        if(rmt_rec_slot_count>1u){first_slot=1;last_slot=(int)rmt_rec_slot_count-1;}
+    } else if(bi==0u) {
         if(rmt_rec_copy_slots>1u){first_slot=1;last_slot=(int)rmt_rec_copy_slots-1;}
     } else if(rmt_rec_bis2_slot>=0 && rmt_rec_bis2_slots>1u) {
         first_slot=(int)rmt_rec_bis2_slot+1;
         last_slot=(int)(rmt_rec_bis2_slot+rmt_rec_bis2_slots)-1;
     }
     for(int s=last_slot;s>=first_slot && first_slot>=0;--s) {
+        if(rmt_rec_interleaved && rmt_rec_slot_bis[s]!=bi)continue;
         if(atomic_load_explicit(&states[s],memory_order_acquire)!=2u)continue;
         uintptr_t obj=(uintptr_t)nodes[s];
         c3_acl_epoch_transition_begin();

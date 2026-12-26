@@ -113,7 +113,10 @@ typedef struct {
     bool acl_prio_blocked;
     bool acl_close_blocked;
     bool acl_nondef_blocked;
+    bool wait_is_acl;
     uint8_t acl_prio_seen;
+    uint32_t wait_dur_hus;
+    uint64_t wait_start_hus;
     uint64_t guarded_hus;
     uint64_t cutoff_hus;
 } c3_rt_sched_cutoff_t;
@@ -121,6 +124,8 @@ typedef struct {
 bool c3_rt_sched_standalone_cutoff(uint64_t now_hus, bool allow_acl_defer,
                                    uint32_t setup_guard_hus,
                                    c3_rt_sched_cutoff_t *out);
+bool c3_rt_sched_should_wait_gap_acl(uint64_t now_hus, uint64_t bis_start_hus,
+                                     const c3_rt_sched_cutoff_t *cut);
 void c3_rt_sched_get_air_diag(c3_rt_sched_air_diag_t *out, bool reset);
 void c3_rt_sched_get_drop_diag(c3_rt_sched_drop_diag_t *out, bool reset);
 
@@ -136,6 +141,7 @@ bool c3_rt_sched_prog_end(void);
 bool c3_rt_sched_prog_skip(void);
 bool c3_rt_sched_reconcile(void);
 bool c3_rt_sched_acl_defer_allowed(void);
+uint8_t c3_rt_sched_acl_skip_streak(void);
 void c3_rt_sched_set_acl_defer_max(uint8_t max_skips);
 void c3_rt_sched_set_acl_max_evt_slots(uint16_t max_slots);
 void c3_rt_sched_set_foreign_idle_cb(c3_rt_radio_idle_fn_t cb);

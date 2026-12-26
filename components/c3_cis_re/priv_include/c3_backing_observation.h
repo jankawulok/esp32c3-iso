@@ -73,4 +73,7 @@ bool c3_coex_bis_chain_from_recovery_prepare(uint16_t handle,
     uint32_t bis1_aa,uint32_t bis1_crc,const uint8_t bis1_channels[3],unsigned bis1_count,
     uint32_t bis2_aa,uint32_t bis2_crc,uint8_t bis2_ch0,
     c3_bis_isr_rearm_t out_chain[3]);
+bool c3_coex_bis_seq_rearm_prepare(uint16_t handle,
+    const uint32_t aa[6],const uint32_t crc[6],const uint8_t ch[6],
+    unsigned count,c3_bis_isr_rearm_t out_steps[15]);
 #endif

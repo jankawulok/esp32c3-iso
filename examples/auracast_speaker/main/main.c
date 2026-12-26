@@ -535,6 +535,10 @@ static void control_task(void *context)
                             .supervision_timeout = 500u,
                         };
                         (void)ble_gap_update_params(ch, &upd);
+                        (void)ble_gap_set_prefered_le_phy(ch, BLE_GAP_LE_PHY_2M_MASK,
+                                                          BLE_GAP_LE_PHY_2M_MASK,
+                                                          BLE_GAP_LE_PHY_CODED_ANY);
+                        (void)ble_gap_set_data_len(ch, 80u, 680u);
                         ++acl_upd_tries;
                         acl_upd_next_us = now + 2000000LL;
                     }
