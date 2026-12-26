@@ -1,5 +1,16 @@
 # Packaging validation
 
+## BLE CIS Feasibility Silicon Gates & BIS `Max_PDU == SDU` OTA Audit (2026-12-26)
+
+- **Scope**: Read-only static RE (`esp32c3_rev3_rom.elf` SHA-256 `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`, `libbtdm_app.a` SHA-256 `2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`) + temporary `/tmp` two-board RF probes (deleted after run) on ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`) ↔ nRF52840 Dongle (`/dev/cu.usbmodem14101`). Zero production C files modified; documentation added in [`cis_feasibility_audit.md`](reverse_engineering/cis_feasibility_audit.md) and [`bis_max_pdu_spacing_audit.md`](reverse_engineering/bis_max_pdu_spacing_audit.md).
+- **CIS Silicon Gates (Track A + H1–H4)**:
+  - `FORMAT=2` TX Byte 0 passthrough (`2M PHY`, ch 22, whitening ON, `CRC=1`): `0x00, 0x10, 0x40, 0x50 (0 B & 8 B), 0x20, 0x80, 0xC0, 0xFF→0xF3, 0x02/124 B`; `CS+24[12]=NESN`, `CS+24[13]=SN` (`0x40→0x48`, `0x50→0x58`), `CS+24[14]=LAST_EMPTY` (`0x11, len=0`).
+  - `MAXEVTIME=1` (`625 µs`) at `124 B` + `CIE=1` (`0x10`/`0x12`) + `150 µs` turnaround: `FORMAT=2` (`124 B` + `150 µs` reply, `rxcnt=1, rx2=0`; `MAXEVTIME=2` triggered 2nd `124 B` TX at `dt2=701 µs`), `FORMAT=3` (`124 B` RX → `0 B` Null `s0=0x54` at `t_addr=183 µs` AND `84 B` voice `s0=0x14` at `t_end=518 µs`, total `1,070 µs`, `CRC=1, rxcnt=1`).
+  - `EM_BLE_CS` `SK`/`IV_ACL` + live `aes_hal` CIS CCM: `RW_AES_OUT=6e7f96b5...` → `r_lld_con_enc_key_load` → `CS[44..59]=248b7f3911e28218fbb3d4f7b5967f6e` (exact NIST MSByte-first), `CS[60..67]=24abdcbabebaafde` (BLE LSByte-first), `IV_CIS=8168e0e0bebaafde`; `C→P` (`MIC=399d2c7a`) and `P→C` (`MIC=b86ea0bf`) matched Python `cryptography.AESCCM` bit-for-bit (`ok=1`); live 160 MHz CCM benchmark: `52.5 µs` @ `120 B`.
+- **BIS `Max_PDU = 120U` Temporary OTA & Restored `225U` Receipt (Track B)**:
+  - Temporary nRF52840 `BIG_MAX_SDU = BIG_MAX_PDU = 120U` (`bis_spacing = 674 µs`, `BIG_sync = 3894 µs`, `BIS1_sent = BIS2_sent = 8509`) vs. unmodified `examples/bis_player`: `[DIAG] fault=0/0 planned=07 late=0/0 miss_all=0/0`, `[STAT] rx_ev=12439 good=6227/6208 miss=0/4 copy=6213/14/6208`, `[STAT] frames=0 valid=0/0` (I2S timed-start deadlocked by `lead_hus < 20000u`).
+  - Restored nRF52840 to `225U` (`mac-bis-source.zip`, `Device programmed.`) and `examples/bis_player` onto ESP32-C3: `BIS standalone ready: frame=120B BIG_sync=6414us pres=10000us trim=0us free_ram=74788B ble_console=1`, `bis_i2s: presentation_start target=1582577 before=1582579 after=1582634 skip=0`.
+
 ## Interleaved (`0x01`) + BLE Console ACL Starvation Fix & DLE `80/680` Hardening (2026-12-26)
 
 - **Scope**: [`c3_rt_sched.h`](../components/c3_cis_re/schedulers/rt_flat/include/c3_rt_sched.h), [`c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c), [`c3_acl_controller_preflight.c`](../components/c3_cis_re/c3_acl_controller_preflight.c), [`examples/bis_player/main/main.c`](../examples/bis_player/main/main.c), [`examples/auracast_speaker/main/main.c`](../examples/auracast_speaker/main/main.c), [`test_rt_sched_v3.c`](../components/c3_cis_re/tests/test_rt_sched_v3.c).

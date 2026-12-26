@@ -1,0 +1,88 @@
+# BIS `Max_PDU = 225` Compatibility Margin & `Max_PDU == SDU` (`120 B` / `80 B`) Failure Audit
+
+**Date:** 2026-12-26  
+**Scope:** Read-only code audit of the companion nRF52840 SoftDevice broadcaster (`mac-bis-output`) and ESP32-C3 flat-RT BIS receiver (`esp32c3-iso`), plus a temporary live OTA verification of `Max_PDU == SDU` (`120 B`) on ESP32-C3 rev v0.4 (with nRF52840 immediately restored to `225 B` and re-verified). Zero production C files modified.
+
+---
+
+## 1. nRF52840 Broadcaster (`mac-bis-output`) Padding & Timing Audit
+
+Source files audited: `/Volumes/Projects/mac-bis-output/nrf/ble_bis_source/src/main.c`, `prj.conf`, and `include/bis_presentation.h`.
+
+### 1.1 Exact Configured Parameters
+- **Actual LC3 payload passed to `bt_bap_stream_send()`:** `LC3_OCTETS = 120U` bytes (`main.c:214, 468`, 48 kHz / 10 ms / 96 kbps per channel).
+- **Declared BIG parameters (`main.c:245–251, 754–768`):**
+  - `BIG_MAX_SDU = 225U`, `BIG_MAX_PDU = 225U`
+  - `BIG_NSE = 3U`, `BIG_BN = 1U`, `BIG_IRC = 3U`, `BIG_PTO = 0U`
+  - `BIG_ISO_INTERVAL_UNITS = 8U` (`10 ms`), `PHY = 2M` (`CONFIG_BAP_BROADCAST_48_4_1=y`), `encryption = 0` (`CONFIG_BROADCAST_CODE=""`), `packing = BT_ISO_PACKING_INTERLEAVED` (`CONFIG_ISO_PACKING_INTERLEAVED=y`), `MAC_BIS_PRESENTATION_DELAY_US = 10000U`.
+- **Padding confirmation:** **`BIG_MAX_SDU = BIG_MAX_PDU = 225U` is the sole artificial BIG timing margin added for ESP32-C3 compatibility.** (`CONFIG_BT_CTLR_SDC_MAX_CONN_EVENT_LEN_DEFAULT=2000` and `CONFIG_BT_CTLR_SDC_PERIODIC_ADV_EVENT_LEN_DEFAULT=2000` in `prj.conf` cap SoftDevice ACL/PerAdv events for headphone coexistence, not BIG subevent spacing.)
+
+### 1.2 Exact SoftDevice Controller `2M PHY` Timing Breakdown
+
+Unencrypted LE 2M packet airtime: `4 × (11 + N) µs` (`2 B` preamble + `4 B` AA + `2 B` header + `N B` payload + `3 B` CRC). For 2-BIS Interleaved (`0x01`), `NSE = IRC = 3`, `BN = 1`, `PTO = 0`, `ISO_Interval = 10 ms`, `T_MSS = 150 µs`:
+
+| Timing Metric | `Max_PDU = 225 B` *(padded for C3, actual `120 B`)* | `Max_PDU = 120 B` *(`96 kbps / 10 ms`, `Max_PDU == SDU`)* | `Max_PDU = 80 B` *(`64 kbps / 10 ms`, `Max_PDU == SDU`)* |
+|---|---:|---:|---:|
+| Real packet airtime (`real_pkt_us`) | `524 µs` | `524 µs` | `364 µs` |
+| SDC reserved airtime (`MPT = 4×(11+Max_PDU)`) | `944 µs` | `524 µs` | `364 µs` |
+| `bis_spacing_us` (`MPT + 150 µs`) | **`1,094 µs`** (`2,188 hus`) | **`674 µs`** (`1,348 hus`) | **`514 µs`** (`1,028 hus`) |
+| `sub_interval_us` (`2 × bis_spacing_us`) | **`2,188 µs`** (`4,376 hus`) | **`1,348 µs`** (`2,696 hus`) | **`1,028 µs`** (`2,056 hus`) |
+| `BIG_sync` (`bis_sp + 2×sub_int + MPT`) | **`6,414 µs`** | **`3,894 µs`** | **`2,934 µs`** |
+| Real inter-packet dead air (`bis_sp - real_pkt`) | **`570 µs`** (`1,140 hus`) | **`150 µs`** (`300 hus`) | **`150 µs`** (`300 hus`) |
+| Free MPSL gap in `10 ms` (`10000 - BIG_sync`) | **`3,586 µs`** | **`6,106 µs`** | **`7,066 µs`** |
+
+---
+
+## 2. ESP32-C3 (`esp32c3-iso`) Failure Path on Tight `Max_PDU == SDU` Streams
+
+### 2.1 Hard Policy Gates & Exact `stream_poll()` Fallback Chain
+1. **Batch duration & spacing floor:**
+   - `components/c3_cis_re/priv_include/c3_rmt_copy_recovery.h:9`: `C3_RMT_REC_COPY_DURATION_HUS = 1900u` (`950 µs`).
+   - `components/c3_cis_re/c3_acl_controller_rx.c:830` (`c3_acl_controller_rx_rmt_recovery_batch()`, Interleaved path): `if (dist < 1900u || dist > 10000u) return false;` rejects `Max_PDU = 120` (`dist = 1348 hus < 1900u`) and `Max_PDU = 80` (`dist = 1028 hus < 1900u`).
+   - `components/c3_cis_re/c3_acl_protection.c:91` (`c3_acl_protection_selection()`, Interleaved 4/6-slot validator): identical `if (dist < 1900u || dist > 10000u) ilv = false;` gate (and `min_dist = 1900u` at line 66 for 2-slot stereo pairs).
+2. **Exact fallback inside `stream_poll()` (`components/c3_cis_re/c3_acl_controller_preflight.c:340–433`):**
+   - Line 341 (`with_bis2=true, bis2_three_copy=true`) returns `false` (`batch_built = false`).
+   - Line 400 falls through to **single-BIS 3-copy** (`with_bis2=false`). For `BIS1` alone, copies are spaced by `sub_interval = 2696 hus >= 1900u` (`120 B`) or `2056 hus >= 1900u` (`80 B`), so **`BIS1` admits as a 3-slot batch (`planned = 07`)**.
+   - Once `BIS1 c0` wins (`~0.8 ms`) and rearms, `next_bis` alternates to `BIS2`. In `c3_acl_controller_rx_request()` (`c3_acl_controller_rx.c:663–669`), `BIS2 c0` (`674 µs`) and `BIS2 c1` (`2022 µs`) are inside `rec_lead = 3400 hus` (`1700 µs`), so it selects **`BIS2 c2` (`copy = 2`, `3370 µs`)**.
+   - Because `stream_request.copy == 2 != 0`, `stream_poll()` enters the `else` branch (`line 409`) and line 422 admits **single-slot `count = 1` (`planned = 01`)** for `BIS2 c2` — permanently stripping all RF retransmission recovery from `BIS2`.
+3. **Downstream timed-I2S audio startup deadlock (`examples/bis_player/main/controller_stream_audio.c:267–274`):**
+   - For `Max_PDU = 120`, `BIG_sync (3894 µs) + pres_delay (10000 µs) = 13894 µs` (`27788 hus`).
+   - Because `BIS2` arrives on `c2` (`3370 µs + 524 µs` air `+ ~200 µs` wake `≈ 4094 µs = 8188 hus`), remaining `lead_hus ≈ 19600 hus < 20000u` (`10 ms`).
+   - Line 267 (`bool too_late_for_start = C3_SAMPLE_TIMED_START && both_ready && (lead_hus < 20000u ...)`) rejects every initial stereo pair forever → **`frames = 0, valid = 0/0`** (zero audio output despite continuous RF reception).
+
+### 2.2 Why Upfront `c3_rt_sched` Reservation Does Not Solve `T_MSS = 150 µs`
+- While `standalone_commit_locked()` (`c3_acl_controller_noop.c:559–617`) inserts all 4/6 arbiter nodes upfront into `c3_rt_sched`, the hardware path:
+  1. Leases only **one** `EM_BLE_CS` (`sid = 8u`, `c3_acl_controller_noop.c:988`, `c3_coex_probe.c:414`, `RX_BACKING_ACTIVITY = 8u` at `c3_acl_controller_rx.c:77`).
+  2. Serializes `sch_prog` to **1 active `ET` slot at a time** via the `empty` (`PROG_COUNT == 0`) check and `c3_acl_controller_rx_interleaved_defer()` (`rmt_rec_deferred`, `c3_acl_controller_noop.c:180–208`, `c3_acl_controller_rx.c:1303`).
+  3. Uses RMT strictly as a 1-hop `RFTEST_ABORT` (`0x60031000 |= 0x04000000`) RX timeout (`start_locked()` → `rmt_seq_hop_cb()`, `c3_acl_controller_rx.c:1237–1259, 1509–1518`).
+- **Single-CS dead-air floor:** `EOF/end_after + EM rearm (~52 µs)` + `lead_ok >= 390 hus (195 µs, c3_acl_controller_rx.c:1328, 1592)` + `C3_BIS_RX_PRE_START_US (175 µs, c3_acl_controller_rx.c:72)` ≈ **`422 µs`** vs. **`150 µs` `T_MSS`** (`272 µs` deficit).
+- **`start_locked()` pre-start constant check:** Verified `c3_acl_controller_rx.c:1502, 1522` **already uses `C3_BIS_RX_PRE_START_US` (`175u`), NOT hardcoded `250u`**. Observed max `bis_air ≈ 2151–2158 hus` (`1075–1079 µs`) on missed packets is `175 µs` pre-start + `580 µs` `C3_RMT_REC_DEFAULT_RX_DEADLINE_US` (`c3_rmt_copy_recovery.h:8`) + `~320 µs` `RFTEST_ABORT → ENDEVTINT` HW teardown (good packets early-end at `~747 µs = 1494 hus`).
+
+### 2.3 Workaround Assessment (Audit Only — Not Implemented)
+- **Strided RX (`c0 → c2` / skip-1):**
+  - `2 × 674 = 1348 µs` (`824 µs` dead air, `120 B`) and `2 × 514 = 1028 µs` (`664 µs` dead air, `80 B`) both clear the `422 µs` single-CS floor cleanly (confirmed live on `Max_PDU = 120` in §3).
+  - **Limitations:** On `NSE = 3`, at least one BIS loses `c0` (requires relaxing `too_late_for_start`'s `20000 hus` gate in `controller_stream_audio.c:267`) and loses 1–2 recovery copies. On **`NSE = 2`** (`[B1c0, B2c0, B1c1, B2c1]`), striding can only visit `[B1c0, B2c1]` — **zero RF recovery** for either BIS (missing `B1c0` and retrying `B1c1` forces dropping `B2` for that interval).
+- **Multi-CS Upfront HW `ET` Queuing (`c3_activity_guard_acquire_standalone_slots` + `r_sch_prog_push`):**
+  - `c3_activity_guard_acquire_standalone_slots()` (`c3_activity_guard.c:165–221`) already supports up to 7 free activity IDs, and `r_sch_prog_push` (`0x40030df6`) queues up to 14 `ET` entries (`EM 0x0000..0x00FF`).
+  - **Still unlikely to clear true `150 µs` `T_MSS` reliably on RW-BLE 5.0:**
+    1. `r_sch_prog_push` (`0x40030e1a..0x40030e5c`) enforces distinct coarse `625 µs` timestamps between consecutive `ET` entries (`ET[i-1].RAWSTP != ET[i].RAWSTP`), which fails for `Max_PDU = 80 B` (`bis_spacing = 514 µs < 625 µs`).
+    2. `FORMAT=29` RX shutdown (`~30 µs`) + RFPLL hop/settle (`~80–110 µs`) + RX drift pre-start (`~50–100 µs`) totals `~160–240 µs > 150 µs`. Upfront multi-CS `ET` queuing could lower the `Max_PDU` floor from `225 B` to `~150–160 B`, but not to true `150 µs` `T_MSS`.
+
+---
+
+## 3. Live Silicon Receipts (`Max_PDU = 120` Temporary OTA & Restored `225 B`)
+
+### 3.1 Temporary `Max_PDU = 120U` Live OTA Against Unmodified `examples/bis_player`
+- **nRF52840 (`/dev/cu.usbmodem14101`):** `BIG_MAX_SDU = BIG_MAX_PDU = 120U`, `SOURCE_STATUS BIS1_sent=8509 BIS2_sent=8509 pair_overruns=0`.
+- **ESP32-C3 v0.4 (`/dev/cu.usbmodem13201`, unmodified `examples/bis_player` `aba65ff`, BLE console `status` at `t ≈ 64 s`):**
+  - `W (1714) c3_acl_ctrl_lease: standalone acquired slot=8 stage_ok=1 rx_enabled=1`
+  - `[DIAG] lease=1 batch=1 fault=0/0 planned=07 st=0000222 late=0/0 miss_all=0/0 restarts=0` *(6-slot `3f` rejected; degraded to 3-slot `BIS1` + single-slot `BIS2 c2`)*
+  - `[STAT] rx_ev=12439 good=6227/6208 miss=0/4 copy=6213/14/6208 rt_ins=25343 rt_max=16/54/54us acl_itvl=9 phy=2/2` *(every `BIS2` packet received on `copy[2] = 6208`, zero recovery copies for `BIS2`)*
+  - `[STAT] frames=0 valid=0/0 plc=0/0 drop=0 i2s_u=0 dec=0/0us ppm=27 ram=74784` *(timed I2S startup permanently deadlocked at `frames=0` by `lead_hus < 20000u`)*
+  - `bis_air=1477..2151(1494)hus(n=12270)`
+
+### 3.2 Restored `Max_PDU = 225U` Verification
+- Restored `BIG_MAX_SDU = BIG_MAX_PDU = 225U` in `/Volumes/Projects/mac-bis-output/nrf/ble_bis_source/src/main.c`, reflashed `/Volumes/Projects/mac-bis-output/nrf/build/mac-bis-source.zip` (`Device programmed.`), and verified clean ESP32-C3 lock + I2S startup:
+  - `W (2279) c3_acl_ctrl_lease: standalone acquired slot=8 stage_ok=1 rx_enabled=1`
+  - `W (2283) c3_cis_baseline: BIS standalone ready: frame=120B BIG_sync=6414us pres=10000us trim=0us free_ram=74788B ble_console=1`
+  - `W (2340) bis_i2s: presentation_start target=1582577 before=1582579 after=1582634 skip=0`
