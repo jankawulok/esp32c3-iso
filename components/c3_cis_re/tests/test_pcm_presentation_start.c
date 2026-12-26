@@ -74,14 +74,18 @@ int main(void)
  out=999;assert(!c3_playout_start_target_buffered(5999,2000,625ULL<<28,1000,1002,&out) && out==999);
 
  assert(c3_playout_start_target(22000,2000,625ULL<<28,1000,1002,&out) && out==11001);
+ assert(c3_playout_start_target(12900,2000,625ULL<<28,1000,1002,&out) && out==6451); /* 10900 hus = 5.45ms post-decode B2c2 */
+ assert(c3_playout_start_target(10000,2000,625ULL<<28,1000,1002,&out) && out==5001); /* 8000 hus = 4.0ms boundary */
+ out=999;assert(!c3_playout_start_target(9999,2000,625ULL<<28,1000,1002,&out) && out==999);
+ out=999;assert(!c3_playout_start_target(8000,2000,625ULL<<28,1000,1002,&out) && out==999); /* 6000 hus = 3.0ms too tight */
  out=999;assert(!c3_playout_start_target(1000,2000,625ULL<<28,1000,1002,&out) && out==999);
  assert(!c3_playout_start_target(22000,2000,625ULL<<28,1000,1051,&out) && out==999);
  assert(!c3_playout_start_target(72001,2000,625ULL<<28,1000,1002,&out));
  assert(c3_playout_start_target(10000,(625ULL<<28)-10000,625ULL<<28,1000,1002,&out) && out==11001);
  assert(!c3_playout_start_target(22000,2000,625ULL<<28,UINT64_MAX-4,UINT64_MAX,&out));
  reset();assert(c3_bis_pcm_output_begin(48000,1)==ESP_OK && !enables);
- uint64_t target=now_us+10000;queue_one(1,target*2u);
- /* A single full frame with producer runway must not wait out its deadline. */
+ uint64_t target=now_us+5450;queue_one(1,target*2u);
+ /* A single full frame with 5.45ms post-decode runway (10ms pres_delay B2c2) starts cleanly. */
  assert(presentation_start(0,ring[0],1920));
  assert(enables==1 && preloads==1 && atomic_load(&output_started));
  assert(now_us>=target && now_us<target+20 && atomic_load(&tail)==1);
@@ -89,7 +93,7 @@ int main(void)
  atomic_store(&tail,atomic_load(&head)); /* mock the next frame having drained */
  atomic_store(&parked,true);assert(c3_bis_pcm_output_end()==ESP_OK && disables==1);
  reset();assert(c3_bis_pcm_output_begin(48000,1)==ESP_OK);
- target=now_us+5000;queue_one(1,target*2u);
+ target=now_us+3500;queue_one(1,target*2u);
  assert(presentation_start(0,ring[0],1920) && !enables && !preloads);
  queue_one(2,(target+10000u)*2u);
  assert(presentation_start(0,ring[0],1920) && enables==1 && preloads==1);

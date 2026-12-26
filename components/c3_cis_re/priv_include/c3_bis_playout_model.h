@@ -62,7 +62,7 @@ bool c3_playout_candidate_error(const c3_playout_clock_map_t *,uint32_t generati
     int32_t *error_us,uint32_t *uncertainty_us);
 
 /* Initial presentation target from one bracketed controller-clock read.
- * No drift estimate or DAC calibration. Admit only7.5ms..35ms future lead,
+ * No drift estimate or DAC calibration. Admit only 4.0ms..35ms future lead,
  * <=50us read bracket, one half-wrap horizon. Output unchanged on rejection. */
 bool c3_playout_start_target(uint64_t target_hus,uint64_t now_hus,uint64_t wrap_hus,
     uint64_t before_us,uint64_t after_us,uint64_t *local_target_us);

@@ -261,14 +261,14 @@ static void worker(void *arg)
                         age_hus>=2u*(uint64_t)(stream_timing.big_sync_delay_us+2000u) &&
                         age_hus<C3_BIS_SDU_CLOCK_WRAP/2u;
                     bool too_late_for_start=C3_SAMPLE_TIMED_START && both_ready &&
-                        (lead_hus<20000u || lead_hus>=C3_BIS_SDU_CLOCK_WRAP/2u);
+                        controller_start_lead_too_late(lead_hus,C3_BIS_SDU_CLOCK_WRAP);
                     if(expired_incomplete || too_late_for_start) {
                         (void)controller_pair_take(&window,&pair);
                         cached_valid=false;
                         continue;
                     }
                 }
-                if(both_ready && (!C3_SAMPLE_TIMED_START || !have_timing || (lead_hus>=20000u && lead_hus<=70000u))) {
+                if(both_ready && (!C3_SAMPLE_TIMED_START || !have_timing || controller_start_lead_admitted(lead_hus))) {
                     uint8_t mask=controller_pair_take(&window,&pair);
                     uint64_t pres_hus=cached_pres_hus;
                     cached_valid=false;
@@ -288,7 +288,7 @@ static void worker(void *arg)
                         else {
                             uint64_t now2=(uint64_t)c*625u+f;
                             uint64_t lead_after=(pres_hus+C3_BIS_SDU_CLOCK_WRAP-now2)%C3_BIS_SDU_CLOCK_WRAP;
-                            if(lead_after<15500u || lead_after>=C3_BIS_SDU_CLOCK_WRAP/2u)
+                            if(!controller_start_post_decode_on_time(lead_after,C3_BIS_SDU_CLOCK_WRAP))
                                 still_on_time=false;
                         }
                     }

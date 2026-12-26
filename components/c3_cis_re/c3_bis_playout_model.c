@@ -163,9 +163,12 @@ static bool start_target(uint64_t target,uint64_t now,uint64_t wrap,
     *out=middle+lead/2u;return true;
 }
 
+/* Single-frame startup runway (8000 hus = 4.0 ms): with REFILL_GRACE_US = 8 ms
+ * on a 10 ms preloaded DMA ring, Frame 1 arrives at T_pres(0) + (10 ms - lead),
+ * leaving >= 2 ms before silence grace and >= 4 ms before HW DMA underrun. */
 bool c3_playout_start_target(uint64_t target,uint64_t now,uint64_t wrap,
  uint64_t before,uint64_t after,uint64_t *out)
-{ return start_target(target,now,wrap,before,after,15000u,out); }
+{ return start_target(target,now,wrap,before,after,8000u,out); }
 bool c3_playout_start_target_buffered(uint64_t target,uint64_t now,uint64_t wrap,
  uint64_t before,uint64_t after,uint64_t *out)
 { return start_target(target,now,wrap,before,after,4000u,out); }

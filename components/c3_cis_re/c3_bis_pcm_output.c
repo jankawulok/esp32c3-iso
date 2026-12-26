@@ -455,8 +455,8 @@ static bool IRAM_ATTR send_q_ovf(i2s_chan_handle_t channel,i2s_event_data_t *eve
 static bool presentation_start(unsigned t,const int16_t *pcm,size_t bytes)
 {
     /* A two-frame prerequisite can consume all startup lead at low BASE delay.
-     * One full DMA ring may start with the stricter7.5ms producer runway;
-     * consecutive lookahead permits the existing2ms preparation margin. */
+     * One full DMA ring may start with the 4.0ms producer runway (beating the
+     * 8ms refill grace on Frame 1); consecutive lookahead permits 2.0ms. */
     unsigned available=atomic_load_explicit(&head,memory_order_acquire)-t;
     bool buffered=available>=2u;
     const c3_bis_pcm_tag_t *next=&pcm_tags[(t+1u)%SLOTS];

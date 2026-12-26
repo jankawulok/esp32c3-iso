@@ -1,5 +1,16 @@
 # Packaging validation
 
+## Timed I2S Startup Lead Gate Fix (`too_late_for_start` Deadlock) (2026-12-26)
+
+- **Scope**: [`examples/bis_player/main/controller_audio_pair.h`](../examples/bis_player/main/controller_audio_pair.h), [`examples/bis_player/main/controller_stream_audio.c`](../examples/bis_player/main/controller_stream_audio.c), [`components/c3_cis_re/c3_bis_playout_model.c`](../components/c3_cis_re/c3_bis_playout_model.c), [`components/c3_cis_re/priv_include/c3_bis_playout_model.h`](../components/c3_cis_re/priv_include/c3_bis_playout_model.h), [`components/c3_cis_re/c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c), [`tools/tests/controller_audio_pair_test.c`](../tools/tests/controller_audio_pair_test.c), [`components/c3_cis_re/tests/test_pcm_presentation_start.c`](../components/c3_cis_re/tests/test_pcm_presentation_start.c).
+- **Change**: Replaced coupled legacy startup lead thresholds (`20000u` pre-decode, `15500u` post-decode, `15000u` single-frame `c3_playout_start_target()`) with `BIS_AUDIO_START_MIN_LEAD_HUS = 14000u` (`7.0 ms`), `BIS_AUDIO_START_MIN_POST_DEC_HUS = 8500u` (`4.25 ms`), and `c3_playout_start_target()` single-frame floor `8000u` (`4.0 ms`), matching `REFILL_GRACE_US = 8000 µs` on the `10 ms` I2S DMA ring.
+- **Host & Build Gates**:
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py` (Clang ASan/UBSan, incl. `check_controller_audio_pair.py` and `check_pcm_recovery.py`): **PASS**.
+  - `examples/bis_player` (`-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, ELF SHA-256 `4d2567c57f8c6a7d6006406a8cd694adfc568173ea5d82d964254857158db5c6`): built cleanly (`0x98250` B / `41%` free) and flashed to `/dev/cu.usbmodem13201`.
+- **Live Silicon Receipts (ESP32-C3 v0.4 ↔ nRF52840)**:
+  - Temporary `Max_PDU = 120U` OTA: `BIG_sync=3894us pres=10000us`, `bis_i2s: presentation_start target=778996 before=778998 after=780280 skip=0`, `frames=3001 PLC=0/36 dPLC=0/5 stale=0 future=0 drop=0 err=0 avg_dec=2210 max_dec=6174 ph=1385(1293..1763) fw=591`, `hw_u=0 sw_u=0`, `RMT_REC b0=3003/2979/23/1/0/1 b1=0/0/0/0/0/0 chain_late=0`.
+  - Restored `Max_PDU = 225U` baseline (`mac-bis-source.zip` reflashed): `BIG_sync=6414us pres=10000us`, `bis_i2s: presentation_start target=716790 before=716793 after=716851 skip=0`, `frames=3000 PLC=0/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=2614 max_dec=4318 ph=109(52..139) fw=606`, `hw_u=0 sw_u=0`, `RMT_REC b0=3001/2999/2/0/0/0 b1=3001/2988/13/0/0/0 chain_late=0`.
+
 ## BLE CIS Feasibility Silicon Gates & BIS `Max_PDU == SDU` OTA Audit (2026-12-26)
 
 - **Scope**: Read-only static RE (`esp32c3_rev3_rom.elf` SHA-256 `19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c`, `libbtdm_app.a` SHA-256 `2c503e2f86294f7284cec7c879abb2ad3d3c76252b27d85d682cb643880f08e7`) + temporary `/tmp` two-board RF probes (deleted after run) on ESP32-C3 rev `v0.4` (`/dev/cu.usbmodem13201`) ↔ nRF52840 Dongle (`/dev/cu.usbmodem14101`). Zero production C files modified; documentation added in [`cis_feasibility_audit.md`](reverse_engineering/cis_feasibility_audit.md) and [`bis_max_pdu_spacing_audit.md`](reverse_engineering/bis_max_pdu_spacing_audit.md).

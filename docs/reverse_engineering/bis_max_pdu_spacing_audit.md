@@ -86,3 +86,10 @@ Unencrypted LE 2M packet airtime: `4 × (11 + N) µs` (`2 B` preamble + `4 B` AA
   - `W (2279) c3_acl_ctrl_lease: standalone acquired slot=8 stage_ok=1 rx_enabled=1`
   - `W (2283) c3_cis_baseline: BIS standalone ready: frame=120B BIG_sync=6414us pres=10000us trim=0us free_ram=74788B ble_console=1`
   - `W (2340) bis_i2s: presentation_start target=1582577 before=1582579 after=1582634 skip=0`
+
+### 3.3 Follow-Up Fix: Timed I2S Startup Lead Gate (`too_late_for_start` Deadlock Resolved)
+- **Root cause:** Three coupled legacy thresholds (`20000 hus` pre-decode and `15500 hus` post-decode in `controller_stream_audio.c`, plus `15000 hus` single-frame floor in `c3_playout_start_target()`) predated raising `REFILL_GRACE_US` to `8000 µs` on the `10 ms` (`2×240`-sample) I2S DMA ring.
+- **Fix:** Replaced hardcoded values with `BIS_AUDIO_START_MIN_LEAD_HUS = 14000u` (`7.0 ms`), `BIS_AUDIO_START_MIN_POST_DEC_HUS = 8500u` (`4.25 ms`), and `c3_playout_start_target()` single-frame floor `8000u` (`4.0 ms`; leaves `>= 2.0 ms` margin before `REFILL_GRACE_US = 8.0 ms` on Frame 1).
+- **Live re-verification (`examples/bis_player`, ELF SHA-256 `4d2567c57f8c6a7d6006406a8cd694adfc568173ea5d82d964254857158db5c6`):**
+  - **Temporary `Max_PDU = 120U` OTA:** `BIG_sync=3894us pres=10000us`, `bis_i2s: presentation_start target=778996 before=778998 after=780280 skip=0`, `frames=3001 PLC=0/36 dPLC=0/5 stale=0 future=0 drop=0 err=0 avg_dec=2210 max_dec=6174 ph=1385(1293..1763) fw=591`, `hw_u=0 sw_u=0`, `RMT_REC b0=3003/2979/23/1/0/1 b1=0/0/0/0/0/0 chain_late=0`. Deadlock completely resolved (`BIS2` still runs single-slot `c2` with zero recovery copies due to the `422 µs` single-CS floor).
+  - **Restored `Max_PDU = 225U` baseline:** `BIG_sync=6414us pres=10000us`, `bis_i2s: presentation_start target=716790 before=716793 after=716851 skip=0`, `frames=3000 PLC=0/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=2614 max_dec=4318 ph=109(52..139) fw=606`, `hw_u=0 sw_u=0`, `RMT_REC b0=3001/2999/2/0/0/0 b1=3001/2988/13/0/0/0 chain_late=0`.
