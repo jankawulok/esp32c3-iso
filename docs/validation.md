@@ -28,6 +28,13 @@
 - **Pre-start `-175 µs` (`350 hus`) & `rec_lead=3500` / `gap=4200` Follow-Up (`1f5527e60e313f7903c365bee64397cf854fd4264dcaf7c0c81d3cbd16558ae1`)**:
   - Static & host gates: `audit_scheduler_direct_calls.py` PASS (`app: 0, rom: 39`), 21-root `check_scheduler_rt_closure.py` PASS (`direct_code_placement_pass: true`, `70` funcs, `failures: []`), `check_receiver_host.py` PASS.
   - Live `58 s` `watch=ON` + `status` soak against nRF52840 Interleaved `MaxPDU=225` (`bis_spacing=1094 µs`, `BIG_sync=6414 µs`) with Sony WH-CH730N paired: `bis_air = 1489..2158 (1502) hus` (`751 µs` typical across `11,661` slots, `-72 µs`/slot vs. `-250 µs` baseline), `dle=80/680/251/2120`, `astreak` delta `0` (`67->67`), `fail` delta `0` (`19->19`), `acl_ins/acl_ends = 786/197 = 3.99:1`, `dPLC=0/0` across final `37 s`, `ov=0/0`, `plate=0`, `fault=0/0`, `hw_u=0`.
+- **Idle ADV `4-copy` Early-Rearm Horizon Fix (`b5897364cc70abe7b0f94eb8f18f93b0991afd5396d95843031d4391f5a8d93c`)**:
+  - Static & host gates: `audit_scheduler_direct_calls.py` PASS (`app: 0, rom: 39`), 21-root `check_scheduler_rt_closure.py` PASS (`failures: []`), `check_receiver_host.py` PASS (`ISO API 21/21`).
+  - Live `65 s` dual-UART idle capture (`/dev/cu.usbmodem13201` ESP32-C3 + `/dev/cu.usbmodem14101` nRF52840 `MaxPDU=225` / Sony WH-CH730N paired at `38.75 ms`, no BLE console connected):
+    - Before (`1f5527e6...`, idle): `RMT_REC b0 started = 92.6%` (`2779/3002`, `223` unrecovered 1-copy `c0_pair` frames per `30 s`), `3` `adv=1` `PLC_BURST`s in `45 s`.
+    - After (`b5897364...`, `0..30 s`): `frames=3000 PLC=0/0 dPLC=0/0 stale=0 future=0 drop=0 err=0`, `RMT_REC b0=3001/2979/22/0/0/0 b1=3000/2969/31/0/0/12` (**`100.0%` 3-copy retention**).
+    - After (`b5897364...`, `0..60 s`): `frames=6001 PLC=3/3 dPLC=3/3`, `RMT_REC b0=6003/5956/43/1/3/1 b1=5999/5913/85/1/3/35` (**`100.0%` 3-copy retention**, `130` ambient RF blips recovered silently, **`0` `adv=1`/C3-side drops**). All `3` `PLC_BURST`s (`f=5512, 5516, 5520`, `+40 ms` spacing, `both=1 rf=1/1 late=0/3 acl=0 adv=0 prog=0 plan=3f`) were nRF52840 BIG TX preemptions by Sony's `38.75 ms` (`latency=0`) ACL.
+    - BLE discovery (`BleakScanner.find_device_by_name("C3-BIS-Audio")`, `300–400 ms` 1-ch ADV): `found=True` in `2.21 s` on 1st scan.
 
 ## Interleaved (`0x01`) 2-BIS Stereo Reception in Flat-RT Receiver (2026-12-25)
 

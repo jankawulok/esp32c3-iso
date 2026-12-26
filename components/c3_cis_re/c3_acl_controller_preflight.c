@@ -156,7 +156,7 @@ static bool standalone_check_fit(const c3_iso_scheduler_t *s,uint32_t generation
     uint64_t anchor=s->entries[0].request.start_hus;
     if(anchor>=C3_ISO_SCHED_WRAP)return false;
     uint64_t anchor_lead=standalone_elapsed(anchor,now);
-    uint64_t horizon=(s->count==6u && anchor_lead<20000u)?(20000u+anchor_lead):(20000u+lead);
+    uint64_t horizon=(anchor_lead<20000u)?(20000u+anchor_lead):(20000u+lead);
     uint64_t eff_cutoff=horizon;
     if(has_cutoff) {
         if(!cutoff || cutoff>=C3_ISO_SCHED_WRAP/2u)return false;
@@ -341,11 +341,10 @@ static void stream_poll(void)
                 static const unsigned slices[3]={6u,4u,3u};
                 uint64_t span6=standalone_elapsed(stream_rec_batch[5].start_hus,stream_rec_batch[0].start_hus)+
                                stream_rec_batch[5].duration_hus;
-                /* Any 6-copy span > 12500 hus (6.25 ms) leaves < 2300 hus after
-                 * +/-2600 hus BIS/ADV guards, starving 3-channel BLE ADV. Drop
-                 * to 4-copy on ADV-overlapping intervals so discovery/reconnect
-                 * remains fast for both Sequential and Interleaved packing. */
-                unsigned first_slice=(adv_overlap && span6>12500u)?1u:0u;
+                /* Drop 6-copy to 4-copy on ADV-overlapping intervals only when
+                 * span6 > 13500 hus (6.75 ms, e.g. MaxPDU=251 at 13880 hus);
+                 * MaxPDU=225 (12840 hus) leaves 7160 hus free for 1-ch ADV. */
+                unsigned first_slice=(adv_overlap && span6>13500u)?1u:0u;
                 const bool batch_interleaved=(stream_rec_batch[1].bis==2u);
                 /* 1. Try 6-copy then 4-copy WITHOUT deferring ACL first so ACL
                  *    events landing in Gap #2 execute cleanly and keep
