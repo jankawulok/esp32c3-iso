@@ -11,6 +11,8 @@
 #include "c3_bis_profile.h"
 #include "c3_bis_receiver.h"
 #include "c3_bis_sdu_view.h"
+#include "c3_bis_timing.h"
+#include "c3_bt_probe.h"
 #include "c3_le_audio_gatt.h"
 #include "c3_rt_sched.h"
 #include "c3_sync_probe.h"
@@ -39,6 +41,15 @@ static const char *TAG = "speaker_sched";
 #define MODE_B_MAX_FRAME_BYTES  SPEAKER_PAIR_MAX_BYTES
 #define MODE_B_MAX_ENC_PLAIN    (MODE_B_MAX_FRAME_BYTES - 4u)
 #define MODE_B_BAD_CODE_FAILS   10u
+/* Timed I2S startup pre-decode lead bounds (matching bis_player):
+ * 14000 hus (7.0 ms) min admits pres_delay=10 ms even on B2c2;
+ * 70000 hus (35.0 ms) max matches c3_playout_start_target(). */
+#define MODE_B_START_MIN_LEAD_HUS 14000u
+#define MODE_B_START_MAX_LEAD_HUS 70000u
+
+static c3_bis_timing_t s_stream_timing;
+static bool s_have_timing;
+static bool s_audio_started;
 
 typedef enum {
     MODE_B_BIS_IDLE = 0u,
@@ -178,6 +189,67 @@ static bool mode_b_rx_sink(uint8_t bis,
     return true;
 }
 
+static bool compute_presentation_hus(uint64_t counter, uint64_t *out_pres_hus)
+{
+    uint64_t anchor_hus = 0u, sync_hus = 0u, pres_hus = 0u;
+    if (!c3_acl_controller_rx_anchor_hus(counter, &anchor_hus)) {
+        return false;
+    }
+    if (!c3_bis_timing_references(&s_stream_timing, anchor_hus, &sync_hus, &pres_hus)) {
+        return false;
+    }
+    const int64_t trim_hus = 2LL * (int64_t)CONFIG_AURACAST_SPEAKER_PRESENTATION_TRIM_US;
+    pres_hus = (uint64_t)(((int64_t)pres_hus + trim_hus + (int64_t)C3_BIS_SDU_CLOCK_WRAP) %
+                          (int64_t)C3_BIS_SDU_CLOCK_WRAP);
+    *out_pres_hus = pres_hus;
+    return true;
+}
+
+static void mode_b_deliver_frame(const c3_bis_receiver_frame_t *frames, uint8_t channels)
+{
+#if AURACAST_SPEAKER_TIMED_START
+    if (!s_have_timing) {
+        audio_output_deliver(frames, channels);
+        return;
+    }
+    const uint64_t ctr = s_sched_mem.stream.pair_window.last_delivered_counter;
+    uint64_t pres_hus = 0u;
+    if (!compute_presentation_hus(ctr, &pres_hus)) {
+        if (s_audio_started) {
+            audio_output_deliver(frames, channels);
+        }
+        return;
+    }
+    if (!s_audio_started) {
+        for (uint8_t c = 0u; c < channels; ++c) {
+            if (!frames[c].valid) {
+                return;
+            }
+        }
+        uint32_t c = 0u, f = 0u;
+        c3_bt_probe_time_read(&c, &f);
+        if (c >= 0x10000000u || f >= 625u) {
+            return;
+        }
+        const uint64_t now_hus = (uint64_t)c * 625u + f;
+        const uint64_t lead_hus =
+            (pres_hus + C3_BIS_SDU_CLOCK_WRAP - now_hus) % C3_BIS_SDU_CLOCK_WRAP;
+        if (lead_hus < MODE_B_START_MIN_LEAD_HUS || lead_hus > MODE_B_START_MAX_LEAD_HUS) {
+            return;
+        }
+        bool late = false;
+        if (audio_output_deliver_timed(frames, channels, (uint16_t)ctr, pres_hus, true, &late) &&
+            !late) {
+            s_audio_started = true;
+        }
+        return;
+    }
+    (void)audio_output_deliver_timed(frames, channels, (uint16_t)ctr, pres_hus, false, NULL);
+#else
+    audio_output_deliver(frames, channels);
+#endif
+}
+
 static void drain_rx_ring_and_flush(int64_t now_us)
 {
     unsigned r = atomic_load_explicit(&s_rx_tail, memory_order_relaxed);
@@ -190,13 +262,13 @@ static void drain_rx_ring_and_flush(int64_t now_us)
                                   item->length,
                                   now_us,
                                   audio_output_can_deliver,
-                                  audio_output_deliver);
+                                  mode_b_deliver_frame);
         atomic_store_explicit(&s_rx_tail, ++r, memory_order_release);
     }
     speaker_stream_pair_flush(&s_sched_mem.stream.pair_window,
                               now_us,
                               audio_output_can_deliver,
-                              audio_output_deliver);
+                              mode_b_deliver_frame);
 }
 
 static bool prepare_acq_for_start(c3_bis_acquisition_t *acq)
@@ -363,6 +435,15 @@ static void mode_b_bis_worker(void *arg)
         atomic_store_explicit(&s_rx_head, 0u, memory_order_relaxed);
         atomic_store_explicit(&s_rx_tail, 0u, memory_order_relaxed);
         speaker_stream_pair_reset(&s_sched_mem.stream.pair_window, stream_channels, single_bis, sdu_bytes);
+        s_audio_started = false;
+        s_have_timing = (active_profile.sample_rate_hz == 48000u) &&
+            c3_bis_timing_build(&info, candidate.base.presentation_delay_us, &s_stream_timing);
+        if (s_have_timing) {
+            int64_t dl = (int64_t)s_stream_timing.big_sync_delay_us + 500LL;
+            if (dl < 3500LL) dl = 3500LL;
+            if (dl > SPEAKER_PAIR_DEADLINE_US) dl = SPEAKER_PAIR_DEADLINE_US;
+            s_sched_mem.stream.pair_window.deadline_us = dl;
+        }
         atomic_store_explicit(&s_frame_bytes_cap, sdu_bytes, memory_order_release);
 
         if (!atomic_load_explicit(&s_stream_bound, memory_order_acquire)) {
@@ -444,9 +525,15 @@ static void mode_b_bis_worker(void *arg)
         }
 
         atomic_store_explicit(&s_bis_state, MODE_B_BIS_RECEIVING, memory_order_release);
-        ESP_LOGI(TAG, "Mode B concurrent BIS active (bis=%u ch=%u sdu=%uB enc=%u)",
+        ESP_LOGI(TAG,
+                 "Mode B concurrent BIS active (bis=%u ch=%u sdu=%uB enc=%u BIG_sync=%" PRIu32
+                 "us pres=%" PRIu32 "us trim=%dus timed=%u)",
                  (unsigned)single_bis, (unsigned)stream_channels,
-                 (unsigned)sdu_bytes, (unsigned)dec.encrypted);
+                 (unsigned)sdu_bytes, (unsigned)dec.encrypted,
+                 s_have_timing ? s_stream_timing.big_sync_delay_us : 0u,
+                 s_have_timing ? s_stream_timing.presentation_delay_us : 0u,
+                 (int)CONFIG_AURACAST_SPEAKER_PRESENTATION_TRIM_US,
+                 (unsigned)(AURACAST_SPEAKER_TIMED_START && s_have_timing));
 
         bool clean = false;
         bool bad_code_detected = false;
@@ -477,7 +564,7 @@ static void mode_b_bis_worker(void *arg)
                     c3_acl_controller_stream_request_stop();
                 }
             }
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2u));
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1u));
         }
         drain_rx_ring_and_flush(esp_timer_get_time());
         c3_acl_controller_rx_clear_crypto();

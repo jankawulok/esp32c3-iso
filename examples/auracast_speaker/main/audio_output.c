@@ -4,9 +4,17 @@
 
 #if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
 #include "c3_bis_pcm_output.h"
+#include "c3_bis_sdu_queue.h"
+#include "c3_bt_probe.h"
 #include "c3_lc3_decoder.h"
 #include "c3_lc3_stereo.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #endif
+
+/* Post-decode startup runway floor (4.25 ms = 8500 hus): matches bis_player
+ * and c3_playout_start_target() single-frame floor (4.0 ms) + handoff margin. */
+#define AUDIO_START_MIN_POST_DEC_HUS 8500u
 
 static uint8_t s_volume = 200u;
 static bool s_muted = false;
@@ -24,11 +32,8 @@ static bool s_mono_open = false;
 static bool s_stereo_open = false;
 static bool s_i2s_open = false;
 
-static void scale_and_push_pcm(const int16_t *src, size_t sample_count)
+static void scale_pcm(const int16_t *src, size_t sample_count)
 {
-    if (!src || sample_count == 0u || sample_count > (C3_LC3_PCM_SAMPLES * 2u)) {
-        return;
-    }
     uint8_t vol = __atomic_load_n(&s_volume, __ATOMIC_RELAXED);
     bool muted = __atomic_load_n(&s_muted, __ATOMIC_RELAXED);
 
@@ -42,7 +47,26 @@ static void scale_and_push_pcm(const int16_t *src, size_t sample_count)
             s_pcm_scaled[i] = (int16_t)(((int32_t)src[i] * gain) / 255);
         }
     }
-    (void)c3_bis_pcm_output_push(s_pcm_scaled, sample_count * sizeof(int16_t));
+}
+
+static bool scale_and_push_pcm(const int16_t *src, size_t sample_count,
+                               bool timed, uint16_t counter,
+                               uint64_t presentation_hus, bool plc)
+{
+    if (!src || sample_count == 0u || sample_count > (C3_LC3_PCM_SAMPLES * 2u)) {
+        return false;
+    }
+    scale_pcm(src, sample_count);
+    for (unsigned w = 0u; w < 10u && !c3_bis_pcm_output_can_push(); ++w) {
+        vTaskDelay(1);
+    }
+    if (!c3_bis_pcm_output_can_push()) {
+        return false;
+    }
+    size_t bytes = sample_count * sizeof(int16_t);
+    return timed
+        ? c3_bis_pcm_output_push_timed(s_pcm_scaled, bytes, counter, presentation_hus, plc)
+        : c3_bis_pcm_output_push(s_pcm_scaled, bytes);
 }
 #endif
 
@@ -102,6 +126,23 @@ void audio_output_get_i2s_health(uint32_t *underruns, uint32_t *drops, int32_t *
     if (frac_writes) {
         *frac_writes = 0u;
     }
+#endif
+}
+
+void audio_output_get_i2s_phase(int32_t *last_us, int32_t *min_us, int32_t *max_us,
+                                uint32_t *phase_drops, uint32_t *hw_underruns)
+{
+#if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    c3_bis_pcm_output_get_phase(last_us, min_us, max_us, phase_drops);
+    if (hw_underruns) {
+        *hw_underruns = c3_bis_pcm_output_get_hw_underruns();
+    }
+#else
+    if (last_us) *last_us = 0;
+    if (min_us) *min_us = 0;
+    if (max_us) *max_us = 0;
+    if (phase_drops) *phase_drops = 0u;
+    if (hw_underruns) *hw_underruns = 0u;
 #endif
 }
 
@@ -174,21 +215,32 @@ bool audio_output_can_deliver(void)
 #endif
 }
 
-void audio_output_deliver(const c3_bis_receiver_frame_t *frames, uint8_t channels)
+static bool decode_frames_and_push(const c3_bis_receiver_frame_t *frames,
+                                   uint8_t channels,
+                                   bool timed,
+                                   uint16_t counter,
+                                   uint64_t presentation_hus,
+                                   bool is_initial_frame,
+                                   bool *out_late)
 {
+    if (out_late) {
+        *out_late = false;
+    }
     if (!frames || channels == 0u || channels > 2u) {
-        return;
+        return false;
     }
 
+    bool any_plc = false;
     for (uint8_t c = 0; c < channels; c++) {
-        if (frames[c].valid) {
-            __atomic_add_fetch(&s_valid_frames, 1u, __ATOMIC_RELAXED);
-        } else {
-            __atomic_add_fetch(&s_plc_frames, 1u, __ATOMIC_RELAXED);
+        if (!frames[c].valid) {
+            any_plc = true;
         }
     }
 
 #if !C3_CIS_RE_NATIVE_PAYLOAD_ONLY
+    const int16_t *pcm_src = NULL;
+    size_t sample_count = 0u;
+
     if (s_stereo_open) {
         const uint8_t *left = NULL;
         size_t left_len = 0u;
@@ -218,13 +270,10 @@ void audio_output_deliver(const c3_bis_receiver_frame_t *frames, uint8_t channel
         if (res == 0xffu) {
             __atomic_add_fetch(&s_decode_errors, 1u, __ATOMIC_RELAXED);
         } else if (s_dec.stereo.samples_per_channel > 0u) {
-            scale_and_push_pcm(s_dec.stereo.pcm,
-                               (size_t)s_dec.stereo.samples_per_channel * 2u);
+            pcm_src = s_dec.stereo.pcm;
+            sample_count = (size_t)s_dec.stereo.samples_per_channel * 2u;
         }
-        return;
-    }
-
-    if (s_mono_open) {
+    } else if (s_mono_open) {
         const int16_t *pcm = NULL;
         size_t pcm_bytes = 0u;
         const uint8_t *enc = frames[0].valid ? frames[0].payload : NULL;
@@ -232,10 +281,73 @@ void audio_output_deliver(const c3_bis_receiver_frame_t *frames, uint8_t channel
         c3_lc3_decode_result_t res = c3_lc3_decoder_decode(
             &s_dec.mono, enc, enc_len, !frames[0].valid, &pcm, &pcm_bytes);
         if (res == C3_LC3_DECODE_OK && pcm && pcm_bytes > 0u) {
-            scale_and_push_pcm(pcm, pcm_bytes / sizeof(int16_t));
+            pcm_src = pcm;
+            sample_count = pcm_bytes / sizeof(int16_t);
         } else {
             __atomic_add_fetch(&s_decode_errors, 1u, __ATOMIC_RELAXED);
         }
     }
+
+    if (timed && is_initial_frame) {
+        uint32_t c = 0u, f = 0u;
+        c3_bt_probe_time_read(&c, &f);
+        bool on_time = false;
+        if (c < 0x10000000u && f < 625u) {
+            uint64_t now_hus = (uint64_t)c * 625u + f;
+            uint64_t lead_after =
+                (presentation_hus + C3_BIS_SDU_CLOCK_WRAP - now_hus) % C3_BIS_SDU_CLOCK_WRAP;
+            on_time = (lead_after >= AUDIO_START_MIN_POST_DEC_HUS &&
+                       lead_after < C3_BIS_SDU_CLOCK_WRAP / 2u);
+        }
+        if (!on_time) {
+            if (out_late) {
+                *out_late = true;
+            }
+            return false;
+        }
+    }
+
+    for (uint8_t c = 0; c < channels; c++) {
+        if (frames[c].valid) {
+            __atomic_add_fetch(&s_valid_frames, 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_add_fetch(&s_plc_frames, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    if (pcm_src && sample_count > 0u) {
+        return scale_and_push_pcm(pcm_src, sample_count, timed, counter, presentation_hus, any_plc);
+    }
+    return false;
+#else
+    (void)timed;
+    (void)counter;
+    (void)presentation_hus;
+    (void)is_initial_frame;
+    (void)any_plc;
+    for (uint8_t c = 0; c < channels; c++) {
+        if (frames[c].valid) {
+            __atomic_add_fetch(&s_valid_frames, 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_add_fetch(&s_plc_frames, 1u, __ATOMIC_RELAXED);
+        }
+    }
+    return true;
 #endif
+}
+
+void audio_output_deliver(const c3_bis_receiver_frame_t *frames, uint8_t channels)
+{
+    (void)decode_frames_and_push(frames, channels, false, 0u, 0u, false, NULL);
+}
+
+bool audio_output_deliver_timed(const c3_bis_receiver_frame_t *frames,
+                                uint8_t channels,
+                                uint16_t counter,
+                                uint64_t presentation_hus,
+                                bool is_initial_frame,
+                                bool *out_late)
+{
+    return decode_frames_and_push(frames, channels, true, counter,
+                                  presentation_hus, is_initial_frame, out_late);
 }

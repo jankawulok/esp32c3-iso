@@ -29,4 +29,12 @@ config AURACAST_SPEAKER_INITIAL_VOLUME
     help
         Default Volume Control Service level (0 = min, 255 = max; 192 ~= 75%).
 
+config AURACAST_SPEAKER_PRESENTATION_TRIM_US
+    int "Fine I2S presentation phase trim (microseconds)"
+    range -10000 10000
+    default 0
+    help
+        Optional fine presentation-time offset in microseconds applied to the
+        timed I2S presentation target (positive delays output, negative advances).
+
 endmenu

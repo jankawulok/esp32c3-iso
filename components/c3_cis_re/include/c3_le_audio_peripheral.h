@@ -10,6 +10,13 @@ typedef struct {
     bool initial_muted;
     void (*on_acl_connected)(uint16_t conn_handle);
     void (*on_acl_disconnected)(void);
+    void (*on_acl_conn_update)(uint16_t conn_handle, int status);
+    void (*on_acl_phy_update)(uint16_t conn_handle, int status, uint8_t tx_phy, uint8_t rx_phy);
+    void (*on_acl_data_len_chg)(uint16_t conn_handle,
+                                uint16_t max_tx_octets,
+                                uint16_t max_tx_time,
+                                uint16_t max_rx_octets,
+                                uint16_t max_rx_time);
     c3_le_audio_gatt_cb_t gatt;
 } c3_le_audio_peripheral_config_t;
 

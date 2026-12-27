@@ -8,6 +8,7 @@
 #include "c3_acl_controller_noop.h"
 #include "c3_acl_controller_rx.h"
 #include "c3_bt_probe.h"
+#include "c3_rt_sched.h"
 #endif
 #include "c3_le_audio_gatt.h"
 #include "c3_le_audio_peripheral.h"
@@ -51,6 +52,23 @@ static c3_bis_dual_t s_dual_storage;
 #else
 static atomic_uint_fast16_t s_acl_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static atomic_int_fast64_t s_acl_conn_since_us = 0;
+static atomic_bool s_acl_dle_retry_needed = false;
+static atomic_uint s_acl_tx_octets = 27u, s_acl_tx_time = 328u;
+static atomic_uint s_acl_rx_octets = 27u, s_acl_rx_time = 328u;
+static atomic_uint s_acl_tx_phy = 1u, s_acl_rx_phy = 1u;
+
+static void update_rt_acl_defer_for_interval(uint16_t conn_itvl, uint16_t sup_to)
+{
+    if (conn_itvl == 0u) {
+        c3_rt_sched_set_acl_defer_max(5u);
+    } else if (conn_itvl <= 16u) {
+        c3_rt_sched_set_acl_defer_max(6u);
+    } else {
+        c3_rt_sched_set_acl_defer_max(sup_to >= 400u ? 8u : 4u);
+    }
+    /* Bound each ACL event to <= 2 slots (1.25 ms) so MD=1 bursts cannot overrun BIS. */
+    c3_rt_sched_set_acl_max_evt_slots(2u);
+}
 #endif
 
 static portMUX_TYPE s_ctrl_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -363,6 +381,19 @@ static void on_acl_connected(uint16_t conn_handle)
     speaker_control_on_acl_connected(&s_ctrl);
     portEXIT_CRITICAL(&s_ctrl_lock);
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
+    atomic_store_explicit(&s_acl_dle_retry_needed, false, memory_order_release);
+    atomic_store_explicit(&s_acl_tx_octets, 27u, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_tx_time, 328u, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_rx_octets, 27u, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_rx_time, 328u, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_tx_phy, BLE_GAP_LE_PHY_1M, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_rx_phy, BLE_GAP_LE_PHY_1M, memory_order_relaxed);
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn_handle, &desc) == 0) {
+        update_rt_acl_defer_for_interval(desc.conn_itvl, desc.supervision_timeout);
+    } else {
+        update_rt_acl_defer_for_interval(0u, 0u);
+    }
     atomic_store(&s_acl_conn_since_us, esp_timer_get_time());
     atomic_store(&s_acl_conn_handle, conn_handle);
     c3_bt_probe_link_up(conn_handle);
@@ -377,12 +408,53 @@ static void on_acl_disconnected(void)
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
     atomic_store(&s_acl_conn_handle, BLE_HS_CONN_HANDLE_NONE);
     atomic_store(&s_acl_conn_since_us, 0);
+    atomic_store_explicit(&s_acl_dle_retry_needed, false, memory_order_release);
+    update_rt_acl_defer_for_interval(0u, 0u);
     c3_bt_probe_link_down();
 #endif
     portENTER_CRITICAL(&s_ctrl_lock);
     speaker_control_on_acl_disconnected(&s_ctrl, esp_timer_get_time());
     portEXIT_CRITICAL(&s_ctrl_lock);
 }
+
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+static void on_acl_conn_update(uint16_t conn_handle, int status)
+{
+    if (status != 0) {
+        return;
+    }
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn_handle, &desc) == 0) {
+        update_rt_acl_defer_for_interval(desc.conn_itvl, desc.supervision_timeout);
+    }
+}
+
+static void on_acl_phy_update(uint16_t conn_handle, int status, uint8_t tx_phy, uint8_t rx_phy)
+{
+    (void)conn_handle;
+    if (status == 0) {
+        atomic_store_explicit(&s_acl_tx_phy, tx_phy, memory_order_relaxed);
+        atomic_store_explicit(&s_acl_rx_phy, rx_phy, memory_order_relaxed);
+        atomic_store_explicit(&s_acl_dle_retry_needed, true, memory_order_release);
+    }
+}
+
+static void on_acl_data_len_chg(uint16_t conn_handle,
+                                uint16_t max_tx_octets,
+                                uint16_t max_tx_time,
+                                uint16_t max_rx_octets,
+                                uint16_t max_rx_time)
+{
+    (void)conn_handle;
+    atomic_store_explicit(&s_acl_tx_octets, max_tx_octets, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_tx_time, max_tx_time, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_rx_octets, max_rx_octets, memory_order_relaxed);
+    atomic_store_explicit(&s_acl_rx_time, max_rx_time, memory_order_relaxed);
+    if (max_tx_octets > 80u || max_tx_time > 680u) {
+        atomic_store_explicit(&s_acl_dle_retry_needed, true, memory_order_release);
+    }
+}
+#endif
 
 static void on_nimble_sync(void)
 {
@@ -476,6 +548,8 @@ static void control_task(void *context)
 #if AURACAST_SPEAKER_REPLACEMENT_SCHED
     uint8_t acl_upd_tries = 0u;
     int64_t acl_upd_next_us = 0;
+    uint8_t acl_dle_tries = 0u;
+    int64_t acl_dle_next_us = 0;
     uint16_t last_acl_itvl = UINT16_MAX;
     uint16_t last_acl_lat = UINT16_MAX;
     uint16_t last_acl_to = UINT16_MAX;
@@ -516,31 +590,54 @@ static void control_task(void *context)
         if (ch == BLE_HS_CONN_HANDLE_NONE) {
             acl_upd_tries = 0u;
             acl_upd_next_us = 0;
+            acl_dle_tries = 0u;
+            acl_dle_next_us = 0;
             last_acl_itvl = UINT16_MAX;
             last_acl_lat = UINT16_MAX;
             last_acl_to = UINT16_MAX;
         } else {
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(ch, &desc) == 0) {
-                if (desc.conn_itvl >= 204u && desc.conn_itvl <= 228u &&
-                    desc.conn_latency >= 2u && desc.supervision_timeout >= 400u) {
+                /* Target 63.75..83.75 ms (51..67 * 1.25 ms, span=20 ms >= 15 ms for
+                 * macOS/iOS CoreBluetooth & Android acceptance), latency=0 (small RX
+                 * window widening + snappy VCS/BASS), timeout=5 s (supports acl_defer_max=8). */
+                if (desc.conn_itvl >= 48u && desc.conn_itvl <= 80u &&
+                    desc.conn_latency == 0u && desc.supervision_timeout >= 400u) {
                     acl_upd_tries = 3u;
                 } else if (acl_upd_tries < 3u) {
                     int64_t conn_since = atomic_load(&s_acl_conn_since_us);
                     if (now >= conn_since + 500000LL && now >= acl_upd_next_us) {
                         struct ble_gap_upd_params upd = {
-                            .itvl_min = 204u,
-                            .itvl_max = 228u,
-                            .latency = 3u,
-                            .supervision_timeout = 500u,
+                            .itvl_min = 51u,
+                            .itvl_max = 67u,
+                            .latency = 0u,
+                            .supervision_timeout = desc.supervision_timeout < 500u
+                                                       ? 500u
+                                                       : desc.supervision_timeout,
                         };
-                        (void)ble_gap_update_params(ch, &upd);
-                        (void)ble_gap_set_prefered_le_phy(ch, BLE_GAP_LE_PHY_2M_MASK,
-                                                          BLE_GAP_LE_PHY_2M_MASK,
-                                                          BLE_GAP_LE_PHY_CODED_ANY);
-                        (void)ble_gap_set_data_len(ch, 80u, 680u);
+                        int urc = ble_gap_update_params(ch, &upd);
+                        int prc = ble_gap_set_prefered_le_phy(ch, BLE_GAP_LE_PHY_2M_MASK,
+                                                              BLE_GAP_LE_PHY_2M_MASK,
+                                                              BLE_GAP_LE_PHY_CODED_ANY);
+                        int drc = ble_gap_set_data_len(ch, 80u, 680u);
                         ++acl_upd_tries;
                         acl_upd_next_us = now + 2000000LL;
+                        ESP_LOGI(TAG, "request ACL 51..67 lat=0 to=%u PHY2M DLE=80/680 rc=%d/%d/%d",
+                                 (unsigned)upd.supervision_timeout, urc, prc, drc);
+                    }
+                }
+                if (acl_dle_tries < 3u && now >= acl_dle_next_us) {
+                    unsigned tx_oct = atomic_load_explicit(&s_acl_tx_octets, memory_order_relaxed);
+                    unsigned tx_time = atomic_load_explicit(&s_acl_tx_time, memory_order_relaxed);
+                    unsigned tx_phy = atomic_load_explicit(&s_acl_tx_phy, memory_order_relaxed);
+                    bool trig = atomic_exchange_explicit(&s_acl_dle_retry_needed, false, memory_order_acq_rel);
+                    bool over_cap = (tx_oct > 80u || tx_time > 680u);
+                    if (over_cap || (trig && tx_phy == BLE_GAP_LE_PHY_2M && tx_oct < 80u)) {
+                        int drc = ble_gap_set_data_len(ch, 80u, 680u);
+                        ++acl_dle_tries;
+                        acl_dle_next_us = now + 1000000LL;
+                        ESP_LOGI(TAG, "re-request ACL DLE 80/680 try=%u rc=%d cur=%u/%u phy=%u",
+                                 (unsigned)acl_dle_tries, drc, tx_oct, tx_time, tx_phy);
                     }
                 }
                 if (desc.conn_itvl != last_acl_itvl ||
@@ -549,9 +646,16 @@ static void control_task(void *context)
                     last_acl_itvl = desc.conn_itvl;
                     last_acl_lat = desc.conn_latency;
                     last_acl_to = desc.supervision_timeout;
-                    ESP_LOGI(TAG, "ACL params itvl=%u lat=%u to=%u",
+                    update_rt_acl_defer_for_interval(desc.conn_itvl, desc.supervision_timeout);
+                    ESP_LOGI(TAG, "ACL params itvl=%u lat=%u to=%u phy=%u/%u dle=%u/%u/%u/%u",
                              (unsigned)desc.conn_itvl, (unsigned)desc.conn_latency,
-                             (unsigned)desc.supervision_timeout);
+                             (unsigned)desc.supervision_timeout,
+                             (unsigned)atomic_load_explicit(&s_acl_tx_phy, memory_order_relaxed),
+                             (unsigned)atomic_load_explicit(&s_acl_rx_phy, memory_order_relaxed),
+                             (unsigned)atomic_load_explicit(&s_acl_tx_octets, memory_order_relaxed),
+                             (unsigned)atomic_load_explicit(&s_acl_tx_time, memory_order_relaxed),
+                             (unsigned)atomic_load_explicit(&s_acl_rx_octets, memory_order_relaxed),
+                             (unsigned)atomic_load_explicit(&s_acl_rx_time, memory_order_relaxed));
                 }
             }
         }
@@ -603,23 +707,26 @@ static void control_task(void *context)
             uint32_t adv = 0u, aux_adv = 0u, scan = 0u, sync = 0u, con = 0u, bis = 0u;
             bool sched_fault = false;
             (void)speaker_sched_get_stats(&adv, &aux_adv, &scan, &sync, &con, &bis, &sched_fault);
-            uint32_t i2s_u = 0u, i2s_d = 0u, fw = 0u;
-            int32_t i2s_ppm = 0;
+            uint32_t i2s_u = 0u, i2s_d = 0u, fw = 0u, hw_u = 0u, ph_d = 0u;
+            int32_t i2s_ppm = 0, ph_last = 0, ph_min = 0, ph_max = 0;
             audio_output_get_i2s_health(&i2s_u, &i2s_d, &i2s_ppm, &fw);
+            audio_output_get_i2s_phase(&ph_last, &ph_min, &ph_max, &ph_d, &hw_u);
             uint32_t rx_ev = 0u, rx_good[2] = {0}, rx_miss[2] = {0}, rx_copy[3] = {0};
             c3_acl_controller_rx_get_stats(&rx_ev, rx_good, rx_miss, rx_copy);
             ESP_LOGI(TAG,
                      "acl=%u bis_state=%u frames_ok=%" PRIu32 " plc=%" PRIu32 " dec_err=%" PRIu32
                      " vol=%u mute=%u sched adv=%" PRIu32 "/%" PRIu32 " scan=%" PRIu32
                      " sync=%" PRIu32 " con=%" PRIu32 " bis=%" PRIu32 " fault=%u"
-                     " i2s_u=%" PRIu32 " d=%" PRIu32 " ppm=%" PRId32 " fw=%" PRIu32
+                     " i2s_u=%" PRIu32 "/%" PRIu32 " d=%" PRIu32 " ppm=%" PRId32 " fw=%" PRIu32
+                     " ph=%" PRId32 "(%" PRId32 "..%" PRId32 ")us"
                      " copy=%" PRIu32 "/%" PRIu32 "/%" PRIu32,
                      (unsigned)c3_le_audio_peripheral_is_connected(),
                      bis_state,
                      valid, plc, errs,
                      (unsigned)vol, (unsigned)muted,
                      adv, aux_adv, scan, sync, con, bis, (unsigned)sched_fault,
-                     i2s_u, i2s_d, i2s_ppm, fw,
+                     hw_u, i2s_u, i2s_d, i2s_ppm, fw,
+                     ph_last, ph_min, ph_max,
                      rx_copy[0], rx_copy[1], rx_copy[2]);
             if (bis_state == 3u) {
                 uint32_t nd[6] = {0}, rd[6] = {0}, f0[4] = {0};
@@ -700,6 +807,11 @@ void app_main(void)
         .initial_muted = init_muted,
         .on_acl_connected = on_acl_connected,
         .on_acl_disconnected = on_acl_disconnected,
+#if AURACAST_SPEAKER_REPLACEMENT_SCHED
+        .on_acl_conn_update = on_acl_conn_update,
+        .on_acl_phy_update = on_acl_phy_update,
+        .on_acl_data_len_chg = on_acl_data_len_chg,
+#endif
         .gatt = {
             .on_bass_action = on_bass_action,
             .on_vcs_changed = on_vcs_changed,
@@ -724,6 +836,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Replacement scheduler install failed; aborting startup");
         return;
     }
+    update_rt_acl_defer_for_interval(0u, 0u);
     c3_bt_probe_start();
     c3_le_audio_peripheral_on_host_sync();
     portENTER_CRITICAL(&s_ctrl_lock);

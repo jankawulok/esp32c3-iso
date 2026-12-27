@@ -151,11 +151,13 @@ static void test_2bis_pairing_ooo_wrap_and_deadline(void)
     speaker_stream_pair_offer(&pair, 1u, ctr0, left, 80u, 10500LL,
                               test_can_deliver, test_deliver);
     assert(g_delivery_count == 1u);
+    assert(pair.last_delivered_counter == ctr0);
     assert(g_deliveries[0].channels == 2u);
     assert(g_deliveries[0].ch[0].valid && memcmp(g_deliveries[0].ch[0].data, left, 80u) == 0);
     assert(g_deliveries[0].ch[1].valid && memcmp(g_deliveries[0].ch[1].data, right, 80u) == 0);
 
-    /* Wraparound counter 0 gets only BIS1, then expires after 16 ms deadline while counter 1 is complete. */
+    /* Wraparound counter 0 gets only BIS1, then expires after deadline while counter 1 is complete. */
+    pair.deadline_us = 7934LL;
     fill_pattern(left, 80u, 0xA1u);
     speaker_stream_pair_offer(&pair, 1u, ctr1, left, 80u, 20000LL,
                               test_can_deliver, test_deliver);
@@ -171,14 +173,15 @@ static void test_2bis_pairing_ooo_wrap_and_deadline(void)
     assert(g_delivery_count == 1u); /* blocked by pending ctr1 */
 
     /* Before deadline: still blocked. */
-    speaker_stream_pair_flush(&pair, 20000LL + SPEAKER_PAIR_DEADLINE_US - 1LL,
+    speaker_stream_pair_flush(&pair, 20000LL + 7934LL - 1LL,
                               test_can_deliver, test_deliver);
     assert(g_delivery_count == 1u);
 
     /* At deadline: ctr1 delivers BIS1 valid + BIS2 PLC, then ctr2 immediately drains both valid! */
-    speaker_stream_pair_flush(&pair, 20000LL + SPEAKER_PAIR_DEADLINE_US,
+    speaker_stream_pair_flush(&pair, 20000LL + 7934LL,
                               test_can_deliver, test_deliver);
     assert(g_delivery_count == 3u);
+    assert(pair.last_delivered_counter == ctr2);
     assert(g_deliveries[1].ch[0].valid && !g_deliveries[1].ch[1].valid);
     assert(memcmp(g_deliveries[1].ch[0].data, left, 80u) == 0);
     assert(g_deliveries[2].ch[0].valid && g_deliveries[2].ch[1].valid);

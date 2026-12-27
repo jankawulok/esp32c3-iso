@@ -36,12 +36,13 @@ static void deliver_slot_dual(speaker_stream_pair_t *w, speaker_stream_deliver_f
             frames[ch].length = 0u;
         }
     }
+    w->last_delivered_counter = w->next_counter;
     deliver(frames, 2u);
     slot->mask = 0u;
     w->next_counter = (w->next_counter + 1u) & SPEAKER_PAIR_MASK;
 }
 
-static void deliver_single_plc(uint64_t counter, speaker_stream_deliver_fn deliver)
+static void deliver_single_plc(speaker_stream_pair_t *w, uint64_t counter, speaker_stream_deliver_fn deliver)
 {
     c3_bis_receiver_frame_t frame = {
         .payload = NULL,
@@ -49,6 +50,7 @@ static void deliver_single_plc(uint64_t counter, speaker_stream_deliver_fn deliv
         .event_counter = (uint16_t)(counter & 0xFFFFu),
         .valid = false,
     };
+    w->last_delivered_counter = counter;
     deliver(&frame, 1u);
 }
 
@@ -92,7 +94,7 @@ void speaker_stream_pair_offer(speaker_stream_pair_t *w,
             if (can_deliver && !can_deliver()) {
                 return;
             }
-            deliver_single_plc(w->next_counter, deliver);
+            deliver_single_plc(w, w->next_counter, deliver);
             w->next_counter = (w->next_counter + 1u) & SPEAKER_PAIR_MASK;
             --delta;
         }
@@ -107,9 +109,10 @@ void speaker_stream_pair_offer(speaker_stream_pair_t *w,
                 .valid = true,
                 .selected_subevent = w->single_bis,
             };
+            w->last_delivered_counter = counter;
             deliver(&frame, 1u);
         } else {
-            deliver_single_plc(counter, deliver);
+            deliver_single_plc(w, counter, deliver);
         }
         w->next_counter = (counter + 1u) & SPEAKER_PAIR_MASK;
         return;
@@ -171,8 +174,9 @@ void speaker_stream_pair_flush(speaker_stream_pair_t *w,
         speaker_pair_slot_t *slot = &w->slots[w->next_counter % SPEAKER_PAIR_SLOTS];
         const bool same_counter = (slot->counter == w->next_counter);
         const bool both_ready = same_counter && (slot->mask == 3u);
+        const int64_t deadline = (w->deadline_us > 0) ? w->deadline_us : SPEAKER_PAIR_DEADLINE_US;
         const bool timed_out = same_counter && (slot->mask != 0u) &&
-            ((now_us - slot->first_seen_us) >= SPEAKER_PAIR_DEADLINE_US);
+            ((now_us - slot->first_seen_us) >= deadline);
         bool missing_skipped = false;
         if (!same_counter || slot->mask == 0u) {
             for (unsigned offset = 1u; offset < SPEAKER_PAIR_SLOTS; ++offset) {

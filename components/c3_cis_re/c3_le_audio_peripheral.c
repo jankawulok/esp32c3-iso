@@ -65,6 +65,31 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "Encryption change status=%d", event->enc_change.status);
         return 0;
 
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        if (s_cfg.on_acl_conn_update) {
+            s_cfg.on_acl_conn_update(event->conn_update.conn_handle, event->conn_update.status);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        if (s_cfg.on_acl_phy_update) {
+            s_cfg.on_acl_phy_update(event->phy_updated.conn_handle,
+                                    event->phy_updated.status,
+                                    event->phy_updated.tx_phy,
+                                    event->phy_updated.rx_phy);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+        if (s_cfg.on_acl_data_len_chg) {
+            s_cfg.on_acl_data_len_chg(event->data_len_chg.conn_handle,
+                                      event->data_len_chg.max_tx_octets,
+                                      event->data_len_chg.max_tx_time,
+                                      event->data_len_chg.max_rx_octets,
+                                      event->data_len_chg.max_rx_time);
+        }
+        return 0;
+
     case BLE_GAP_EVENT_SUBSCRIBE:
         c3_le_audio_gatt_on_subscribe(event);
         return 0;

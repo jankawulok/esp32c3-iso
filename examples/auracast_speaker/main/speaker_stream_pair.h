@@ -28,6 +28,8 @@ typedef struct {
     uint16_t sdu_bytes;
     bool active;
     uint64_t next_counter;
+    uint64_t last_delivered_counter;
+    int64_t deadline_us;
     speaker_pair_slot_t slots[SPEAKER_PAIR_SLOTS];
 } speaker_stream_pair_t;
 
