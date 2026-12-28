@@ -1,5 +1,24 @@
 # Packaging validation
 
+## Tighter C3 BIS/ACL Margins & Adaptive Strided Dual-BIS RX (2026-12-27)
+
+- **Scope**: [`components/c3_cis_re/priv_include/c3_rmt_copy_recovery.h`](../components/c3_cis_re/priv_include/c3_rmt_copy_recovery.h), [`components/c3_cis_re/c3_rmt_copy_recovery.c`](../components/c3_cis_re/c3_rmt_copy_recovery.c), [`components/c3_cis_re/c3_acl_protection.c`](../components/c3_cis_re/c3_acl_protection.c), [`components/c3_cis_re/c3_acl_controller_rx.c`](../components/c3_cis_re/c3_acl_controller_rx.c), [`components/c3_cis_re/c3_acl_controller_noop.c`](../components/c3_cis_re/c3_acl_controller_noop.c), [`components/c3_cis_re/c3_acl_controller_preflight.c`](../components/c3_cis_re/c3_acl_controller_preflight.c), [`components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c`](../components/c3_cis_re/schedulers/rt_flat/c3_rt_sched.c), [`components/c3_cis_re/tests/test_rt_sched_v3.c`](../components/c3_cis_re/tests/test_rt_sched_v3.c), [`components/c3_cis_re/tests/test_rmt_copy_recovery.c`](../components/c3_cis_re/tests/test_rmt_copy_recovery.c).
+- **Host, Static & Closure Gates** (`examples/bis_player` `-DC3_BIS_PLAYER_CONTINUOUS=ON -DC3_SAMPLE_BLE_CONSOLE=ON`, `c3_bis_player.bin` `0x9ba90` B / `39%` free, ELF SHA-256 `80d460be40bfbb2469350b9aeded8aa8ba432b0190d64f68a645817937513c11`):
+  - `IDF_PATH=/Volumes/Projects/esp-idf-v6.1 python3 tools/check_receiver_host.py`: **PASS** (Clang ASan/UBSan, incl. updated `900/1600 hus` guard boundaries & strided 3-slot Interleaved/Sequential tests; `ISO API 21/21`).
+  - `tools/check_ieee802154_api.py --idf /Volumes/Projects/esp-idf-v6.1`: **PASS** (`51/18/69`).
+  - `tools/audit_scheduler_direct_calls.py --require-no-app-transfers --allow-rom-publisher`: **PASS** (`{'app': 0, 'rom': 39}`).
+  - `tools/check_scheduler_rt_closure.py` (**21 linked roots**): **PASS** (`direct_code_placement_pass: true`, `86` funcs / `22,950` B, `failures: []`).
+  - `tools/check_examples_build.py`: **PASS** (`9/9` ESP32-C3 targets).
+- **Live Silicon A/B Receipts** (ESP32-C3 v0.4 `/dev/cu.usbmodem13201` vs. live nRF52840 `Max_PDU = 205U`, `BIG_sync=5934us`, `pres=10000us`, Interleaved `0x01`, `120 B` LC3 + macOS CoreBluetooth BLE NUS console `watch=ON`):
+  - **Trial 1 (`3400 hus` Gap #2 holdoff, ELF `8f224dfc...`, 58 s)**: Confirmed `-150 µs` pre-start (`bis_air=1436..1520(1452)hus`, `miss=0/0`, `plate=0`, `ov=0/0`, `acl_ins/acl_ends=458/135=3.39:1`, `presentation_start target=340176 before=340178 after=340179 skip=0`), **but** `3400 hus` Gap #2 holdoff recreated `5` periodic `59`-frame `ch=1/0 rf=0/0` `B1c0` skips (`f=2093, 2152, 2270, 2329, 2506`, `air=2062..2207/3262`).
+  - **Final (`4200 hus` Gap #2 holdoff restored, ELF `80d460be...`, 75 s total / `64.5 s` steady-state `watch=ON`)**:
+    - Pre-reset 30 s idle: `frames=3001 PLC=0/0 dPLC=0/0`.
+    - Launch: `bis_i2s: presentation_start target=337721 before=337724 after=337724 skip=0` (`0 µs` width, `+3 µs`).
+    - Steady-state (`t=10.1..74.7 s`, `>6,450` stereo frames, `phy=2/2`, `dle=80/680/251/2120`, `itvl=59 lat=0 to=500`, `reason=531`):
+      - `f=3001`: `PLC=2/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 ph=0(-25..90) fw=1867`, `RMT_REC b0=2984/2976/8/0/0/0 b1=2983/2973/10/0/0/2 chain_late=2`.
+      - `f=6003`: `PLC=2/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 ph=0(-25..142) fw=4022`, `RMT_REC b0=5984/5974/10/0/0/0 b1=5983/5967/15/0/0/2 chain_late=2`.
+      - Disconnect summary (`t=74.7 s`): `acl_ins=874`, `acl_ends=251` (`3.48:1`), `acl_air=735..3461(2283)hus (ov=0/0)`, `bis_air=1438..2157(1454)hus(n=12942)`, `rt=24/48/71us`, `DROP ins=0/0/0/0 hold=0 plate=0(bar=0) cut=0/0 aprio=0(max=32) aclose=0 anondef=0 mcap=291`, `astreak` delta `0` (`28->28`), `fail` delta `0` (`8->8`), `hw_u=0`, `sw_u=0`, `eof_late=0`, `zd=0/0`, `fault=0/0`, `restarts=0`. Only `2` `len=1` PLCs occurred during the initial `itvl=9` connect handshake (`f=824, 828`); **`0` steady-state PLCs** across `>1.5` full crystal-drift phase cycles.
+
 ## Deterministic Hardware-Timed I2S Launch & Zero-Phase Convergence (2026-12-26)
 
 - **Scope**: [`components/c3_cis_re/c3_bis_pcm_output.c`](../components/c3_cis_re/c3_bis_pcm_output.c), [`components/c3_cis_re/c3_bis_playout_model.c`](../components/c3_cis_re/c3_bis_playout_model.c), [`components/c3_cis_re/priv_include/c3_bis_playout_model.h`](../components/c3_cis_re/priv_include/c3_bis_playout_model.h), [`components/c3_cis_re/tests/test_playout_model.c`](../components/c3_cis_re/tests/test_playout_model.c).

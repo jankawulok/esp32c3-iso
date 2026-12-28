@@ -85,8 +85,8 @@ static inline uintptr_t rt_ptr(uint32_t u)
 
 #define RT_COARSE_MASK 0x0fffffffu
 #define RT_BIS_NATIVE_PRIO 250u
-#define RT_BIS_NATIVE_GUARD_HUS 1400u
-#define RT_BIS_AFTER_ACL_GUARD_HUS 1800u
+#define RT_BIS_NATIVE_GUARD_HUS 900u
+#define RT_BIS_AFTER_ACL_GUARD_HUS 1600u
 #define RT_BIS_OPP_GUARD_HUS 2600u
 #define RT_ACL_CONNECT_WIN_MIN_DUR_HUS 12000u
 
@@ -267,10 +267,10 @@ static inline __attribute__((always_inline)) uint32_t rt_bis_guard_after_fam(
     c3_rt_family_t fa, c3_rt_family_t fb)
 {
     if ((fa == C3_RT_BIS) == (fb == C3_RT_BIS)) return 0u;
-    /* BIS finishes within NODE_DUR (<=1750 hus), so 1400 hus after BIS is safe
-     * and lets ACL/ADV start promptly in Gap #2. ACL -> BIS needs extra slack
-     * for (prog_delay - 1) * 625 + r_lld_con_frm_cbk + residual ACL overrun;
-     * opportunistic nodes (ADV/SCAN) keep 2600 hus before BIS. */
+    /* BIS finishes within NODE_DUR (<=1750 hus; ~1456 hus typ on 120B at -150 us),
+     * so 900 hus (450 us) after BIS provides ~600 us effective post-air clearance
+     * and lets ACL/ADV start promptly in Gap #2. ACL -> BIS keeps 1600 hus (800 us)
+     * (+175 us above prog_delay=3 PREP_LATE); ADV/SCAN keeps 2600 hus before BIS. */
     if (fa == C3_RT_BIS) return RT_BIS_NATIVE_GUARD_HUS;
     if (fa == C3_RT_ACL) return RT_BIS_AFTER_ACL_GUARD_HUS;
     return RT_BIS_OPP_GUARD_HUS;

@@ -46,6 +46,8 @@ bool c3_acl_protection_build_tracked(const c3_acl_timing_snapshot_t *a,
     *out=result;return true;
 }
 
+static bool valid_rmt_dur(uint32_t d)
+{return d>=1750u && d<=1900u;}
 bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation,
     uint8_t *first,uint8_t *omitted)
 {
@@ -60,9 +62,10 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
             b->request.duration_hus==3000u;
         bool stereo_bis_pair=a->request.bis==1u && b->request.bis==2u &&
             a->request.copy<3u && b->request.copy<3u &&
-            (a->request.duration_hus==1900u || a->request.duration_hus==3000u) &&
-            (b->request.duration_hus==1900u || b->request.duration_hus==3000u);
-        uint64_t min_dist=(a->request.duration_hus==1900u && b->request.duration_hus==1900u)?1900u:3000u;
+            (valid_rmt_dur(a->request.duration_hus) || a->request.duration_hus==3000u) &&
+            (valid_rmt_dur(b->request.duration_hus) || b->request.duration_hus==3000u);
+        uint64_t min_dist=(valid_rmt_dur(a->request.duration_hus) && valid_rmt_dur(b->request.duration_hus))
+            ?a->request.duration_hus:3000u;
         if(a->state!=C3_ISO_JOB_PENDING || b->state!=C3_ISO_JOB_PENDING ||
            a->request.token!=1u || b->request.token!=2u ||
            (!same_bis_pair && !stereo_bis_pair) ||
@@ -77,6 +80,34 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
         const c3_iso_sched_entry_t *e=s->entries;
         uint8_t bis=e[0].request.bis;
         if(bis<1u || bis>2u || e[0].request.payload_count>=(UINT64_C(1)<<39))goto split_check;
+        if(s->count==3u && bis==1u && (e[1].request.bis==2u || e[2].request.bis==2u)) {
+            /* Strided 3-slot dual-BIS batch (e.g. [B1c0,B1c1,B2c2], [B1c0,B2c1,B2c2],
+             * [B1c0,B1c2,B2c1]) for tight Max_PDU==SDU commercial broadcasts. */
+            bool strided=true;
+            bool seen[2]={false,false};
+            int8_t prev_copy[2]={-1,-1};
+            for(unsigned i=0u;i<3u && strided;++i) {
+                uint8_t b=e[i].request.bis;
+                uint8_t c=e[i].request.copy;
+                if(e[i].state!=C3_ISO_JOB_PENDING || b<1u || b>2u || c>=3u ||
+                   (int8_t)c<=prev_copy[b-1u] || e[i].request.token!=i+1u ||
+                   !valid_rmt_dur(e[i].request.duration_hus) ||
+                   e[i].request.payload_count!=e[0].request.payload_count ||
+                   e[i].request.start_hus>=C3_ISO_SCHED_WRAP)strided=false;
+                else {
+                    prev_copy[b-1u]=(int8_t)c;
+                    seen[b-1u]=true;
+                }
+                if(i>0u && strided) {
+                    uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
+                    if(dist<e[i-1u].request.duration_hus || dist>10000u)strided=false;
+                }
+            }
+            if(strided && seen[0] && seen[1] &&
+               elapsed(e[2].request.start_hus,e[0].request.start_hus)<=20000u) {
+                *first=0u;*omitted=0u;return true;
+            }
+        }
         if((s->count==4u || s->count==6u) && bis==1u && e[1].request.bis==2u) {
             bool ilv=true;
             for(unsigned i=0u;i<s->count && ilv;++i) {
@@ -84,12 +115,12 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
                    e[i].request.bis!=(uint8_t)((i&1u)+1u) ||
                    e[i].request.copy!=(uint8_t)(i>>1) ||
                    e[i].request.token!=i+1u ||
-                   e[i].request.duration_hus!=1900u ||
+                   !valid_rmt_dur(e[i].request.duration_hus) ||
                    e[i].request.payload_count!=e[0].request.payload_count ||
                    e[i].request.start_hus>=C3_ISO_SCHED_WRAP)ilv=false;
                 if(i>0u && ilv) {
                     uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
-                    if(dist<1900u || dist>10000u)ilv=false;
+                    if(dist<e[i-1u].request.duration_hus || dist>10000u)ilv=false;
                 }
             }
             if(ilv && elapsed(e[s->count-1u].request.start_hus,e[0].request.start_hus)<=20000u) {
@@ -100,13 +131,13 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
         for(unsigned i=0u;i<3u && narrow;++i) {
             if(e[i].state!=C3_ISO_JOB_PENDING || e[i].request.bis!=bis ||
                e[i].request.copy!=i || e[i].request.token!=i+1u ||
-               e[i].request.duration_hus!=1900u ||
+               !valid_rmt_dur(e[i].request.duration_hus) ||
                e[i].request.payload_count!=e[0].request.payload_count ||
                e[i].request.start_hus>=C3_ISO_SCHED_WRAP)narrow=false;
             if(i>0u && narrow) {
                 uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
                 uint64_t max_dist=(s->count==3u)?10000u:6000u;
-                if(dist<1900u || dist>max_dist)narrow=false;
+                if(dist<e[i-1u].request.duration_hus || dist>max_dist)narrow=false;
             }
         }
         if(narrow && s->count==3u && elapsed(e[2].request.start_hus,e[0].request.start_hus)>20000u)
@@ -116,21 +147,22 @@ bool c3_acl_protection_selection(const c3_iso_scheduler_t *s,uint32_t generation
             uint64_t dist30=elapsed(e[3].request.start_hus,e[0].request.start_hus);
             if(bis!=1u || e[3].state!=C3_ISO_JOB_PENDING || e[3].request.bis!=2u ||
                e[3].request.copy>=3u || e[3].request.token!=4u ||
-               (e[3].request.duration_hus!=1900u && e[3].request.duration_hus!=3000u) ||
+               (!valid_rmt_dur(e[3].request.duration_hus) && e[3].request.duration_hus!=3000u) ||
                e[3].request.payload_count!=e[0].request.payload_count ||
                e[3].request.start_hus>=C3_ISO_SCHED_WRAP ||
-               dist32<1900u || dist30>20000u)narrow=false;
+               dist32<e[2].request.duration_hus || dist30>20000u)narrow=false;
         } else if(narrow && s->count==6u) {
             if(bis!=1u)narrow=false;
             for(unsigned i=3u;i<6u && narrow;++i) {
                 if(e[i].state!=C3_ISO_JOB_PENDING || e[i].request.bis!=2u ||
                    e[i].request.copy!=(i-3u) || e[i].request.token!=i+1u ||
-                   e[i].request.duration_hus!=1900u ||
+                   !valid_rmt_dur(e[i].request.duration_hus) ||
                    e[i].request.payload_count!=e[0].request.payload_count ||
                    e[i].request.start_hus>=C3_ISO_SCHED_WRAP)narrow=false;
                 if(narrow) {
                     uint64_t dist=elapsed(e[i].request.start_hus,e[i-1u].request.start_hus);
-                    if(i==3u ? (dist<1900u || dist>=C3_ISO_SCHED_WRAP/2u) : (dist<1900u || dist>6000u))narrow=false;
+                    if(i==3u ? (dist<e[i-1u].request.duration_hus || dist>=C3_ISO_SCHED_WRAP/2u)
+                             : (dist<e[i-1u].request.duration_hus || dist>6000u))narrow=false;
                 }
             }
             if(narrow && elapsed(e[5].request.start_hus,e[0].request.start_hus)>20000u)narrow=false;

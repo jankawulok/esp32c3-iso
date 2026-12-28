@@ -213,17 +213,38 @@ bool IRAM_ATTR c3_rmt_ilv_init(c3_rmt_ilv_state_t *ilv,
                                const uint8_t slot_copy[6],
                                uint8_t slot_count)
 {
-    if (!ilv || !slot_bis || !slot_copy || (slot_count != 4u && slot_count != 6u)) {
+    if (!ilv || !slot_bis || !slot_copy ||
+        (slot_count != 3u && slot_count != 4u && slot_count != 6u)) {
         return false;
     }
+    bool seen[2] = {false, false};
+    uint8_t last_slot[2] = {0u, 0u};
+    int8_t prev_copy[2] = {-1, -1};
     for (uint8_t s = 0u; s < slot_count; ++s) {
-        if (slot_bis[s] != (uint8_t)(s & 1u) || slot_copy[s] != (uint8_t)(s >> 1)) {
+        uint8_t bi = slot_bis[s];
+        uint8_t ci = slot_copy[s];
+        if (bi >= 2u || ci >= 3u || (int8_t)ci <= prev_copy[bi]) {
             return false;
+        }
+        prev_copy[bi] = (int8_t)ci;
+        seen[bi] = true;
+        last_slot[bi] = s;
+    }
+    if (!seen[0] || !seen[1]) {
+        return false;
+    }
+    /* For 4-slot and 6-slot batches, preserve strict alternating interleaved order
+     * (sequential 4/6-slot [B1c0,B1c1,B1c2,B2...] uses the dedicated recovery engine). */
+    if (slot_count == 4u || slot_count == 6u) {
+        for (uint8_t s = 0u; s < slot_count; ++s) {
+            if (slot_bis[s] != (uint8_t)(s & 1u) || slot_copy[s] != (uint8_t)(s >> 1)) {
+                return false;
+            }
         }
     }
     *ilv = (c3_rmt_ilv_state_t){
         .slot_count = slot_count,
-        .last_slot = {(uint8_t)(slot_count - 2u), (uint8_t)(slot_count - 1u)},
+        .last_slot = {last_slot[0], last_slot[1]},
         .active_slot = 0u,
         .em_slot = 0u,
         .active = true,

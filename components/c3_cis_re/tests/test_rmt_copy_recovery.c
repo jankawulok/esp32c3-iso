@@ -315,6 +315,33 @@ static void test_acl_protection_three_copy(void)
     sil2.entries[1].request.start_hus = ilv_a0 + 1899u;
     assert(!c3_acl_protection_selection(&sil2, 1u, &first, &omitted));
 
+    /* Strided 3-slot dual-BIS for tight Max_PDU==SDU (120B Interleaved: bis_spacing=674us=1348hus ->
+     * [B1c0 (0), B1c1 (2696), B2c2 (6740)] at 1750 hus dur) and Sequential ([B1c0 (0), B1c2 (2696), B2c1 (5392)]). */
+    c3_iso_sched_request_t str3_ilv[3] = {
+        {.start_hus = ilv_a0,         .duration_hus = 1750u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 2696u, .duration_hus = 1750u, .token = 2u, .bis = 1u, .copy = 1u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 6740u, .duration_hus = 1750u, .token = 3u, .bis = 2u, .copy = 2u, .payload_count = 123u},
+    };
+    c3_iso_scheduler_t sstr3 = {0};
+    assert(c3_iso_scheduler_load(&sstr3, 1u, str3_ilv, 3u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sstr3, 1u, &first, &omitted));
+    assert(first == 0u && omitted == 0u);
+    /* Reject strided 3-slot if spacing < 1750 hus or copy order regresses */
+    sstr3.entries[1].request.start_hus = ilv_a0 + 1749u;
+    assert(!c3_acl_protection_selection(&sstr3, 1u, &first, &omitted));
+    sstr3.entries[1].request.start_hus = ilv_a0 + 2696u;
+    sstr3.entries[1].request.copy = 0u;
+    assert(!c3_acl_protection_selection(&sstr3, 1u, &first, &omitted));
+
+    c3_iso_sched_request_t str3_seq[3] = {
+        {.start_hus = ilv_a0,         .duration_hus = 1750u, .token = 1u, .bis = 1u, .copy = 0u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 2696u, .duration_hus = 1750u, .token = 2u, .bis = 1u, .copy = 2u, .payload_count = 123u},
+        {.start_hus = ilv_a0 + 5392u, .duration_hus = 1750u, .token = 3u, .bis = 2u, .copy = 1u, .payload_count = 123u},
+    };
+    c3_iso_scheduler_t sstr3s = {0};
+    assert(c3_iso_scheduler_load(&sstr3s, 1u, str3_seq, 3u, NULL, 0u, now, 3075u));
+    assert(c3_acl_protection_selection(&sstr3s, 1u, &first, &omitted));
+
     /* Negative interleaved validation */
     sil6.entries[3].request.copy = 2u;
     assert(!c3_acl_protection_selection(&sil6, 1u, &first, &omitted));
@@ -338,10 +365,41 @@ static void test_interleaved_state_machine_and_em(void)
     memset(st, 0, sizeof(st));
 
     /* Invalid init checks */
-    assert(!c3_rmt_ilv_init(&ilv, bis6, copy6, 3u));
+    assert(!c3_rmt_ilv_init(&ilv, bis6, copy6, 2u));
     assert(!c3_rmt_ilv_init(&ilv, bis6, copy6, 5u));
     uint8_t bad_bis[6] = {0u, 0u, 0u, 1u, 1u, 1u};
     assert(!c3_rmt_ilv_init(&ilv, bad_bis, copy6, 6u));
+    uint8_t mono3_bis[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+    assert(!c3_rmt_ilv_init(&ilv, mono3_bis, copy6, 3u));
+
+    /* Strided 3-slot dual-BIS [B1c0, B1c1, B2c2]: B1c0 wins -> cancels B1c1 -> jumps 0->2 to B2c2 */
+    static const uint8_t str_bis[6] = {0u, 0u, 1u, 0u, 0u, 0u};
+    static const uint8_t str_copy[6] = {0u, 1u, 2u, 0u, 0u, 0u};
+    uint8_t scb = 99u, sfe = 99u;
+    assert(c3_rmt_ilv_init(&ilv, str_bis, str_copy, 3u));
+    assert(ilv.last_slot[0] == 1u && ilv.last_slot[1] == 2u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(c3_rmt_ilv_on_eof(&ilv, st, true, &scb) && scb == 0u);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &sfe) == C3_RMT_REC_ACT_SKIP_RF);
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, true, &sfe) == C3_RMT_REC_ACT_REARM_NEXT && sfe == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 2u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 2u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, true, &scb)); /* last slot of B2: no extra cancel */
+    assert(ilv.good[0] && ilv.good[1] && ilv.done[0] && ilv.done[1]);
+    /* Strided 3-slot [B1c0, B1c1, B2c2]: B1c0 misses -> B1c1 recovers -> jumps 1->2 to B2c2 */
+    assert(c3_rmt_ilv_init(&ilv, str_bis, str_copy, 3u));
+    c3_rmt_ilv_on_rf_start(&ilv, st, 0u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, false, &scb));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 1u, true, &sfe) == C3_RMT_REC_ACT_REARM_NEXT && sfe == 0u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 1u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 1u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, true, &scb));
+    assert(c3_rmt_ilv_on_slot_start(&ilv, st, 2u, true, &sfe) == C3_RMT_REC_ACT_REARM_NEXT && sfe == 1u);
+    c3_rmt_ilv_note_em_armed(&ilv, st, 2u);
+    c3_rmt_ilv_on_rf_start(&ilv, st, 2u);
+    assert(!c3_rmt_ilv_on_eof(&ilv, st, true, &scb));
+    assert(ilv.good[0] && ilv.good[1]);
+    memset(st, 0, sizeof(st));
 
     /* Path 1: Both B1c0 & B2c0 win -> remaining 4 slots skip */
     uint8_t cancel_bis = 99u, from_em = 99u;

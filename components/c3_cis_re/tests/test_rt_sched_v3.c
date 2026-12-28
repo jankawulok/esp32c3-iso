@@ -141,34 +141,34 @@ static void test_acl_coex_guards_maxevt_and_drop_diag(c3_rt_sched_test_io_t *io)
 {
     c3_rt_sched_drop_diag_t dd;
 
-    /* 1. Asymmetric guards: BIS -> ACL = 1400 hus, ACL -> BIS = 1800 hus. */
+    /* 1. Asymmetric guards: BIS -> ACL = 900 hus, ACL -> BIS = 1600 hus. */
     reset_hw(io);
     c3_rt_sched_set_acl_defer_max(1u);
-    /* BIS at 110*625 (68750), dur=625 -> end=69375; +1400 = 70775 = 113*625 + 150. */
+    /* BIS at 110*625 (68750), dur=625 -> end=69375; +900 = 70275 = 112*625 + 275. */
     bis[1] = 110u; bis[2] = 0u; bis[4] = 625u; bis[5] = 250u << 16;
     assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
-    /* ACL at 113*625 + 149 (gap = 1399 hus) -> refused. */
-    acl[1] = 113u; acl[2] = 149u; acl[4] = 625u; acl[5] = 245u << 16;
+    /* ACL at 112*625 + 274 (gap = 899 hus) -> refused. */
+    acl[1] = 112u; acl[2] = 274u; acl[4] = 625u; acl[5] = 245u << 16;
     assert(c3_rt_sched_insert((uintptr_t)acl) == 1u);
-    /* ACL at 113*625 + 150 (gap = 1400 hus) -> accepted. */
-    acl[1] = 113u; acl[2] = 150u; acl[4] = 625u; acl[5] = 245u << 16;
+    /* ACL at 112*625 + 275 (gap = 900 hus) -> accepted. */
+    acl[1] = 112u; acl[2] = 275u; acl[4] = 625u; acl[5] = 245u << 16;
     assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
     assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
     assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
 
     /* Now reverse direction: ACL at 110*625 (68750), dur=625 -> end=69375.
-     * With ACL -> BIS = 1800 hus, earliest non-colliding BIS is 71175 = 113*625 + 550. */
+     * With ACL -> BIS = 1600 hus, earliest non-colliding BIS is 70975 = 113*625 + 350. */
     reset_hw(io);
     c3_rt_sched_set_acl_defer_max(1u);
     acl[1] = 110u; acl[2] = 0u; acl[4] = 625u; acl[5] = 250u << 16; /* non-deferrable prio */
     assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
-    /* Gap = 1799 hus (113*625 + 549) -> refused even though > 1400 hus. */
-    bis[1] = 113u; bis[2] = 549u; bis[4] = 625u; bis[5] = 250u << 16;
+    /* Gap = 1599 hus (113*625 + 349) -> refused even though > 900 hus. */
+    bis[1] = 113u; bis[2] = 349u; bis[4] = 625u; bis[5] = 250u << 16;
     assert(c3_rt_sched_insert((uintptr_t)bis) == 1u);
     c3_rt_sched_get_drop_diag(&dd, false);
     assert(dd.bis_ins_refuse_wait == 1u);
-    /* Gap = 1800 hus (113*625 + 550) -> accepted cleanly. */
-    bis[1] = 113u; bis[2] = 550u; bis[4] = 625u; bis[5] = 250u << 16;
+    /* Gap = 1600 hus (113*625 + 350) -> accepted cleanly. */
+    bis[1] = 113u; bis[2] = 350u; bis[4] = 625u; bis[5] = 250u << 16;
     assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);
     assert(!c3_rt_sched_state()->fault);
 
@@ -307,7 +307,7 @@ static void test_per_adv_and_bis_tx(c3_rt_sched_test_io_t *io)
     c3_rt_bis_tx_hooks_t hooks = {.is_node = mock_tx_is_node};
     c3_rt_sched_set_bis_tx_hooks(&hooks);
 
-    /* Opportunistic PER_ADV yields/shifts behind BIS TX with RT_BIS_NATIVE_GUARD_HUS (1400 hus). */
+    /* Opportunistic PER_ADV yields/shifts behind BIS TX with RT_BIS_NATIVE_GUARD_HUS (900 hus). */
     bis3[1] = 110u;
     bis3[4] = 1500u;
     bis3[5] = 250u << 16;
@@ -318,8 +318,8 @@ static void test_per_adv_and_bis_tx(c3_rt_sched_test_io_t *io)
     per_adv[5] = (200u << 16) | (1u << 14);
     assert(c3_rt_sched_insert((uintptr_t)bis3) == 0u);
     assert(c3_rt_sched_insert((uintptr_t)per_adv) == 0u);
-    /* BIS3 ends at 110*625 + 1500 + 1400 = 71650 -> ceil(71650/625) = 115. */
-    assert(per_adv[1] == 115u);
+    /* BIS3 ends at 110*625 + 1500 + 900 = 71150 -> ceil(71150/625) = 114. */
+    assert(per_adv[1] == 114u);
 
     /* Waiting PER_ADV overlapping an incoming BIS TX is displaced cleanly. */
     assert(c3_rt_sched_remove((uintptr_t)bis3, 0u) == 0u);
@@ -576,22 +576,22 @@ static void test_early_rearm_gap2_acl_coex(c3_rt_sched_test_io_t *io)
     assert(c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
     assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
 
-    /* Negative case 1: ACL at t = 7.50 ms is too close to N+1 (5000 < 6800). */
-    acl[1] = 124u;
-    acl[2] = 0u; /* anchor + 15000 hus = t = 7.50 ms */
+    /* Negative case 1: ACL at t = 6.875 ms is too close to N+1 (6250 < 2600 + 4200 = 6800). */
+    acl[1] = 122u;
+    acl[2] = 0u; /* anchor + 13750 hus = t = 6.875 ms */
     acl[4] = 2000u;
     assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
     assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
     assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
     assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
 
-    /* Negative case 2: wide ACL NODE_DUR = 6600 at t = 5.00 ms overlaps guard. */
+    /* Negative case 2: wide ACL NODE_DUR = 7000 at t = 5.00 ms overlaps guard (10000 < 7000 + 4200). */
     acl[1] = 116u;
     acl[2] = 0u; /* anchor + 10000 hus = t = 5.00 ms */
-    acl[4] = 6600u;
+    acl[4] = 7000u;
     assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
     assert(c3_rt_sched_standalone_cutoff(now, false, 1400u, &cut));
-    assert(cut.wait_dur_hus == 6600u);
+    assert(cut.wait_dur_hus == 7000u);
     assert(!c3_rt_sched_should_wait_gap_acl(now, bis_next, &cut));
     assert(c3_rt_sched_remove((uintptr_t)acl, 0u) == 0u);
 
@@ -787,12 +787,12 @@ int main(void)
     assert(c3_rt_sched_state()->acl_skip_streak == 1u && !c3_rt_sched_acl_defer_allowed());
     assert(c3_rt_sched_remove((uintptr_t)bis, 0u) == 0u);
 
-    /* Non-BIS node with prio 250 must not defeat the 2600 HUS BIS guard. */
+    /* Non-BIS node with prio 250 must not defeat the BIS -> ADV (900 hus) or ADV -> BIS (2600 hus) guard. */
     reset_hw(&io);
     bis[1] = 110u;
     bis[4] = 625u;
     bis[5] = 250u << 16;
-    adv[1] = 113u;
+    adv[1] = 112u; /* gap = 625 hus < 900 hus -> refused */
     adv[4] = 625u;
     adv[5] = 250u << 16;
     assert(c3_rt_sched_insert((uintptr_t)bis) == 0u);

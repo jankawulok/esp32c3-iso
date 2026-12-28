@@ -559,8 +559,10 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
     atomic_store_explicit(&planned_mask,planned,memory_order_release);
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     rmt_rec_slot_count=(uint8_t)model->count;
-    rmt_rec_interleaved=(model->count==4u || model->count==6u) &&
-        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u;
+    rmt_rec_interleaved=((model->count==4u || model->count==6u) &&
+        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u) ||
+        (model->count==3u && model->entries[0].request.bis==1u &&
+         (model->entries[1].request.bis==2u || model->entries[2].request.bis==2u));
     for(unsigned si=0u;si<6u;++si)
         rmt_rec_slot_bis[si]=(si<model->count)?(uint8_t)(model->entries[si].request.bis-1u):0xffu;
     rmt_rec_copy_slots=model->count>=3u?3u:1u;
@@ -653,8 +655,10 @@ void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
 #if C3_CIS_RE_ACL_CONTROLLER_BIS
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     rmt_rec_slot_count=(uint8_t)model->count;
-    rmt_rec_interleaved=(model->count==4u || model->count==6u) &&
-        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u;
+    rmt_rec_interleaved=((model->count==4u || model->count==6u) &&
+        model->entries[0].request.bis==1u && model->entries[1].request.bis==2u) ||
+        (model->count==3u && model->entries[0].request.bis==1u &&
+         (model->entries[1].request.bis==2u || model->entries[2].request.bis==2u));
     for(unsigned si=0u;si<6u;++si)
         rmt_rec_slot_bis[si]=(si<model->count)?(uint8_t)(model->entries[si].request.bis-1u):0xffu;
     rmt_rec_copy_slots=model->count>=3u?3u:1u;

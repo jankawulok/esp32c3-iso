@@ -336,8 +336,30 @@ static void stream_poll(void)
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
             if(stream_request.bis==1u &&
                c3_acl_controller_rx_rmt_recovery_batch(&stream_request,stream_rec_batch,&rec_count,true,true) &&
-               rec_count==6u) {
+               (rec_count==6u || rec_count==3u)) {
                 batch_built=true;
+                if(rec_count==3u) {
+                    /* Adaptive strided 3-slot dual-BIS batch for tight commercial
+                     * Max_PDU==SDU streams (e.g. [B1c0,B1c1,B2c2] or [B1c0,B1c2,B2c1]). */
+                    admit=standalone_load_and_fit(now,stream_rec_batch,3u,has_cutoff,cutoff,min_lead);
+                    if(!admit) {
+                        admit=standalone_try_defer_fit(now,has_cutoff,stream_rec_batch,3u,min_lead,
+                            &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    }
+                    if(!admit) {
+                        unsigned b2i=(stream_rec_batch[1].bis==2u)?1u:2u;
+                        c3_iso_sched_request_t strided_pair[2]={
+                            stream_rec_batch[0],
+                            stream_rec_batch[b2i]
+                        };
+                        strided_pair[1].token=2u;
+                        admit=standalone_load_and_fit(now,strided_pair,2u,has_cutoff,cutoff,min_lead);
+                        if(!admit) {
+                            admit=standalone_try_defer_fit(now,has_cutoff,strided_pair,2u,min_lead,
+                                &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                        }
+                    }
+                } else {
                 static const unsigned slices[3]={6u,4u,3u};
                 uint64_t span6=standalone_elapsed(stream_rec_batch[5].start_hus,stream_rec_batch[0].start_hus)+
                                stream_rec_batch[5].duration_hus;
@@ -399,6 +421,17 @@ static void stream_poll(void)
                             &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
                     }
                     if(admit)used_primary_only=true;
+                }
+                }
+            }
+            if(!admit && !batch_built && stream_request.bis==1u) {
+                stream_chain[0]=stream_request;
+                if(c3_acl_controller_rx_chain_partner(&stream_request,&stream_chain[1])) {
+                    admit=standalone_load_and_fit(now,stream_chain,2u,has_cutoff,cutoff,min_lead);
+                    if(!admit) {
+                        admit=standalone_try_defer_fit(now,has_cutoff,stream_chain,2u,min_lead,
+                            &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer);
+                    }
                 }
             }
 #endif
