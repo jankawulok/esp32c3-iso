@@ -190,6 +190,7 @@ Verified live on **ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, `act_id=7`, `CS+2=0
   - **PoC mitigation for `FORMAT=2` short/Null subevents (`< ~100 B`):** On `FORMAT=2` Central, `CIS Null` (`NPI=1`) subevents occur only when `C→P` has finished its `BN` payloads (typically polling a Peripheral for reverse audio or closing with `CIE=1`). For short packets where `tx_us + 150 + rx_us < 625 µs`:
     1. Keep `CIE = 0` (`MD = 0`) until the final subevent and set `CS+24[13]` (`SN`) to `!expected_peer_NESN` on `NPI=1` so `TXDESC[0]` retires cleanly on ACK (`A3.3`: `rx2 = 0`), OR
     2. For a short `CIE = 1` closing Null where `peer` has already closed its radio on `CIE = 1`, either issue an immediate `RFTEST_ABORT` (`0x60031000 |= 0x04000000`) inside `RXINT` (`status == 2`) once `RXDESC[0]` is received, or rely on the peer having already closed its RX window on `CIE = 1`.
+    3. **Candidate HW alternative (`HYPOTHESIS`, untested on C3):** Check whether RW-BLE `RWBLECNTL` (`0x60031000`) implements `MD_DSB` (single-exchange override regardless of `MD`, shifted relative to DA14585 just like `WHIT_DSB` bit `14`); see [esp_open_radio_audit.md](esp_open_radio_audit.md#4-rwblecntl-0x60031000-override-bits-for-cis-hypothesis). Also ensure the custom CIS RX drain filters `RXDESC` error bits (incl. bit 3 `0x0008` `RXCRCERR`) before running SW AES-CCM.
 
 ### 8.2 Track A.2 — Exact `SK` & `IV_ACL` Layout in `EM_BLE_CS` + Live `IV_CIS` HW-AES CCM Verification
 

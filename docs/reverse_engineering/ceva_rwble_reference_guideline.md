@@ -62,3 +62,4 @@ CEVA IP varies across core revisions and vendor integrations. Never assume 1:1 e
 
 - [ceva_rwble_cross_reference.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/ceva_rwble_cross_reference.md) — Applied cross-reference audit for `RFTESTCNTL[25:24]`, `BLE_DIAGCNTL` banks, and `CS.FORMAT = 28` (`TXTEST`).
 - [c3_ble_controller_handbook.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/c3_ble_controller_handbook.md) — Pinned ESP32-C3 RW-BLE controller, EMI, MMIO, and descriptor handbook.
+- [esp_open_radio_audit.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/esp_open_radio_audit.md) — External reference audit of `simantic-dev/esp-open-radio` (analog-bus PLL/FE/RF register maps, `RWBLECNTL` `MD_DSB` CIS hypothesis, S3 equivalence, and imported bench tools).
