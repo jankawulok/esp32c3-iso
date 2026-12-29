@@ -76,14 +76,13 @@ From `open-phy-register-map.md` §4.1 & §5.6 (`EXTERNAL MEASURED (S3)`, 41/41 F
 
 ---
 
-## 4. `RWBLECNTL` (`0x60031000`) Override Bits for CIS (`HYPOTHESIS`)
+## 4. `RWBLECNTL` (`0x60031000`) Override Bits for CIS (`CONFIRMED (C3 v0.4)`, `2026-12-29`)
 
-- `esp-open-radio`'s DA14585/DA14531 register transcription (`docs/rw-ble-registers.md`) documents three global ACL-FSM disable bits directly above `CRYPT_DSB` / `WHIT_DSB` in `RWBLECNTL`:
-  - `MD_DSB` (DA14585 bit `22`): *"1: allow a single TX/RX exchange regardless of MD bits (SW forces value from TX descriptor; RX descriptor just records what was seen)."*
-  - `SN_DSB` (DA14585 bit `21`): *"1: SN management disabled (SW forces TX value; RX SN errors not reported)."*
-  - `NESN_DSB` (DA14585 bit `20`): *"1: NESN scheme disabled (SW forces TX value; RX NESN errors not reported)."*
-- **C3 shift anchor (`CONFIRMED (C3)`):** On ESP32-C3 (`VERSION.TYP = 0x09`), [`ble_phy_802154_feasibility.md`](ble_phy_802154_feasibility.md) proved `WHIT_DSB` sits at **bit `14` (`0x4000`)** — shifted `-4` bits relative to DA14585's bit `18` (`TYP = 0x07`). Our idle readback of `0x60031000` is `0x0010070f` ([`validation.md`](../validation.md)).
-- **Why this matters for our CIS Central PoC:** In [`cis_feasibility_audit.md`](cis_feasibility_audit.md) §8.1, `MAXEVTIME = 1` (`625 µs`) cleanly caps full `84–124 B` CIS packets to 1 exchange, but very short `< 625 µs` `FORMAT=2` packets (`len = 0` `CIS Null` with `CIE = 1` or NACK) still triggered a 2nd TX inside the `625 µs` slot. Testing whether `MD_DSB` exists at shifted bit `18` (or nearby writable bits in `0x60031000`) on C3 v0.4 silicon could cleanly enforce single-exchange termination for short CIS packets without `RFTEST_ABORT` workarounds. *(Tag: **`HYPOTHESIS`** — must check C3 writability and OTA behavior on silicon first, and restore cleanly per event so stock ACL is unaffected.)*
+- `esp-open-radio`'s DA14585/DA14531 register transcription (`docs/rw-ble-registers.md`) documented `CRC_DSB`/`WHIT_DSB`/`CRYPT_DSB`/`NESN_DSB`/`SN_DSB`/`MD_DSB` at bits `17..22`.
+- **Live ESP32-C3 v0.4 silicon probe (`2026-12-29`, `c3_rwblecntl_probe` vs. macOS CoreBluetooth `2M PHY`; full receipts in [`cis_feasibility_audit.md`](cis_feasibility_audit.md#84-rwblecntl-0x60031000-md_dsb--sn_dsb--nesn_dsb-silicon-receipts-2026-12-29)):**
+  - Safe idle writability mask (`0..23`): `orig = 0x0010070f`, **`rw_mask_0_23 = 0x001ff7ff`** (bits `11, 21, 22, 23` non-writable).
+  - **`[13]` = `CRC_DSB`** (`CONFIRMED`), **`[14]` = `WHIT_DSB`** (`CONFIRMED`), **`[18]` = `NESN_DSB`** (`CONFIRMED`, forces `TXDESC+2[2]` onto air & freezes `CS+24[12]`), **`[19]` = `SN_DSB`** (`CONFIRMED`, forces `TXDESC+2[3]` onto air), **`[20]` = `MD_DSB`** (`CONFIRMED`, already **`1` at boot** in `0x00100600` so `TXDESC+2[4]` passes verbatim; clearing `[20]=0` makes HW auto-compute `MD` from the TX queue).
+  - **CIS verdict:** The single-exchange `MD_DSB` shortcut hypothesis is **FALSIFIED** on C3 (`[20]=1` is already active at boot and HW still opens a 2nd exchange on `< 625 µs` `MD=1` bursts even with `MAXEVTIME=1`; retain §8.1's `RFTEST_ABORT` on `RXINT` / peer close for short `< 625 µs` `CIE=1` CIS Nulls). Conversely, **`NESN_DSB` (`[18]`) and `SN_DSB` (`[19]`) are CONFIRMED** and provide clean per-descriptor `NESN`/`SN` control for CIS `NPI=1` Null PDUs.
 
 ---
 

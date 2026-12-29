@@ -241,7 +241,7 @@ Every entry below is verified from `esp32c3_rev3_rom.elf` or `libbtdm_app.a` (`b
 
 | Address | Symbolic Name (RW-BLE / RE) | Verified Bits & Behavior | Confidence |
 |---|---|---|---|
-| `0x60031000` | `RWBLECNTL` | `[8]` BLE enable (`r_rf_rw_v9_le_enable/disable`); `[14]` `WHIT_DSB` (1 = disable whitening, set in `lld_test`); `[25]` adv / per_adv abort (`r_lld_per_adv_stop`); `[26]` `RFTEST_ABORT` (`r_lld_test_stop_hack`). | CONFIRMED |
+| `0x60031000` | `RWBLECNTL` | Idle `0x0010070f`, `rw_mask_0_23 = 0x001ff7ff`. `[3:0]` `RXWINSZDEF`; `[8]` BLE enable (`r_rf_rw_v9_le_enable/disable`); `[10:9]` adv/WL filter; `[13]` `CRC_DSB`; `[14]` `WHIT_DSB` (1 = disable whitening, set in `lld_test`); `[18]` `NESN_DSB` (1 = SW forces `TXDESC+2[2]`, freezes `CS+24[12]`); `[19]` `SN_DSB` (1 = SW forces `TXDESC+2[3]`); `[20]` `MD_DSB` (default `1` in `r_lld_core_init`: SW forces `TXDESC+2[4]`, `0` = HW auto-MD from TX queue); `[25]` adv / per_adv abort (`r_lld_per_adv_stop`); `[26]` `RFTEST_ABORT` (`r_lld_test_stop_hack`); `[31]` `MASTER_SOFT_RST`. | CONFIRMED |
 | `0x6003100c` | `INTCNTL0` | Interrupt mask register (cleared to `0` in `r_rwble_hw_disable`). | CONFIRMED |
 | `0x60031010` | `INTSTAT0` | Interrupt status register (`r_rwble_isr_hack`). | CONFIRMED |
 | `0x60031018` | `INTACK0` | Write-1-to-clear interrupt ack: bit `1` TXINT (`sch_prog_tx_isr`), bit `2` RXINT (`sch_prog_rx_isr`), bit `5` ENDEVTINT (`sch_prog_end_isr`), bit `6` SKIPEVTINT (`sch_prog_skip_isr`), bit `8` ERRORINT, bit `18` `RXBUF_UPDATE_INT`, bits `21/22` HW FIFO. | CONFIRMED |

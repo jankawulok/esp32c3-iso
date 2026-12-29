@@ -190,7 +190,7 @@ Verified live on **ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, `act_id=7`, `CS+2=0
   - **PoC mitigation for `FORMAT=2` short/Null subevents (`< ~100 B`):** On `FORMAT=2` Central, `CIS Null` (`NPI=1`) subevents occur only when `C→P` has finished its `BN` payloads (typically polling a Peripheral for reverse audio or closing with `CIE=1`). For short packets where `tx_us + 150 + rx_us < 625 µs`:
     1. Keep `CIE = 0` (`MD = 0`) until the final subevent and set `CS+24[13]` (`SN`) to `!expected_peer_NESN` on `NPI=1` so `TXDESC[0]` retires cleanly on ACK (`A3.3`: `rx2 = 0`), OR
     2. For a short `CIE = 1` closing Null where `peer` has already closed its radio on `CIE = 1`, either issue an immediate `RFTEST_ABORT` (`0x60031000 |= 0x04000000`) inside `RXINT` (`status == 2`) once `RXDESC[0]` is received, or rely on the peer having already closed its RX window on `CIE = 1`.
-    3. **Candidate HW alternative (`HYPOTHESIS`, untested on C3):** Check whether RW-BLE `RWBLECNTL` (`0x60031000`) implements `MD_DSB` (single-exchange override regardless of `MD`, shifted relative to DA14585 just like `WHIT_DSB` bit `14`); see [esp_open_radio_audit.md](esp_open_radio_audit.md#4-rwblecntl-0x60031000-override-bits-for-cis-hypothesis). Also ensure the custom CIS RX drain filters `RXDESC` error bits (incl. bit 3 `0x0008` `RXCRCERR`) before running SW AES-CCM.
+    3. **Closed `MD_DSB` hypothesis (see §8.4):** Live silicon probing proved `MD_DSB` is `RWBLECNTL[20]` (`0x00100000`, already `1` at boot) and lets `TXDESC+2[4]` pass verbatim while HW still honors `MD=1` for continuation — it does **not** force single-exchange termination when `CIE=1` on `< 625 µs` packets. However, `NESN_DSB` (`[18]`) and `SN_DSB` (`[19]`) are **CONFIRMED** and let software stamp `NESN`/`SN` directly in `TXDESC+2[3:2]` (useful for `NPI=1` / `CIS Null`). Also ensure the custom CIS RX drain filters `RXDESC` error bits (incl. bit 3 `0x0008` `RXCRCERR`) before running SW AES-CCM.
 
 ### 8.2 Track A.2 — Exact `SK` & `IV_ACL` Layout in `EM_BLE_CS` + Live `IV_CIS` HW-AES CCM Verification
 
@@ -220,5 +220,23 @@ All four cases verified live on ESP32-C3 v0.4 (`CS+24[14] = LAST_EMPTY = 0`, `TX
 | `0x50` (`NPI=1, CIE=1`), `0 B` | `0x0009` (`SN=0`) | **`0x50` / `0 B`** | `1` | **PASS verbatim** |
 | `0x40` (`NPI=1, CIE=0`), `0 B` | `0x2009` (`SN=1`) | **`0x48` / `0 B`** | `1` | **Confirmed:** `CS+24[13]` drives OTA `b3 (SN)` even when `NPI=1` — clear `CS+24[13]=0` if spec-clean `SN=0` is desired on `NPI=1` |
 | `0x50` (`NPI=1, CIE=1`), `0 B` | `0x2009` (`SN=1`) | **`0x58` / `0 B`** | `1` | **Confirmed:** `b3 (SN)` + `b4 (CIE)` + `b6 (NPI)` all active simultaneously |
+
+### 8.4 `RWBLECNTL` (`0x60031000`) `MD_DSB` / `SN_DSB` / `NESN_DSB` Silicon Receipts (`2026-12-29`)
+
+Verified live on **ESP32-C3 v0.4** (`/dev/cu.usbmodem13201`, controller `[51d9dfd]`, standalone `c3_rwblecntl_probe` ELF `2c4592d95...` / `5441f0a3b...`, `r_sch_prog_push` wrapper restoring `0x60031000` on `ENDEVT` `status != 2,3`) against macOS CoreBluetooth (`2M PHY`, `20 B` GATT notification bursts `< 625 µs`):
+
+- **Safe idle writability mask (`bits 0..23`):** `orig = 0x0010070f`, **`rw_mask_0_23 = 0x001ff7ff`** (bits `0..10` and `12..20` are physically implemented RW flip-flops; bits `11, 21, 22, 23` read back `0`). Note the non-uniform shift vs. DA14585 (`TYP=0x07`): `CRC_DSB`/`WHIT_DSB` shift `-4`, whereas `NESN_DSB`/`SN_DSB`/`MD_DSB` shift **`-2`** (leaving writable bits `[17:16]` in between).
+
+| `0x60031000` Bit | Mask | Function (CONFIRMED on C3 v0.4) | Live Silicon Evidence |
+|---:|---|---|---|
+| **`[13]`** | `0x00002000` | **`CRC_DSB`** | `T7`: `rwctl=0x0010270f` caused `tx=0`, `tx0=148c->148c` (unacked), `rxd=[0000/0005, 0001/0005]` (Mac dropped bad-CRC TX and closed event). |
+| **`[14]`** | `0x00004000` | **`WHIT_DSB`** | Confirmed in ROM `r_lld_test_start` and prior OTA tests. |
+| **`[18]`** | `0x00040000` | **`NESN_DSB`** | Run 1 (`T4`/`T6`, `TXDESC+2[2]=0`): Mac saw `NESN=0` NACK and retransmitted (`rxd[1]=0040/0005`, `0040/0001` `RXSNERR`) on every event while C3 TX `4/4` succeeded. Run 2 (`T6`, `TXDESC+2[2]=1`, `tx1=1b16`): Mac saw `NESN=1` ACK and advanced `SN 0->1` (`rxd=[0000/0005, 0000/0009]`, `RXSNERR=0`, `cs24=400b->400b`). Proves `[18]=1` forces `TXDESC+2[2]` (`NESN`) verbatim onto air and freezes `CS+24[12]`. |
+| **`[19]`** | `0x00080000` | **`SN_DSB`** | Run 1 (`T5`/`T8`, `TXDESC+2[3]=0`): Mac received **`0/4`** notifications (`rxd=[0000/0005, 0000/000d, 0000/0005]`, Mac `NESN=1` stuck rejecting duplicate `SN=0`). Run 2 (`T5`, `TXDESC+2[3]=1`, `tx1=1b1a`): Mac expecting `SN=0` rejected `(5,0)` and delivered only `(5,1)` after restore. Proves `[19]=1` forces `TXDESC+2[3]` (`SN`) verbatim onto air. |
+| **`[20]`** | `0x00100000` | **`MD_DSB`** *(default `1` in ROM `0x00100600`)* | `T2` (`[20]=1`, forced `TXDESC[0].MD=0` `tx1=1b02`): HW obeyed `TXDESC.MD=0` and closed after **`rx=1`** (`seq=11,13,14`, `dur=1208..1317 µs`) despite queued `TXDESC[1]`. `T3` (`[20]=0`, same `TXDESC[0].MD=0` `tx1=1b02`): HW **ignored** `TXDESC.MD=0` and auto-asserted `MD=1` (`rx=2, 3, 2`, `seq=17..19`). `T6`/`T7` (`MAXEVTIME=1`, `MD=1`): still ran `rx=2` on `< 625 µs` 20 B bursts. |
+
+**CIS PoC design takeaway:**
+1. **`MD_DSB` (`[20]`) cannot suppress a 2nd exchange when `CIE = 1` (`b4 = 1`) on `< 625 µs` `FORMAT=2` packets** — `[20]` is already `1` at boot (`0x0010070f`) specifically so `TXDESC+2[4]` passes verbatim onto air, and clearing `[20] = 0` would overwrite `CIE` from the TX queue. Keep `[20] = 1` and retain the §8.1 mitigations (`MAXEVTIME = 1` for `>= 84 B`, and `RFTEST_ABORT` on `RXINT` / peer close for `< 625 µs` `CIE = 1` CIS Nulls).
+2. **`NESN_DSB` (`[18]`) and `SN_DSB` (`[19]`) ARE a direct CIS simplification:** setting `[18] = 1` (`NESN_DSB`) and/or `[19] = 1` (`SN_DSB`) during a CIS subevent (restoring on `ENDEVT`) lets software stamp exact `NESN`/`SN` directly in `TXDESC+2[3:2]` and prevents HW from spuriously toggling `NESN` on `NPI = 1` (`CIS Null`) or driving `SN` from `CS+24[13]`.
 
 
