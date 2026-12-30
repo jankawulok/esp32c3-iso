@@ -55,7 +55,18 @@ typedef struct {
 /* IEEE 802.15.4-2015 Table 12-1 16-symbol DSSS chip table (LSB-first: bit k = c_k). */
 extern const uint32_t c3_i154_chip_lut[16];
 
-/* Even 802.15.4 channel (12..26) -> RW-BLE CS+22[5:0] logical channel index, or -1. */
+/*
+ * Map any IEEE 802.15.4 channel (11..26, 2405..2480 MHz) to RW-BLE RF params:
+ *   - out_ble_chnl:  CS+22[5:0] logical channel index (0..39)
+ *   - out_linear_k:  EM[0x0100 + k] frequency-table index (0..39)
+ *   - out_em_ft_val: 1 MHz offset above 2402 MHz (3..78; odd for odd 802.15.4 ch)
+ */
+bool c3_i154_channel_to_ble_rf(uint8_t channel,
+                               uint8_t *out_ble_chnl,
+                               uint8_t *out_linear_k,
+                               uint8_t *out_em_ft_val);
+
+/* IEEE 802.15.4 channel (11..26) -> RW-BLE CS+22[5:0] logical channel index, or -1. */
 int c3_i154_channel_to_ble_chnl(uint8_t channel);
 
 /* Return confirmed SFD-aligned AA / hdr0 / BLE_len / remaining SFD chips for polarity. */

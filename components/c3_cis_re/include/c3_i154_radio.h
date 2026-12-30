@@ -38,6 +38,7 @@ extern "C" {
 #define C3_I154_FORMAT_TXTEST           28u
 #define C3_I154_FORMAT_RXTEST           29u
 
+#define C3_I154_EM_FT_BASE              0x0100u
 #define C3_I154_CS_EM_BASE              0x0400u
 #define C3_I154_CS_STRIDE               90u
 #define C3_I154_TXDESC_EM_BASE          0x1400u

@@ -27,7 +27,9 @@ void c3_i154_mac_init(c3_i154_mac_t *mac)
     mac->cca_mode = 1u; /* ESP_IEEE802154_CCA_MODE_ED */
     mac->cca_threshold_dbm = C3_I154_DEFAULT_CCA_THRESH;
     mac->pending_mode = 0u; /* ESP_IEEE802154_AUTO_PENDING_DISABLE */
-    mac->polarity = C3_I154_POLARITY_POS_DF;
+    /* Verified OTA against live Zigbee2MQTT ch 11 (2405 MHz) on C3 v0.4 (2026-12-29):
+     * NEG_DF (AA 0xB9B3AF70) matches standard IEEE 802.15.4 half-sine O-QPSK. */
+    mac->polarity = C3_I154_POLARITY_NEG_DF;
 }
 
 int c3_i154_mac_add_pending(c3_i154_mac_t *mac, const uint8_t *addr, bool is_short)

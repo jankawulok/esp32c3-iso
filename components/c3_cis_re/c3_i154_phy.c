@@ -30,19 +30,42 @@ const I154_DRAM uint32_t c3_i154_chip_lut[16] = {
     0x1dee0693u, /* 0xF */
 };
 
+bool I154_IRAM c3_i154_channel_to_ble_rf(uint8_t channel,
+                                         uint8_t *out_ble_chnl,
+                                         uint8_t *out_linear_k,
+                                         uint8_t *out_em_ft_val)
+{
+    if (channel < 11u || channel > 26u) {
+        return false;
+    }
+    /* f_MHz = 2405 + 5*(ch - 11); em_ft_val = f_MHz - 2402 = 3 + 5*(ch - 11). */
+    uint8_t em_ft_val = (uint8_t)(3u + 5u * (channel - 11u));
+    uint8_t linear_k = (uint8_t)(em_ft_val >> 1);
+    uint8_t ble_chnl;
+    if (linear_k == 0u) {
+        ble_chnl = 37u;
+    } else if (linear_k <= 11u) {
+        ble_chnl = (uint8_t)(linear_k - 1u);
+    } else if (linear_k == 12u) {
+        ble_chnl = 38u;
+    } else if (linear_k <= 38u) {
+        ble_chnl = (uint8_t)(linear_k - 2u);
+    } else {
+        ble_chnl = 39u;
+    }
+    if (out_ble_chnl) *out_ble_chnl = ble_chnl;
+    if (out_linear_k) *out_linear_k = linear_k;
+    if (out_em_ft_val) *out_em_ft_val = em_ft_val;
+    return true;
+}
+
 int I154_IRAM c3_i154_channel_to_ble_chnl(uint8_t channel)
 {
-    switch (channel) {
-    case 12u: return 3;
-    case 14u: return 8;
-    case 16u: return 12;
-    case 18u: return 17;
-    case 20u: return 22;
-    case 22u: return 27;
-    case 24u: return 32;
-    case 26u: return 39;
-    default:  return -1;
+    uint8_t ble_chnl = 0u;
+    if (!c3_i154_channel_to_ble_rf(channel, &ble_chnl, NULL, NULL)) {
+        return -1;
     }
+    return (int)ble_chnl;
 }
 
 void I154_IRAM c3_i154_phy_aa_params(c3_i154_polarity_t pol,

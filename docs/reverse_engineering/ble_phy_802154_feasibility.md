@@ -195,11 +195,19 @@ Because RW-BLE RX always parses the 2 bytes immediately following the matched 32
 
 All 8 even channels align exactly to the BLE 2 MHz grid with zero PHY modifications.
 
-### 4.2 Odd 802.15.4 Channels (11..25, +1 MHz Offset)
+### 4.2 Odd 802.15.4 Channels (11..25, +1 MHz Offset) — **CONFIRMED GO (`2026-12-29`)**
 
-- `bt_rw_v9.o:r_rw_v9_init_em_radio_table` (`0x40001460 -> 0x400036ea`) writes an 80-byte table at `EM 0x0000 + 0..79` (`0..39` = even `0..78`, `40..79` = odd `1..79`) and clears `0x60031078[15:0]`; whether baseband hardware actually consumes this table (given the unresolved `ET[0..15]` overlap in [emi_mapping.md](file:///Volumes/Projects/esp32c3-iso/docs/reverse_engineering/emi_mapping.md)) is **UNKNOWN**.
-- `libphy.a:phy_rfpll.o` exposes `rfpll_set_freq(freq_mhz, xtal, khz_offset, sdm[3])`, `set_rf_freq_offset`, `phy_set_freq`, `chip_v7_set_chan_offset`, and **`correct_rfpll_offset`**, which shifts every hardware RFPLL channel-table entry via MMIO `0x6000e0c0` / `0x6000e0c4` / `0x6000e148` by a signed fractional-N SDM delta.
-- **Verdict:** **LIKELY** feasible globally via RFPLL SDM offset, but shifts all BLE channels simultaneously (breaking concurrent BLE) and requires spectrum-analyzer verification. Defer out of Phase 1.
+- **`r_rf_em_init` (`0x4002dfc4`) + `libphy.a:get_rf_freq_init` (`CONFIRMED` on ESP32-C3 v0.4):**
+  - `libphy.a:get_rf_freq_init` pre-calibrates and writes all **85 × 1 MHz** channels (`2400..2484 MHz`) into hardware RFPLL frequency RAM (`wr_rf_freq_mem`, `0x6000e0c4`/`0x6000e148`).
+  - `r_rf_em_init` populates the 40-byte frequency table at **`EM[0x0100..0x0127]`** (`0, 2, 4, ..., 78` = 1 MHz offsets above `2402 MHz`), indexed by linear RF channel `k = 0..39` (NOT logical `CS+22[5:0]`; verified via `IDX_CHK` `CS+22=37`: editing `ft[37]=1` left LO at `2404000 kHz`, whereas editing `ft[0]` stepped LO cleanly).
+  - **Live C3 v0.4 synthesizer receipts (`c3_i154_odd_probe`, ELF `c228717a7`, reading analog blocks `0x62.1` + `0x63.3/.4/.5` via `0x6000e004`):**
+    - **`FORMAT=29` RX (`+2.0 MHz` high-side Low-IF):** `em_ft[0] = 0 -> 2404000 kHz`, `1 -> 2405000 kHz`, `3 -> 2407000 kHz` (`ch 11 = 2405 MHz`), `13 -> 2417000 kHz` (`ch 13`), `23 -> 2427000 kHz` (`ch 15`), `33 -> 2437000 kHz` (`ch 17`), `43 -> 2447000 kHz` (`ch 19`), `53 -> 2457000 kHz` (`ch 21`), `63 -> 2467000 kHz` (`ch 23`), `73 -> 2477000 kHz` (`ch 25`), `78 -> 2482000 kHz` — exact `1000 kHz` steps with factory-calibrated VCO coarse code `r62.1` (`0xdf..0xa7`).
+    - **`FORMAT=2` TX (`0 MHz` zero-IF):** `em_ft[24] = 0 -> 2402000 kHz`, `1 -> 2403000 kHz`, `3 -> 2405000 kHz` (`ch 11`), `23 -> 2425000 kHz` (`ch 15`), `48 -> 2450000 kHz` (`ch 20`), `49 -> 2451000 kHz`, `53 -> 2455000 kHz` (`ch 21`), `73 -> 2475000 kHz` (`ch 25`), `78 -> 2480000 kHz` — exact `1000 kHz` steps with factory `r62.1` (`0xe0..0xa8`).
+  - **Live third-party OTA receipt (`c3_z2m_ch11_sniff`, Zigbee2MQTT network on IEEE 802.15.4 ch 11 = `2405 MHz`, `em_ft[1] = 3`):**
+    - `POS_DF` (`AA=0x9B464C50`, 12 s): `raw=8, ok=0, crc_err=8`.
+    - **`NEG_DF` (`AA=0xB9B3AF70`, 12 s):** `raw=120`, **`ok=2` CRC-16 valid IEEE 802.15.4 Imm-ACKs** (`len=5 type=ACK fcf=0200 seq=48 rssi=-72 lqi=97 hex=020030` and `seq=55 rssi=-71 lqi=102 hex=020037`; remaining `118` raw hits are primarily `>30 B` Zigbee NWK/APS frames truncated past RW-BLE's 255 B cap).
+    - **Polarity locked:** Standard IEEE 802.15.4 half-sine O-QPSK maps to **`C3_I154_POLARITY_NEG_DF`** (`AA = 0xB9B3AF70`, `d_k = -(-1)^k · c_k · c_{k-1}`), now the default in `c3_i154_mac_init()`.
+  - **BLE coexistence hygiene:** `c3_i154_radio.c` patches the single byte `EM[0x0100 + linear_k] = 3 + 5*(ch - 11)` on odd-channel event start (using non-advertising slots `linear_k ∈ {1, 6, 11, 16, 21, 26, 31, 36}`) and restores `2 * linear_k` unconditionally in `i154_hygiene_clear_hw()` on event end, cancel, abort, and disable — zero analog-I2C pokes and zero global RFPLL shift required.
 
 ### 4.3 Instantaneous Packet-Less RSSI (CCA)
 
@@ -222,7 +230,7 @@ All 8 even channels align exactly to the BLE 2 MHz grid with zero PHY modificati
 | Arbitrary-payload unwhitened 2M **TX** | **CONFIRMED GO** (via **`FORMAT=2`**, ≤ `255 B`) / **NO-GO** via `FORMAT=28` | `25 B` max 802.15.4 PSDU (`248 B` encoded); `FORMAT=28` ignores `EM[TXDATAPTR]` on C3 v0.4 | **`CS.FORMAT = 2`**, `CS+4 = 0x0005`, `CS+22[5:0] = 22`, `CS+26 = 0x0010`, `RWBLECNTL[14] = 1`, `RFTESTCNTL = 0` |
 | Continuous single-channel 2M **RX** surviving CRC errors | **CONFIRMED GO** (short frames) / **NO-GO** (127 B MTU) | ≤ **29–30 B PSDU** via SFD AA-alignment trick (`BLE_len = 247` or `252 B`). Must use **`INFINITERX=0` (`0x08000000`)** so capture continues past 1 descriptor. | `FORMAT = 29`, `CS+4 = 0x1004`, `CS+22[5:0] = 22`, `CS+40 = 255`, `RFTESTCNTL = 0x08000000` (`RXPKTCNTEN=1, INFINITERX=0`), `RWBLECNTL[14] = 1` |
 | Even channels (`12..26`) | **GO** | Exact 2 MHz grid match (`CS+22[5:0] = 3, 8, 12, 17, 22, 27, 32, 39`) | Standard `CS+22[5:0]` |
-| Odd channels (`11..25`) | **DEFER (LIKELY global shift)** | +1 MHz RFPLL SDM shift breaks concurrent BLE | `phy_rfpll.o:correct_rfpll_offset` |
+| Odd channels (`11..25`) | **CONFIRMED GO (`2026-12-29`)** | Exact 1 MHz HW RFPLL freq-RAM lookup (`EM[0x0100 + linear_k] = 3 + 5*(ch - 11)`), restored to `2 * linear_k` on event end; live OTA verified on Zigbee2MQTT ch 11 (`2405 MHz`) | `EM[0x0100 + linear_k]` (`C3_I154_POLARITY_NEG_DF` confirmed for standard 802.15.4) |
 | Packet-less CCA / ED | **LIKELY** | Trigger sequence unverified | `0x600110b8` / `0x60031360` |
 
 ### Minimum Concrete Next Step — 4-Step Silicon PoC (C3 v0.4, Ch 20 / 2450 MHz / `CS+22[5:0] = 22`)

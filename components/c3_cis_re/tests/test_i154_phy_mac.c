@@ -68,16 +68,24 @@ static void test_crc16_and_channels(void)
     uint8_t check[5] = {0x02u, 0x00u, 0x01u, (uint8_t)(fcs & 0xffu), (uint8_t)(fcs >> 8)};
     assert(c3_i154_crc16(check, sizeof(check)) == 0x0000u);
 
-    assert(c3_i154_channel_to_ble_chnl(12u) == 3);
-    assert(c3_i154_channel_to_ble_chnl(14u) == 8);
-    assert(c3_i154_channel_to_ble_chnl(16u) == 12);
-    assert(c3_i154_channel_to_ble_chnl(18u) == 17);
-    assert(c3_i154_channel_to_ble_chnl(20u) == 22);
-    assert(c3_i154_channel_to_ble_chnl(22u) == 27);
-    assert(c3_i154_channel_to_ble_chnl(24u) == 32);
-    assert(c3_i154_channel_to_ble_chnl(26u) == 39);
-    assert(c3_i154_channel_to_ble_chnl(11u) == -1);
-    assert(c3_i154_channel_to_ble_chnl(25u) == -1);
+    static const uint8_t exp_ble[16] = {
+        0u, 3u, 5u, 8u, 10u, 12u, 14u, 17u, 19u, 22u, 24u, 27u, 29u, 32u, 34u, 39u
+    };
+    static const uint8_t exp_k[16] = {
+        1u, 4u, 6u, 9u, 11u, 14u, 16u, 19u, 21u, 24u, 26u, 29u, 31u, 34u, 36u, 39u
+    };
+    for (uint8_t ch = 11u; ch <= 26u; ++ch) {
+        uint8_t ble_chnl = 0xffu, k = 0xffu, ft = 0xffu;
+        assert(c3_i154_channel_to_ble_rf(ch, &ble_chnl, &k, &ft));
+        assert(ble_chnl == exp_ble[ch - 11u]);
+        assert(k == exp_k[ch - 11u]);
+        assert(ft == (uint8_t)(3u + 5u * (ch - 11u)));
+        assert(c3_i154_channel_to_ble_chnl(ch) == (int)exp_ble[ch - 11u]);
+    }
+    assert(!c3_i154_channel_to_ble_rf(10u, NULL, NULL, NULL));
+    assert(!c3_i154_channel_to_ble_rf(27u, NULL, NULL, NULL));
+    assert(c3_i154_channel_to_ble_chnl(10u) == -1);
+    assert(c3_i154_channel_to_ble_chnl(27u) == -1);
 }
 
 static void make_test_frame(uint8_t frame[128], uint8_t psdu_len)

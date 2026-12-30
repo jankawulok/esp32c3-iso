@@ -50,10 +50,10 @@ $$\text{carrier} = 30\text{ MHz} \times \left(80 + \texttt{0x63.3}[1:0] + \frac{
 | `0x63.0` | `[3]` | Fraction enable | Inverting snaps carrier to integer `30 MHz * N` (`2430`/`2460 MHz`) |
 | `0x62.1` | `[7:0]` | `~1.45 MHz/code` (coarse VCO) | Loop holds lock over `~20 MHz` via `0x63.4`/`0x63.5` **without** touching `0x62.1` |
 
-### 2.3 Application to `esp32c3-iso` IEEE 802.15.4 Odd-Channel RX (**`HYPOTHESIS`**)
+### 2.3 Application to `esp32c3-iso` IEEE 802.15.4 Odd-Channel RX & TX (**`CONFIRMED (C3 v0.4)`**, `2026-12-29`)
 
-- Our experimental `c3_i154` BLE-PHY receiver ([`ble_phy_802154_feasibility.md`](ble_phy_802154_feasibility.md)) currently only receives **even** 802.15.4 channels (`12, 14, ..., 26`, which fall on even BLE RF frequencies `2410, 2420, ..., 2480 MHz`), whereas odd channels (`11, 13, ..., 25`, odd MHz `2405, 2415, ..., 2475 MHz`) were only solved on TX via Front-End NCO `+2 MHz` offset ([`ble_phy_802154_long_frames_and_raw_demod.md`](ble_phy_802154_long_frames_and_raw_demod.md)).
-- **Testable C3 probe:** Park BLE `FORMAT=29` RX on an adjacent even MHz channel (`f_odd - 1 MHz`) and add **`+2185` (`+1.0002 MHz`)** to `((0x63.4 << 8) | 0x63.5)` (well within the `~20 MHz` lock range) — if `libphy`/BLE hardware does not immediately overwrite `0x63.4/.5` during active `FORMAT=29` RX, this would unlock **all 16 IEEE 802.15.4 channels (`11..26`) on RX** through the standard BLE 2M demodulator.
+- Using the analog-I2C `0x62.1` / `0x63.3/.4/.5` synthesizer formula above as an **in-silicon RF frequency probe** on ESP32-C3 v0.4 (`c3_i154_odd_probe`, ELF `c228717a7`), we confirmed an even cleaner native mechanism: **`EM[0x0100 + linear_k]`** (initialized by ROM `r_rf_em_init` to `0, 2, ..., 78`) directly indexes `libphy.a:get_rf_freq_init`'s pre-calibrated 85 × 1 MHz HW RFPLL freq-RAM in exact **1 MHz steps** for both `FORMAT=29` RX (`+2.0 MHz` high-side Low-IF, e.g. `em_ft=3` → `LO = 2407000 kHz` for `2405 MHz` ch 11) and `FORMAT=2` TX (`0 MHz` zero-IF, `em_ft=3` → `LO = 2405000 kHz`) with factory-calibrated VCO coarse codes (`r62.1`) and **zero runtime analog-I2C pokes**.
+- Live OTA verification against a real Zigbee2MQTT network on **channel 11 (`2405 MHz`, `em_ft[1] = 3`)** decoded CRC-16 valid IEEE 802.15.4 Imm-ACKs (`fcf=0200 seq=48/55 rssi=-72/-71 dBm lqi=97/102`) under `C3_I154_POLARITY_NEG_DF` (`AA=0xB9B3AF70`), unlocking **all 16 IEEE 802.15.4 channels (`11..26`)** in `c3_i154_phy.c` / `c3_i154_radio.c` and locking the absolute real-world O-QPSK polarity. See [`ble_phy_802154_feasibility.md`](ble_phy_802154_feasibility.md#42-odd-802154-channels-1125-1-mhz-offset--confirmed-go-2026-12-29).
 
 ---
 

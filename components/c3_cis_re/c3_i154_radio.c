@@ -200,6 +200,9 @@ static R_DRAM uint32_t s_active_token;
 static R_DRAM uint8_t s_act_id = I154_DEFAULT_ACT_ID;
 static R_DRAM bool s_sched_owned;
 static R_DRAM uint8_t s_rx_active_channel;
+static R_DRAM uint8_t *s_em_ft_base;
+static R_DRAM bool s_em_ft_patched;
+static R_DRAM uint8_t s_em_ft_patch_idx;
 static R_DRAM volatile bool s_op_tx;
 static R_DRAM volatile bool s_op_rx;
 static R_DRAM volatile bool s_op_in_flight;
@@ -306,6 +309,10 @@ static inline void R_IRAM i154_hygiene_clear_hw(void)
 {
     *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RFTESTCNTL = 0u;
     *(volatile uint32_t *)(uintptr_t)C3_I154_MMIO_RWBLECNTL &= ~C3_I154_WHIT_DSB_BIT;
+    if (s_em_ft_patched && s_em_ft_base) {
+        s_em_ft_base[s_em_ft_patch_idx] = (uint8_t)(s_em_ft_patch_idx * 2u);
+        s_em_ft_patched = false;
+    }
 }
 
 static void R_IRAM i154_on_end_hygiene(void)
@@ -419,13 +426,31 @@ static void R_IRAM i154_evt_start_cbk(uintptr_t elt)
         s_op_done = true;
         return;
     }
-    int ble_chnl = c3_i154_channel_to_ble_chnl(s_mac.channel);
-    if (ble_chnl < 0) {
+    uint8_t ble_chnl = 0u, linear_k = 0u, em_ft_val = 0u;
+    if (!c3_i154_channel_to_ble_rf(s_mac.channel, &ble_chnl, &linear_k, &em_ft_val)) {
         (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
         s_op_canceled = true;
         __asm__ volatile("" ::: "memory");
         s_op_done = true;
         return;
+    }
+    if ((em_ft_val & 1u) != 0u) {
+        if (!s_em_ft_base) {
+            (void)c3_rt_sched_remove((uintptr_t)s_node, 1u);
+            s_op_canceled = true;
+            __asm__ volatile("" ::: "memory");
+            s_op_done = true;
+            return;
+        }
+        if (s_em_ft_patched && s_em_ft_patch_idx != linear_k) {
+            s_em_ft_base[s_em_ft_patch_idx] = (uint8_t)(s_em_ft_patch_idx * 2u);
+        }
+        s_em_ft_base[linear_k] = em_ft_val;
+        s_em_ft_patch_idx = linear_k;
+        s_em_ft_patched = true;
+    } else if (s_em_ft_patched && s_em_ft_base) {
+        s_em_ft_base[s_em_ft_patch_idx] = (uint8_t)(s_em_ft_patch_idx * 2u);
+        s_em_ft_patched = false;
     }
 
     uint16_t *cs = (uint16_t *)em_map(
@@ -620,6 +645,9 @@ esp_err_t c3_i154_radio_enable(void)
     s_rx_head = 0u;
     s_rx_tail = 0u;
     s_rx_active_channel = 0u;
+    s_em_ft_base = (uint8_t *)em_map(C3_I154_EM_FT_BASE);
+    s_em_ft_patched = false;
+    s_em_ft_patch_idx = 0u;
     s_op_stop_req = false;
 
     gptimer_config_t tcfg = {
@@ -731,10 +759,6 @@ esp_err_t c3_i154_radio_set_channel(uint8_t channel)
 {
     if (channel < 11u || channel > 26u) {
         return ESP_ERR_INVALID_ARG;
-    }
-    if (c3_i154_channel_to_ble_chnl(channel) < 0) {
-        /* Odd channels (+1 MHz RFPLL shift) not yet qualified on C3. */
-        return ESP_ERR_NOT_SUPPORTED;
     }
     s_mac.channel = channel;
     if (s_state == ESP_IEEE802154_RADIO_RECEIVE && s_op_rx && s_rx_active_channel != channel) {
