@@ -625,6 +625,48 @@ static void test_early_rearm_gap2_acl_coex(c3_rt_sched_test_io_t *io)
     assert(c3_rt_sched_remove((uintptr_t)sync_elt, 0u) == 0u);
 }
 
+static void test_f3_et_multi_prog_retained_duration(c3_rt_sched_test_io_t *io)
+{
+    /* FORMAT=3 upfront multi-CS ET batch: 1 arbiter node covers 6+1 ETs spanning
+     * ~8800 hus. Trailing ETs (bis_programs != 0) must clamp retained[] duration
+     * to max(desc[3], 1500u) instead of NODE_DUR(node), so an ACL placed cleanly
+     * after the batch end is not falsely rejected by ET[6]'s retained window. */
+    reset_hw(io);
+    bis[1] = 100u;
+    bis[2] = 0u;
+    bis[4] = 8800u;
+    bis[5] = 250u << 16;
+    arb[2] = c3_rt_sched_test_track(bis);
+
+    /* Push 7 upfront ETs spaced by 1348 hus (674 us) from coarse=100, fine=200. */
+    for (unsigned i = 0u; i < 7u; ++i) {
+        uint64_t sh = 100u * 625u + 200u + (uint64_t)i * 1348u;
+        uint32_t d[8] = {0x1234u, (uint32_t)(sh / 625u), (uint32_t)(sh % 625u), 200u, 0x53f300u + i};
+        assert(c3_rt_sched_prog_push(d));
+    }
+    assert(queue[258] == 7u);
+    assert(c3_rt_sched_remove((uintptr_t)bis, 1u) == 0u);
+
+    /* Batch ends at ~100*625 + 200 + 6*1348 + 1500 = 72288 hus (~coarse 116).
+     * An ACL at coarse 122 (76250 hus, >3900 hus after ET[6] end) MUST be
+     * admitted; if ET[6] had inherited NODE_DUR=8800 hus it would have extended
+     * to 79588 hus and falsely collided! */
+    acl[1] = 122u;
+    acl[2] = 0u;
+    acl[4] = 2000u;
+    acl[5] = 245u << 16;
+    assert(c3_rt_sched_insert((uintptr_t)acl) == 0u);
+    assert(arb[0] == c3_rt_sched_test_track(acl));
+
+    /* Pop all 7 ETs in order; fault must remain 0 and queue must empty cleanly. */
+    for (unsigned i = 0u; i < 7u; ++i) {
+        em[i * 4u] = 3u << 3;
+        c3_rt_sched_test_prog_end_isr();
+    }
+    assert(queue[258] == 0u);
+    assert(!c3_rt_sched_state()->fault);
+}
+
 int main(void)
 {
     c3_rt_sched_test_io_t io = {
@@ -1291,6 +1333,7 @@ int main(void)
     test_foreign_idle_callback(&io);
     test_acl_coex_guards_maxevt_and_drop_diag(&io);
     test_early_rearm_gap2_acl_coex(&io);
+    test_f3_et_multi_prog_retained_duration(&io);
     test_conflict_equivalence(&io);
     puts("rt_sched_v3: PASS");
 }

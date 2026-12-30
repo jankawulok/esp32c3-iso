@@ -118,6 +118,16 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
     const c3_iso_sched_entry_t *entries, unsigned count);
 bool c3_acl_controller_rx_rmt_copy_should_run(unsigned bi, unsigned copy_idx, uintptr_t node);
 bool c3_acl_controller_rx_rmt_copy_defer(unsigned bi, unsigned copy_idx, uintptr_t node);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED
+void c3_acl_controller_rx_set_f3_et_slots(const uint8_t slots[7], unsigned count);
+bool c3_acl_controller_rx_f3_et_eligible(const c3_iso_sched_request_t *first);
+bool c3_acl_controller_rx_f3_et_batch(const c3_iso_sched_request_t *first, unsigned pairs,
+    c3_iso_sched_request_t *out_req);
+bool c3_acl_controller_rx_bind_f3_et(const c3_iso_sched_request_t *req, unsigned pairs);
+bool c3_acl_controller_rx_f3_et_active(void);
+void c3_acl_controller_rx_f3_et_unbind(void);
+void c3_acl_controller_rx_f3_et_restore_cs(void);
+#endif
 bool c3_acl_controller_rx_interleaved_should_run(unsigned slot, uintptr_t node);
 bool c3_acl_controller_rx_interleaved_defer(unsigned slot, uintptr_t node);
 void c3_acl_controller_rx_interleaved_canceled(unsigned slot);

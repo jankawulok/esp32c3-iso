@@ -474,6 +474,9 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
     if(!live_ok) {
         for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
         atomic_store(&planned_mask,0u);
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        c3_acl_controller_rx_f3_et_unbind();
+#endif
         atomic_store_explicit(&batch_claimed,false,memory_order_release);
         goto standalone_restore_mie;
     }
@@ -499,6 +502,9 @@ static void IRAM_ATTR standalone_commit_locked(const c3_iso_scheduler_t *model,u
             if(unpublished) {
                 for(unsigned j=0u;j<NOOP_SLOTS;++j)atomic_store(&states[j],0u);
                 atomic_store(&planned_mask,0u);
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+                c3_acl_controller_rx_f3_et_unbind();
+#endif
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT
                 atomic_fetch_add(&pair_expired,1u);
 #endif
@@ -589,6 +595,48 @@ void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model,bool 
     standalone_commit_locked(model,planned,allow_acl_defer,trace);
     return;
 }
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+void c3_acl_controller_noop_try_standalone_f3_et(const c3_iso_scheduler_t *model,unsigned pairs,bool allow_acl_defer)
+{
+    uint8_t first=0u,omitted=0u;
+    final_admission_t *trace=final_admission_for(model);
+    if(trace)atomic_fetch_add(&trace->entered,1u);
+    if(atomic_load_explicit(&lease_state,memory_order_acquire)!=1u ||
+       !c3_activity_guard_standalone_active()) {
+        if(trace)atomic_fetch_add(&trace->lease_refused,1u);
+        return;
+    }
+    if(!model || model->count!=1u || atomic_load_explicit(&fault,memory_order_acquire) ||
+       atomic_load_explicit(&batch_claimed,memory_order_acquire) ||
+       !c3_acl_protection_selection(model,model->generation,&first,&omitted) ||
+       omitted!=0u) {
+        if(trace)atomic_fetch_add(&trace->state_refused,1u);
+        return;
+    }
+    (void)first;
+    bool expected_batch=false;
+    if(!atomic_compare_exchange_strong_explicit(&batch_claimed,&expected_batch,true,
+        memory_order_acq_rel,memory_order_relaxed)) {
+        if(trace)atomic_fetch_add(&trace->claim_refused,1u);
+        return;
+    }
+    unsigned planned=1u;
+    atomic_store_explicit(&planned_mask,planned,memory_order_release);
+    rmt_rec_slot_count=1u;
+    rmt_rec_interleaved=false;
+    rmt_rec_copy_slots=1u;
+    rmt_rec_bis2_slot=-1;
+    rmt_rec_bis2_slots=0u;
+    for(unsigned si=0u;si<6u;++si)rmt_rec_slot_bis[si]=0xffu;
+    if(!c3_acl_controller_rx_bind_f3_et(&model->entries[0].request,pairs)) {
+        atomic_store(&fault,true);return;
+    }
+    uint32_t flags=(250u<<16);
+    atomic_store_explicit(&states[0],1u,memory_order_relaxed);
+    prepare_node(0u,model->entries[0].request.start_hus,model->entries[0].request.duration_hus,flags);
+    standalone_commit_locked(model,planned,allow_acl_defer,trace);
+}
+#endif
 #endif
 void c3_acl_controller_noop_try(const c3_iso_scheduler_t *model,
     const c3_acl_timing_snapshot_t *timing)
@@ -964,6 +1012,9 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         portEXIT_CRITICAL(&stream_stop_mux);
         if(claim) {
 #if C3_CIS_RE_STANDALONE_STREAM
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+            c3_acl_controller_rx_f3_et_restore_cs();
+#endif
             bool restored=absent && c3_acl_controller_stream_cancel_idle() && c3_coex_backing_stage_standalone(true);
             bool released=restored && c3_activity_guard_release_standalone();
 #else
@@ -990,14 +1041,31 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
             return;
         }
         static const uint8_t sid = 8u;
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        static const uint8_t multi_ids[7] = {8u, 2u, 3u, 4u, 5u, 6u, 7u};
+        unsigned acquired_n = 0u;
+        if(c3_activity_guard_acquire_standalone_slots(multi_ids, 7u)) {
+            acquired_n = 7u;
+        } else if(c3_activity_guard_acquire_standalone_slots(&sid, 1u)) {
+            acquired_n = 1u;
+        }
+        if(acquired_n > 0u) {
+            c3_acl_controller_rx_set_f3_et_slots(multi_ids, acquired_n);
+#else
         if(c3_activity_guard_acquire_standalone_slots(&sid, 1u)) {
+#endif
             standalone_fail_logged=false;
             bool staged=c3_coex_backing_stage_standalone(false) && c3_acl_controller_rx_prepare();
             stream_handle=UINT16_MAX;stream_owner=xTaskGetCurrentTaskHandle();
             atomic_store_explicit(&lease_state,staged?1u:3u,memory_order_release);
 #if C3_CIS_RE_ACL_STREAM_SECONDS == 0
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+            ESP_LOGW("c3_acl_ctrl_lease","standalone acquired slots=%u stage_ok=%u rx_enabled=%u",
+                acquired_n,staged,C3_CIS_RE_ACL_CONTROLLER_RX);
+#else
             ESP_LOGW("c3_acl_ctrl_lease","standalone acquired slot=8 stage_ok=%u rx_enabled=%u",
                 staged,C3_CIS_RE_ACL_CONTROLLER_RX);
+#endif
 #else
             ESP_LOGI("c3_acl_ctrl_lease","standalone acquired slot=8 stage_ok=%u rx_enabled=%u",
                 staged,C3_CIS_RE_ACL_CONTROLLER_RX);
@@ -1048,13 +1116,26 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         bool reported=batch_ready && c3_acl_controller_rx_reported();
         if(!batch_ready || !reported) {
             if((uint32_t)(xTaskGetTickCount()-batch_wait_since_tick)>=pdMS_TO_TICKS(3000u)) {
+                uint32_t qw=queue_word();
+                unsigned c0=qw&15u,c1=(c0+1u)&15u,c2=(c0+2u)&15u;
+                uint16_t et0=0u,et1=0u,et2=0u;
+#if defined(ESP_PLATFORM) && C3_CIS_RE_RT_SCHED
+                uintptr_t em=c3_rt_sched_state()->em_base;
+                if(em>=0x3fc80000u && em<0x3fce0000u-256u) {
+                    et0=*(volatile const uint16_t *)(em+16u*c0);
+                    et1=*(volatile const uint16_t *)(em+16u*c1);
+                    et2=*(volatile const uint16_t *)(em+16u*c2);
+                }
+#endif
                 ESP_LOGE("c3_acl_ctrl_lease",
-                    "batch watchdog timeout planned=%02x st=%u/%u/%u/%u/%u/%u rx_fault=%u arb=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 " q=%06" PRIx32,
+                    "batch watchdog timeout planned=%02x st=%u/%u/%u/%u/%u/%u rx_fault=%u arb=%08" PRIx32 "/%08" PRIx32 "/%08" PRIx32 " q=%06" PRIx32 " et=%04x/%04x/%04x err=%08" PRIx32 " tg=%08" PRIx32,
                     planned,atomic_load(&states[0]),atomic_load(&states[1]),atomic_load(&states[2]),
                     atomic_load(&states[3]),atomic_load(&states[4]),atomic_load(&states[5]),
                     c3_acl_controller_rx_faulted(),
                     *(volatile uint32_t *)(sch_arb_env+0u),*(volatile uint32_t *)(sch_arb_env+8u),
-                    *(volatile uint32_t *)(sch_arb_env+12u),queue_word());
+                    *(volatile uint32_t *)(sch_arb_env+12u),qw,
+                    (unsigned)et0,(unsigned)et1,(unsigned)et2,
+                    *(volatile uint32_t *)0x60031060u,*(volatile uint32_t *)0x600310e0u);
                 atomic_store_explicit(&fault,true,memory_order_release);
                 c3_acl_controller_stream_finish(false);
             }
@@ -1112,7 +1193,11 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
 #endif
         ) {
 #if C3_CIS_RE_STANDALONE_STREAM
-            bool backing_ok=c3_coex_backing_rearm_standalone();
+            bool backing_ok=
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+                c3_acl_controller_rx_f3_et_active() ? true :
+#endif
+                c3_coex_backing_rearm_standalone();
             bool rearmed=backing_ok && c3_acl_controller_rx_rearm();
 #elif C3_CIS_RE_ACL_CONTROLLER_STREAM
             bool rearmed=c3_coex_backing_rearm(handle) && c3_acl_controller_rx_rearm();
@@ -1185,6 +1270,9 @@ void c3_acl_controller_noop_owner_poll(uint16_t handle)
         restored=c3_acl_controller_rx_cleanup();
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        c3_acl_controller_rx_f3_et_restore_cs();
+#endif
         restored=restored && c3_coex_backing_stage_standalone(true);
 #else
         restored=restored && c3_coex_backing_stage(handle,true);

@@ -64,9 +64,9 @@ Unencrypted LE 2M packet airtime: `4 × (11 + N) µs` (`2 B` preamble + `4 B` AA
   - **Limitations:** On `NSE = 3`, at least one BIS loses `c0` (requires relaxing `too_late_for_start`'s `20000 hus` gate in `controller_stream_audio.c:267`) and loses 1–2 recovery copies. On **`NSE = 2`** (`[B1c0, B2c0, B1c1, B2c1]`), striding can only visit `[B1c0, B2c1]` — **zero RF recovery** for either BIS (missing `B1c0` and retrying `B1c1` forces dropping `B2` for that interval).
 - **Multi-CS Upfront HW `ET` Queuing (`c3_activity_guard_acquire_standalone_slots` + `r_sch_prog_push`):**
   - `c3_activity_guard_acquire_standalone_slots()` (`c3_activity_guard.c:165–221`) already supports up to 7 free activity IDs, and `r_sch_prog_push` (`0x40030df6`) queues up to 14 `ET` entries (`EM 0x0000..0x00FF`).
-  - **Still unlikely to clear true `150 µs` `T_MSS` reliably on RW-BLE 5.0:**
-    1. `r_sch_prog_push` (`0x40030e1a..0x40030e5c`) enforces distinct coarse `625 µs` timestamps between consecutive `ET` entries (`ET[i-1].RAWSTP != ET[i].RAWSTP`), which fails for `Max_PDU = 80 B` (`bis_spacing = 514 µs < 625 µs`).
-    2. `FORMAT=29` RX shutdown (`~30 µs`) + RFPLL hop/settle (`~80–110 µs`) + RX drift pre-start (`~50–100 µs`) totals `~160–240 µs > 150 µs`. Upfront multi-CS `ET` queuing could lower the `Max_PDU` floor from `225 B` to `~150–160 B`, but not to true `150 µs` `T_MSS`.
+  - **Previously thought infeasible — OVERTURNED & CONFIRMED GO via `FORMAT=3` + scoped `TIMGENCNTL` (see §4):**
+    1. `r_sch_prog_push` (`0x40030e1a..0x40030e5c`) enforces distinct **`312.5 µs` (`625 hus`) half-slot** `RAWSTP` timestamps (not `625 µs`), so both `120 B` (`674 µs = 2.16` HS) and `80 B` (`514 µs = 1.64` HS) satisfy distinct `RAWSTP` cleanly.
+    2. Using `FORMAT=3` (Slave ACL) with `cs[12] = 0x4000` (`LAST_EMPTY`), `cs[16] = 1`, `cs[20] = expected_wire_bytes()`, scoped `TIMGENCNTL (0x600310e0) = 0x010e00f0` (`PREFETCH = 240 hus = 120 µs`, `PREFETCHABORT = 270 hus = 135 µs`), `+16 hus` (`+8 µs`) `ET` shift, and a dummy tail `ET[n]` achieves **true `T_MSS = 150 µs` (`bis_spacing = 674 µs`) with `TOTAL_TX = 0` and 3-copy recovery on both BIS channels**!
 
 ---
 
@@ -93,3 +93,30 @@ Unencrypted LE 2M packet airtime: `4 × (11 + N) µs` (`2 B` preamble + `4 B` AA
 - **Live re-verification (`examples/bis_player`, ELF SHA-256 `4d2567c57f8c6a7d6006406a8cd694adfc568173ea5d82d964254857158db5c6`):**
   - **Temporary `Max_PDU = 120U` OTA:** `BIG_sync=3894us pres=10000us`, `bis_i2s: presentation_start target=778996 before=778998 after=780280 skip=0`, `frames=3001 PLC=0/36 dPLC=0/5 stale=0 future=0 drop=0 err=0 avg_dec=2210 max_dec=6174 ph=1385(1293..1763) fw=591`, `hw_u=0 sw_u=0`, `RMT_REC b0=3003/2979/23/1/0/1 b1=0/0/0/0/0/0 chain_late=0`. Deadlock completely resolved (`BIS2` still runs single-slot `c2` with zero recovery copies due to the `422 µs` single-CS floor).
   - **Restored `Max_PDU = 225U` baseline:** `BIG_sync=6414us pres=10000us`, `bis_i2s: presentation_start target=716790 before=716793 after=716851 skip=0`, `frames=3000 PLC=0/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=2614 max_dec=4318 ph=109(52..139) fw=606`, `hw_u=0 sw_u=0`, `RMT_REC b0=3001/2999/2/0/0/0 b1=3001/2988/13/0/0/0 chain_late=0`.
+
+---
+
+## 4. Confirmed Silicon Solution: `FORMAT=3` Upfront Multi-CS `ET` Queuing + Scoped `TIMGENCNTL` (`Max_PDU == SDU = 120 B`, `T_MSS = 150 µs`) (2026-12-30)
+
+### 4.1 Hardware Findings (ESP32-C3 rev v0.4)
+- **`TIMGENCNTL (0x600310e0)` units & hard limits (CONFIRMED):**
+  - Default `0x0190012c` (`[8:0] PREFETCH = 300 hus = 150 µs`, `[25:16] PREFETCHABORT = 400 hus = 200 µs`).
+  - `PREFETCH` must stay `> 200 hus` (`RADIOPWRUPDN1.RXPWRUP1 = 100 µs`); setting `PREFETCH = 180 hus` triggered `FSMERR:0000000a` (`BLE assert rwble.c 513`). Lowering `RXPWRUP1` (`0x60031084`) from `100 µs` to `80 µs` lost RX sync (`d1=0x0081`).
+  - Minimum HW gap from `ET[k]` `PREFETCHABORT` to `ET[k+1]` `RW_RX_ON` rising edge is **`51.0 µs`** (measured via `GPIO_PIN_RW_RX_ON` / `RW_TX_ON` edge profiler at 160 MHz).
+  - Setting `TIMGENCNTL = 0x010e00f0` (`PREFETCH = 240 hus = 120 µs`, `PREFETCHABORT = 270 hus = 135 µs`) with `ET` targets shifted **`+16 hus` (`+8 µs`)** relative to nominal packet start `sh` (while `phase_clock` still tracks unshifted `sh` for zero-phase I2S lock) fires `PREFETCHABORT` at **`sh + 674 + 8 - 135 = sh + 547 µs`**:
+    - **`+18 µs` past `120 B` demodulator EOF** (`524 µs` air + `~5 µs` flush; the earlier `PREFETCHABORT = 290` / shift `0` setting aborted at `529 µs` and tripped `d1 = 0x00a8` `RXCRCERR` on `+2 hus` clock quantization steps).
+    - **`16.4 µs` before `RW_TX_ON`** (`524 + 39.4 = 563.4 µs`), plus a dummy tail `FORMAT=3` `ET[n]` (`rxwinsz = 25 µs`, bogus AA) at `last_sh + 674 + 8 µs` silences the last slot's `T_IFS` TX (`TOTAL_TX = 0` verified across 600/600 slots on GPIO 5).
+    - **`cs[20] = expected_wire_bytes()`** (`120 B`, not `251 B`) prevents a bit-flipped received header length byte from holding the receiver open past `524 µs`.
+
+### 4.2 Production Live OTA Receipts (`examples/bis_player` vs. nRF52840 `Max_PDU == SDU = 120 B`)
+- **Broadcaster:** nRF52840 SoftDevice `BIG_MAX_SDU = BIG_MAX_PDU = 120U`, `120 B` LC3 48 kHz / 10 ms stereo, Interleaved `0x01`, `bis_spacing = 674 µs`, `sub_interval = 1348 µs`, `BIG_sync = 3894 µs`, `pres_delay = 10000 µs` (`6.11 ms` free gap per 10 ms interval!).
+- **Standalone bench probe (`c3_f3_bis_probe` V4, 100 events / 600 slots):** `SLOTS CRC_OK = 598/600 (99.67%)`, `per_slot = [99, 99, 100, 100, 100, 100]`, `AUDIO FRAMES = BIS1: 100/100, BIS2: 100/100`, `TOTAL_TX = 0`, `ERR_EVS = 0`.
+- **Production `examples/bis_player` idle 30 s soak (`Max_PDU = 120 B`):**
+  - `standalone acquired slots=7 stage_ok=1 rx_enabled=1`
+  - `FORMAT=3 multi-CS upfront ET mode active: bis_sp=674us sub=1348us wire=120B slots=6+1`
+  - `bis_i2s: presentation_start target=786143 before=786145 after=786146 skip=0` (`1 µs` launch)
+  - `frames=3000 PLC=0/0 dPLC=0/0 stale=0 future=0 drop=0 err=0 avg_dec=3544 max_dec=5541 ph=0(-10..78) fw=1213`
+  - `RMT_REC b0=st/c1/c2/c3/m/late=3000/2966/34/0/0/0 b1=3000/2960/40/0/0/0 chain_late=0`
+- **Production `examples/bis_player` extended 150 s soak incl. 60 s live macOS BLE console (`itvl=59`, `phy=2/2`, `dle=80/680/251/2120`):**
+  - `ACL connected` + 60 s BLE console: `astreak` delta `+0` post-connect (`9 -> 9`), `fault=0/0`, `plate=0`, `ov=0/0`, `hw_u=0`, `restarts=0`, `frames=6001 PLC=3/3 dPLC=0/0` (1 connect-window drop + 2 single-channel RF blips; `0` drops over final 32.5 s connected).
+  - Continued to `t = 152 s`: `frames=15001 PLC=3/3 dPLC=0/0 stale=0 future=0 drop=0 err=0 ph=0`, `RMT_REC b0=15028/14882/144/0/2/0 b1=15028/14889/137/0/2/0 chain_late=0` (**11,171 consecutive zero-PLC stereo frames / 112 s spotless**).

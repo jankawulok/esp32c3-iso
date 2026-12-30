@@ -1279,7 +1279,9 @@ static bool RT_IRAM rt_prog_push_body(void *descriptor)
     retained[prod][0] = (uint32_t)p_fam;
     NODE_COARSE(saved) = desc[1];
     NODE_FINE(saved) = desc[2];
-    NODE_DUR(saved) = desc[3] > NODE_DUR(node) ? desc[3] : NODE_DUR(node);
+    NODE_DUR(saved) = (is_bis && bis_programs)
+        ? (desc[3] < 1500u ? 1500u : desc[3])
+        : (desc[3] > NODE_DUR(node) ? desc[3] : NODE_DUR(node));
     NODE_PRIO(saved) = NODE_PRIO(node);
     retained_mask |= 1u << prod;
     if (is_bis) {

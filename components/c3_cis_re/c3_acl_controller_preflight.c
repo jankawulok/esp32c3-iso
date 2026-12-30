@@ -326,9 +326,33 @@ static void stream_poll(void)
     bool selected=ok && stream_request.bis>=1u && stream_request.bis<=2u && stream_request.copy<3u;
     if(selected)atomic_fetch_add(&request_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
     if(++stream_generation==0u)++stream_generation;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    unsigned f3_et_pairs=0u;
+#endif
     if(ok) {
         const uint32_t min_lead=3000u;
         bool admit=false,used_primary_only=false;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        if(stream_request.copy==0u && c3_acl_controller_rx_f3_et_eligible(&stream_request)) {
+            c3_iso_sched_request_t f3_req={0};
+            for(unsigned p=3u;p>=1u && !admit;--p) {
+                if(c3_acl_controller_rx_f3_et_batch(&stream_request,p,&f3_req) &&
+                   standalone_load_and_fit(now,&f3_req,1u,has_cutoff,cutoff,min_lead)) {
+                    admit=true;
+                    f3_et_pairs=p;
+                }
+            }
+            for(unsigned p=3u;p>=1u && !admit;--p) {
+                if(c3_acl_controller_rx_f3_et_batch(&stream_request,p,&f3_req) &&
+                   standalone_try_defer_fit(now,has_cutoff,&f3_req,1u,min_lead,
+                       &defer_cached,&defer_valid,&defer_has_cutoff,&defer_cutoff,&used_acl_defer)) {
+                    admit=true;
+                    f3_et_pairs=p;
+                }
+            }
+            goto f3_et_done;
+        }
+#endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
         if(stream_request.copy==0u) {
             unsigned rec_count=0u;
@@ -478,6 +502,9 @@ static void stream_poll(void)
             if(admit && stream_request.bis==1u)used_primary_only=true;
 #endif
         }
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+f3_et_done:
+#endif
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
         if(used_primary_only)atomic_fetch_add(&isr_chain_primary_only,1u);
 #else
@@ -498,6 +525,11 @@ static void stream_poll(void)
     if(ok) {
         if(selected)atomic_fetch_add(&fit_by_bis_copy[stream_request.bis-1u][stream_request.copy],1u);
         atomic_fetch_add(&stream_fits,1u);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        if(f3_et_pairs>0u) {
+            c3_acl_controller_noop_try_standalone_f3_et(&stream_model,f3_et_pairs,used_acl_defer);
+        } else
+#endif
         c3_acl_controller_noop_try_standalone(&stream_model,used_acl_defer);
     }
 }

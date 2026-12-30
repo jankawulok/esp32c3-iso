@@ -167,6 +167,42 @@ static DRAM_ATTR uint8_t rmt_rec_ilv_cancel_bis;
 static DRAM_ATTR unsigned rmt_rec_multi_count[2];
 static DRAM_ATTR uintptr_t rmt_rec_deferred;
 static DRAM_ATTR uint8_t rmt_rec_deferred_copy;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED
+#define F3_ET_TOKEN_BASE     0x53f300u
+#define F3_ET_END_TICKET     0x80u
+#define F3_ET_TIMGEN_ADDR    0x600310e0u
+/* Verified on ESP32-C3 v0.4: PREFETCH=240 hus (120us), PREFETCHABORT=270 hus (135us),
+ * ET start shifted +16 hus (+8us) relative to nominal packet start sh.
+ * On T_MSS=150us (e.g. 120B @ 674us spacing, 524us air + ~5us demod EOF, RW_TX_ON @ +563.4us):
+ * ET[k+1] preempts ET[k] at sh + 674 + 8 - 135 = sh + 547us (+18us past demod EOF, 16.4us
+ * before RW_TX_ON so TX=0), while phase_clock tracks unshifted sh for zero-phase I2S lock. */
+#define F3_ET_TIMGEN_TIGHT   ((270u << 16) | 240u)
+#define F3_ET_SHIFT_HUS      16u
+#define F3_ET_PRE_LEAD_HUS   200u
+typedef struct {
+    uint32_t coarse, fine;
+    uint32_t ref_coarse, ref_fine;
+    uint32_t aa, crc_init;
+    uint16_t rxwinsz;
+    uint8_t ch, act_id, bis_idx, copy_idx;
+} f3_et_slot_cfg_t;
+static DRAM_ATTR struct {
+    uint8_t slot_ids[7];
+    uint8_t slot_count;
+    bool cs_saved_valid;
+    uint16_t cs_saved[7][45];
+    volatile uint16_t *cs_ptr[7];
+    f3_et_slot_cfg_t slots[7];
+    uint32_t prog[7][8];
+    uintptr_t node;
+    uint32_t token_base, seq, saved_timgen, removal;
+    uint8_t total, real_count, done_count, pushing_idx;
+    bool bound, active, all_eof, retired;
+    bool slot_done[7];
+    bool bis_good[2];
+    bool logged_mode;
+} f3_et;
+#endif
 #endif
 extern uintptr_t *r_plf_funcs_p;
 extern uint8_t *p_lld_env;
@@ -673,6 +709,9 @@ bool c3_acl_controller_rx_pair_tail(const c3_iso_sched_request_t *first,c3_iso_s
 bool c3_acl_controller_rx_bind(uint16_t handle,const c3_iso_sched_request_t *request,bool has_tail)
 {
     (void)has_tail;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    f3_et.bound=false;
+#endif
     if(!request || !c3_acl_controller_rx_source_ready())return false;
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
     if(!shifted_source(&controller_plan,request->bis))return false;
@@ -974,6 +1013,9 @@ bool c3_acl_controller_rx_rmt_recovery_batch(const c3_iso_sched_request_t *first
 bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
     const c3_iso_sched_entry_t *entries,unsigned count)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED
+    f3_et.bound=false;
+#endif
     for(unsigned bi=0u;bi<2u;++bi) {
         rmt_rec_multi_count[bi]=0u;
         rmt_rec_plan[bi].valid=false;
@@ -1089,6 +1131,413 @@ bool c3_acl_controller_rx_bind_rmt_recovery(uint16_t handle,
 #endif
     return true;
 }
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED
+static uint32_t word(const uint8_t *p,unsigned n);
+static void f3_et_frame(uintptr_t coarse, uintptr_t token, uintptr_t status);
+
+void c3_acl_controller_rx_set_f3_et_slots(const uint8_t slots[7], unsigned count)
+{
+    portENTER_CRITICAL(&mux);
+    f3_et.slot_count = 0u;
+    f3_et.cs_saved_valid = false;
+    if (slots && count >= 7u) {
+        for (unsigned i = 0u; i < 7u; ++i) f3_et.slot_ids[i] = slots[i];
+        f3_et.slot_count = 7u;
+    }
+    portEXIT_CRITICAL(&mux);
+}
+
+bool IRAM_ATTR c3_acl_controller_rx_f3_et_active(void)
+{
+    return f3_et.active;
+}
+
+void IRAM_ATTR c3_acl_controller_rx_f3_et_unbind(void)
+{
+    if (!f3_et.active) f3_et.bound = false;
+}
+
+void c3_acl_controller_rx_f3_et_restore_cs(void)
+{
+    if (!f3_et.cs_saved_valid) return;
+    portENTER_CRITICAL(&mux);
+    if (f3_et.cs_saved_valid && !f3_et.active) {
+        for (unsigned i = 0u; i < 7u; ++i) {
+            volatile uint16_t *cs = f3_et.cs_ptr[i];
+            if (!cs) continue;
+            for (unsigned k = 0u; k < 45u; ++k) cs[k] = f3_et.cs_saved[i][k];
+        }
+        f3_et.cs_saved_valid = false;
+    }
+    portEXIT_CRITICAL(&mux);
+}
+
+bool c3_acl_controller_rx_f3_et_eligible(const c3_iso_sched_request_t *first)
+{
+    if (!first || f3_et.slot_count < 7u || first->token != 1u || first->copy != 0u ||
+        first->bis != 1u || source_bis_count != 2u || !c3_acl_controller_rx_source_ready() ||
+        source_info.num_bis != 2u || source_info.nse != 3u) {
+        return false;
+    }
+    if (is_interleaved_dual()) {
+        return source_info.bis_spacing_us > 0u && source_info.bis_spacing_us < 950u;
+    }
+    return source_info.sub_interval_us > 0u && source_info.sub_interval_us < 950u;
+}
+
+bool c3_acl_controller_rx_f3_et_batch(const c3_iso_sched_request_t *first, unsigned pairs,
+    c3_iso_sched_request_t *out_req)
+{
+    if (!out_req || pairs < 1u || pairs > 3u || !c3_acl_controller_rx_f3_et_eligible(first)) {
+        return false;
+    }
+    c3_bis_plan_t p1, p2;
+    if (!shifted_source(&p1, 1u) || !shifted_source(&p2, 2u)) return false;
+    uint64_t pkt0 = (first->start_hus + C3_BIS_RX_PRE_START_HUS) % C3_BT_CLOCK_WRAP_HUS;
+    if (!c3_bis_plan_advance_remaining(&p1, &source_info, pkt0, 0u, false, 0u) ||
+        !c3_bis_plan_advance_remaining(&p2, &source_info, pkt0, 0u, false, 0u) ||
+        p1.count < pairs || p2.count < pairs ||
+        p1.payload_count != first->payload_count || p2.payload_count != first->payload_count ||
+        (have_previous[1] && previous_payload[1] == p2.payload_count) ||
+        p1.start_hus[0] != pkt0) {
+        return false;
+    }
+    uint64_t last_start = p2.start_hus[pairs - 1u];
+    uint64_t span_hus = (last_start + C3_BT_CLOCK_WRAP_HUS - pkt0) % C3_BT_CLOCK_WRAP_HUS;
+    uint32_t pkt_air_us = 4u * (11u + expected_wire_bytes());
+    uint32_t tail_off_us = pkt_air_us + 150u;
+    uint32_t tail_win_us = 250u;
+    uint64_t dur_hus = span_hus + F3_ET_PRE_LEAD_HUS + 2u * (uint64_t)(tail_off_us + tail_win_us);
+    if (dur_hus < 625u || dur_hus > 19000u) return false;
+    *out_req = (c3_iso_sched_request_t){
+        .start_hus = (pkt0 + C3_BT_CLOCK_WRAP_HUS - F3_ET_PRE_LEAD_HUS) % C3_BT_CLOCK_WRAP_HUS,
+        .duration_hus = (uint32_t)dur_hus,
+        .payload_count = p1.payload_count,
+        .token = 1u,
+        .bis = 1u,
+        .copy = 0u,
+    };
+    return true;
+}
+
+bool c3_acl_controller_rx_bind_f3_et(const c3_iso_sched_request_t *req, unsigned pairs)
+{
+    if (!req || pairs < 1u || pairs > 3u || f3_et.slot_count < 7u || f3_et.active ||
+        !c3_acl_controller_rx_source_ready()) {
+        return false;
+    }
+    c3_bis_plan_t p1, p2;
+    if (!shifted_source(&p1, 1u) || !shifted_source(&p2, 2u)) return false;
+    controller_applied = phase_clock.correction_hus;
+    uint64_t pkt0 = (req->start_hus + F3_ET_PRE_LEAD_HUS) % C3_BT_CLOCK_WRAP_HUS;
+    if (!c3_bis_plan_advance_remaining(&p1, &source_info, pkt0, 0u, false, 0u) ||
+        !c3_bis_plan_advance_remaining(&p2, &source_info, pkt0, 0u, false, 0u) ||
+        p1.count < pairs || p2.count < pairs ||
+        p1.payload_count != req->payload_count || p2.payload_count != req->payload_count ||
+        p1.start_hus[0] != pkt0) {
+        return false;
+    }
+    if (!f3_et.cs_saved_valid) {
+        uintptr_t mapper = r_plf_funcs_p ? r_plf_funcs_p[47] : 0u;
+        if (!mapper) return false;
+        for (unsigned i = 0u; i < 7u; ++i) {
+            uintptr_t addr = call1(mapper, (uintptr_t)(0x0400u + 90u * (unsigned)f3_et.slot_ids[i]));
+            if (addr < 0x3fc80000u || addr > 0x3fce0000u - 90u || (addr & 1u)) return false;
+            f3_et.cs_ptr[i] = (volatile uint16_t *)addr;
+            for (unsigned k = 0u; k < 45u; ++k) f3_et.cs_saved[i][k] = f3_et.cs_ptr[i][k];
+        }
+        f3_et.cs_saved_valid = true;
+    }
+    /* Clear legacy RMT/chain state so only f3_et runs. */
+    for (unsigned bi = 0u; bi < 2u; ++bi) {
+        rmt_rec_multi_count[bi] = 0u;
+        rmt_rec_plan[bi].valid = false;
+        rmt_rec_state[bi].active = rmt_rec_state[bi].recovered = rmt_rec_state[bi].finished = false;
+    }
+    rmt_rec_ilv = (c3_rmt_ilv_state_t){0};
+    rmt_rec_ilv_cancel_pending = false;
+    rmt_rec_deferred = 0u;
+    rmt_rec_deferred_copy = 0u;
+#if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
+    isr_chain_rearm.ready = false;
+    isr_chain_active = isr_chain_first_retired = isr_chain_second_skipped_late = false;
+    isr_chain_deferred = 0u;
+#endif
+    clear_rx_record(0u);
+    clear_rx_record(1u);
+    event_storage_index = 0u;
+    event_storage[0].plan = p1;
+    event_storage[0].selected_copy = 0u;
+    event_storage[0].selected_channel = p1.channel[0];
+    event_storage[1].plan = p2;
+    event_storage[1].selected_copy = 0u;
+    event_storage[1].selected_channel = p2.channel[0];
+
+    bool ilv = is_interleaved_dual();
+    uint16_t win_first = phase_clock.initialized ? 55u : 250u;
+    uint16_t win_next = phase_clock.initialized ? 55u : 150u;
+    unsigned n = 0u;
+    /* Slot IDs: slot_ids[1..6] = {2..7} for BIS slots 0..5, slot_ids[0] = 8 for dummy tail. */
+    if (ilv) {
+        for (unsigned k = 0u; k < pairs; ++k) {
+            const c3_bis_plan_t *bp[2] = {&p1, &p2};
+            for (unsigned bi = 0u; bi < 2u; ++bi) {
+                uint64_t sh = bp[bi]->start_hus[k];
+                uint64_t et_sh = (sh + F3_ET_SHIFT_HUS) % C3_BT_CLOCK_WRAP_HUS;
+                uint64_t ref = (sh + C3_BT_CLOCK_WRAP_HUS - C3_BIS_RX_PRE_START_HUS) % C3_BT_CLOCK_WRAP_HUS;
+                f3_et.slots[n] = (f3_et_slot_cfg_t){
+                    .coarse = (uint32_t)((et_sh / 625u) & 0x0fffffffu),
+                    .fine = (uint32_t)(et_sh % 625u),
+                    .ref_coarse = (uint32_t)((ref / 625u) & 0x0fffffffu),
+                    .ref_fine = (uint32_t)(ref % 625u),
+                    .aa = bp[bi]->access_address,
+                    .crc_init = bp[bi]->crc_init,
+                    .rxwinsz = (n == 0u) ? win_first : win_next,
+                    .ch = bp[bi]->channel[k],
+                    .act_id = f3_et.slot_ids[1u + n],
+                    .bis_idx = (uint8_t)bi,
+                    .copy_idx = (uint8_t)k,
+                };
+                ++n;
+            }
+        }
+    } else {
+        const c3_bis_plan_t *bp[2] = {&p1, &p2};
+        for (unsigned bi = 0u; bi < 2u; ++bi) {
+            for (unsigned k = 0u; k < pairs; ++k) {
+                uint64_t sh = bp[bi]->start_hus[k];
+                uint64_t et_sh = (sh + F3_ET_SHIFT_HUS) % C3_BT_CLOCK_WRAP_HUS;
+                uint64_t ref = (sh + C3_BT_CLOCK_WRAP_HUS - C3_BIS_RX_PRE_START_HUS) % C3_BT_CLOCK_WRAP_HUS;
+                f3_et.slots[n] = (f3_et_slot_cfg_t){
+                    .coarse = (uint32_t)((et_sh / 625u) & 0x0fffffffu),
+                    .fine = (uint32_t)(et_sh % 625u),
+                    .ref_coarse = (uint32_t)((ref / 625u) & 0x0fffffffu),
+                    .ref_fine = (uint32_t)(ref % 625u),
+                    .aa = bp[bi]->access_address,
+                    .crc_init = bp[bi]->crc_init,
+                    .rxwinsz = (n == 0u) ? win_first : win_next,
+                    .ch = bp[bi]->channel[k],
+                    .act_id = f3_et.slot_ids[1u + n],
+                    .bis_idx = (uint8_t)bi,
+                    .copy_idx = (uint8_t)k,
+                };
+                ++n;
+            }
+        }
+    }
+    uint32_t tail_off_us = 4u * (11u + expected_wire_bytes()) + 150u;
+    uint64_t last_sh = p2.start_hus[pairs - 1u];
+    uint64_t tail_sh = (last_sh + 2u * (uint64_t)tail_off_us + F3_ET_SHIFT_HUS) % C3_BT_CLOCK_WRAP_HUS;
+    f3_et.slots[n] = (f3_et_slot_cfg_t){
+        .coarse = (uint32_t)((tail_sh / 625u) & 0x0fffffffu),
+        .fine = (uint32_t)(tail_sh % 625u),
+        .aa = 0x12345678u,
+        .crc_init = 0x555555u,
+        .rxwinsz = 25u,
+        .ch = (uint8_t)((f3_et.slots[n - 1u].ch + 5u) % 37u),
+        .act_id = f3_et.slot_ids[0],
+        .bis_idx = 0xffu,
+        .copy_idx = 0xffu,
+    };
+    f3_et.real_count = (uint8_t)n;
+    f3_et.total = (uint8_t)(n + 1u);
+    f3_et.seq = (f3_et.seq + 1u) & 0x1ffffu;
+    f3_et.token_base = F3_ET_TOKEN_BASE + (f3_et.seq << 3);
+    for (unsigned i = 0u; i < f3_et.total; ++i) {
+        for (unsigned w = 0u; w < 8u; ++w) f3_et.prog[i][w] = 0u;
+        f3_et.prog[i][0] = (uint32_t)(uintptr_t)f3_et_frame;
+        f3_et.prog[i][1] = f3_et.slots[i].coarse;
+        f3_et.prog[i][2] = f3_et.slots[i].fine;
+        f3_et.prog[i][3] = 200u;
+        f3_et.prog[i][4] = f3_et.token_base + i;
+        uint8_t *pb = (uint8_t *)f3_et.prog[i];
+        pb[20] = 5u;
+        pb[23] = 15u;
+        pb[24] = f3_et.slots[i].act_id;
+        pb[26] = 1u;
+    }
+    f3_et.bound = true;
+    if (!f3_et.logged_mode) {
+        f3_et.logged_mode = true;
+        ESP_LOGW("c3_acl_ctrl_rx",
+            "FORMAT=3 multi-CS upfront ET mode active: bis_sp=%" PRIu32 "us sub=%" PRIu32 "us wire=%uB slots=%u+1",
+            source_info.bis_spacing_us, source_info.sub_interval_us, expected_wire_bytes(), n);
+    }
+    return true;
+}
+
+static bool IRAM_ATTR f3_et_drain_rx(unsigned idx, bool want_copy)
+{
+    uint8_t act_id = f3_et.slots[idx].act_id;
+    unsigned bi = f3_et.slots[idx].bis_idx;
+    unsigned wire = expected_wire_bytes();
+    for (unsigned n = 0u; n < 10u; ++n) {
+        if (!__real_r_lld_rxdesc_check_hack(act_id)) return true;
+        uintptr_t env = (uintptr_t)p_lld_env;
+        if (env < 0x3fc80000u || env > 0x3fce0000u - 217u) return false;
+        unsigned cursor = *(volatile uint8_t *)(env + 216u);
+        if (cursor >= 10u) return false;
+        uintptr_t base = call1(r_plf_funcs_p[47], 0x1000u);
+        if (base < 0x3fc80000u || base > 0x3fce0000u - 200u) return false;
+        volatile uint16_t *d = (volatile uint16_t *)(base + 20u * cursor);
+        if ((d[6] >> 11) != act_id) return false;
+        if (want_copy && bi < 2u && !f3_et.bis_good[bi]) {
+            rx_event_record_t *rec = &event_storage[bi];
+            ++rec->packets;
+            unsigned len = d[2] >> 8;
+            if (!(d[1] & 15u) && len == wire && len <= sizeof(rec->data)) {
+                uintptr_t p = call1(r_plf_funcs_p[47], d[9]);
+                if (p < 0x3fc80000u || p > 0x3fce0000u - len) return false;
+                for (unsigned i = 0u; i < 10u; ++i) rec->words[i] = d[i];
+                for (unsigned i = 0u; i < len; ++i) rec->data[i] = ((volatile uint8_t *)p)[i];
+                rec->copied = len;
+                rec->bad = 0u;
+                rec->selected_copy = f3_et.slots[idx].copy_idx;
+                rec->selected_channel = f3_et.slots[idx].ch;
+                rec->descriptor[1] = f3_et.slots[idx].ref_coarse;
+                rec->descriptor[2] = f3_et.slots[idx].ref_fine;
+                f3_et.bis_good[bi] = true;
+            } else {
+                ++rec->bad;
+            }
+        }
+#if C3_CIS_RE_LEAN_BUILD
+        __asm__ volatile("call r_lld_rxdesc_free":::
+            "ra","a0","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+#else
+        __asm__ volatile("call __real_r_lld_rxdesc_free":::
+            "ra","a0","a1","a2","a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","memory");
+#endif
+    }
+    return false;
+}
+
+static void IRAM_ATTR f3_et_frame(uintptr_t coarse, uintptr_t token, uintptr_t status)
+{
+    (void)coarse;
+    if (status == 2u || status == 3u) return;
+    portENTER_CRITICAL_SAFE(&mux);
+    unsigned idx = (unsigned)(token & 7u);
+    if (!f3_et.active || (token & ~7u) != f3_et.token_base || idx >= f3_et.total ||
+        f3_et.slot_done[idx] || (status > 1u && status != 4u)) {
+        atomic_store(&fault, true);
+        portEXIT_CRITICAL_SAFE(&mux);
+        return;
+    }
+    if (status <= 1u) {
+        bool is_real = (idx < f3_et.real_count);
+        if (!f3_et_drain_rx(idx, is_real)) {
+            atomic_store(&fault, true);
+        }
+    }
+    f3_et.slot_done[idx] = true;
+    ++f3_et.done_count;
+    if (f3_et.done_count == f3_et.total) {
+        *(volatile uint32_t *)F3_ET_TIMGEN_ADDR = f3_et.saved_timgen;
+        for (unsigned bi = 0u; bi < 2u; ++bi) {
+            ++rmt_rec_state[bi].started;
+            if (f3_et.bis_good[bi]) {
+                uint8_t c = event_storage[bi].selected_copy;
+                if (c == 0u) ++rmt_rec_state[bi].copy1_good;
+                else if (c == 1u) ++rmt_rec_state[bi].copy2_recovered;
+                else ++rmt_rec_state[bi].copy3_recovered;
+            } else {
+                ++rmt_rec_state[bi].all_missed;
+            }
+        }
+#if C3_CIS_RE_RMT_WATCHDOG
+        if (f3_et.bis_good[0] || f3_et.bis_good[1]) c3_rmt_wdog_pet();
+#endif
+        if (word(sch_arb_env, 8) == f3_et.node) {
+            c3_acl_epoch_transition_begin();
+            f3_et.removal = c3_rt_sched_remove(f3_et.node, 1u);
+            c3_acl_epoch_transition_end();
+        } else {
+            f3_et.removal = 0u;
+        }
+        if (f3_et.removal || word(sch_arb_env, 8) == f3_et.node) {
+            atomic_store(&fault, true);
+        }
+        event_storage[0].removal = f3_et.removal;
+        event_storage[1].removal = f3_et.removal;
+        atomic_store_explicit(&event_storage[0].eof, true, memory_order_release);
+        atomic_store_explicit(&event_storage[1].eof, true, memory_order_release);
+        f3_et.all_eof = true;
+        if (status == 4u) {
+            bool clean = !atomic_load(&fault) && !f3_et.removal && word(sch_arb_env, 8) != f3_et.node;
+            atomic_store_explicit(&event_storage[0].retired, clean, memory_order_release);
+            atomic_store_explicit(&event_storage[1].retired, clean, memory_order_release);
+            f3_et.retired = clean;
+            c3_acl_controller_noop_rx_retired(f3_et.node, clean);
+        }
+    }
+    portEXIT_CRITICAL_SAFE(&mux);
+}
+
+static bool IRAM_ATTR f3_et_start_locked(uintptr_t node)
+{
+    if (!f3_et.bound || f3_et.active || !f3_et.cs_saved_valid || !node ||
+        word(sch_arb_env, 8) != node || Q8(258) || Q8(256) != Q8(257)) {
+        return false;
+    }
+    f3_et.saved_timgen = *(volatile uint32_t *)F3_ET_TIMGEN_ADDR;
+    uint32_t tight = (f3_et.saved_timgen & ~((0x3ffu << 16) | 0x1ffu)) | F3_ET_TIMGEN_TIGHT;
+    *(volatile uint32_t *)F3_ET_TIMGEN_ADDR = tight;
+    *(volatile uint32_t *)0x60031000u &= ~(1u << 14);
+    *(volatile uint32_t *)0x600310d0u = 0u;
+
+    f3_et.node = node;
+    f3_et.active = true;
+    f3_et.all_eof = false;
+    f3_et.retired = false;
+    f3_et.done_count = 0u;
+    f3_et.removal = UINT32_MAX;
+    f3_et.bis_good[0] = false;
+    f3_et.bis_good[1] = false;
+    event_storage[0].object = node;
+    event_storage[1].object = node;
+
+    for (unsigned i = 0u; i < f3_et.total; ++i) {
+        f3_et.slot_done[i] = false;
+        unsigned cs_slot_idx = (i < f3_et.real_count) ? (1u + i) : 0u;
+        volatile uint16_t *cs = f3_et.cs_ptr[cs_slot_idx];
+        for (unsigned k = 0u; k < 45u; ++k) cs[k] = 0u;
+        const f3_et_slot_cfg_t *sc = &f3_et.slots[i];
+        cs[0] = 3u; /* FORMAT=3 (Slave ACL) */
+        cs[1] = sc->act_id;
+        cs[2] = 0x0005u; /* 2M TX & RX PHY */
+        cs[6] = (uint16_t)(sc->aa & 0xffffu);
+        cs[7] = (uint16_t)(sc->aa >> 16);
+        cs[8] = (uint16_t)(sc->crc_init & 0xffffu);
+        cs[9] = (uint16_t)((sc->crc_init >> 16) & 0xffu);
+        cs[11] = sc->ch;
+        cs[12] = 0x4000u; /* LAST_EMPTY */
+        cs[13] = sc->rxwinsz;
+        cs[16] = 1u; /* MAXEVTIME=1 */
+        cs[20] = (uint16_t)expected_wire_bytes();
+
+        f3_et.pushing_idx = (uint8_t)i;
+        c3_acl_epoch_transition_begin();
+        bool pushed = c3_rt_sched_prog_push(f3_et.prog[i]);
+        c3_acl_epoch_transition_end();
+        if (!pushed) {
+            f3_et.pushing_idx = 0xffu;
+            if (i == 0u) {
+                *(volatile uint32_t *)F3_ET_TIMGEN_ADDR = f3_et.saved_timgen;
+                f3_et.active = false;
+            } else {
+                f3_et.total = (uint8_t)i;
+            }
+            atomic_store(&fault, true);
+            return false;
+        }
+    }
+    f3_et.pushing_idx = 0xffu;
+    atomic_store_explicit(&event_storage[0].published, true, memory_order_release);
+    atomic_store_explicit(&event_storage[1].published, true, memory_order_release);
+    return true;
+}
+#endif
 #endif
 #endif
 static uint32_t IRAM_ATTR word(const uint8_t *p,unsigned n)
@@ -1590,20 +2039,39 @@ static bool IRAM_ATTR start_locked(uintptr_t node)
 #if C3_CIS_RE_ACL_STREAM_PAIR_REPEAT || C3_CIS_RE_ACL_STREAM_ISR_CHAIN || C3_CIS_RE_RMT_COPY_RECOVERY || C3_CIS_RE_STANDALONE_STREAM
 bool IRAM_ATTR c3_acl_controller_rx_unpublished(void)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(f3_et.active)return false;
+#endif
     if(!timer || RX_CURRENT.object || atomic_load(&RX_CURRENT.published) || atomic_load(&fault) ||
        Q8(258) || Q8(256)!=Q8(257))return false;
-    for(unsigned i=0;i<16u;++i)
-        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)return false;
+    for(unsigned i=0;i<16u;++i) {
+        if(Q8(16u*i+12u)) {
+            uint32_t cb=word(sch_prog_env+16u*i,4);
+            if(cb==(uintptr_t)frame
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+               || cb==(uintptr_t)f3_et_frame
+#endif
+            )return false;
+        }
+    }
     return true;
 }
 #endif
 bool IRAM_ATTR c3_acl_controller_rx_start(uintptr_t node)
 {
-    portENTER_CRITICAL_SAFE(&mux);bool ok=start_locked(node);
+    portENTER_CRITICAL_SAFE(&mux);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    bool ok=f3_et.bound?f3_et_start_locked(node):start_locked(node);
+#else
+    bool ok=start_locked(node);
+#endif
     portEXIT_CRITICAL_SAFE(&mux);return ok;
 }
 unsigned IRAM_ATTR c3_acl_controller_rx_end_before(void)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(f3_et.active)return F3_ET_END_TICKET;
+#endif
     if(!owned())return 0;
     RX_CURRENT.pop_slot=Q8(256);RX_CURRENT.pop_count=Q8(258);RX_CURRENT.pop_producer=Q8(257);
     RX_CURRENT.pop_valid=Q8(RX_CURRENT.pop_slot*16u+12u);
@@ -1622,6 +2090,19 @@ unsigned IRAM_ATTR c3_acl_controller_rx_end_before(void)
 void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
 {
     if(!ticket)return;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(ticket==F3_ET_END_TICKET) {
+        if(!f3_et.active || !f3_et.all_eof)return;
+        bool clean=!atomic_load(&fault) && !f3_et.removal &&
+            Q8(258)==0u && word(sch_arb_env,8)!=f3_et.node;
+        atomic_store_explicit(&event_storage[0].retired,clean,memory_order_release);
+        atomic_store_explicit(&event_storage[1].retired,clean,memory_order_release);
+        f3_et.retired=clean;
+        if(!clean)atomic_store(&fault,true);
+        c3_acl_controller_noop_rx_retired(f3_et.node,clean);
+        return;
+    }
+#endif
     /* The wrapper's receipt belongs to this software record. A record switch
      * before the matching native-pop receipt must fail closed. */
     if(ticket!=event_storage_index+1u){atomic_store(&fault,true);return;}
@@ -1859,11 +2340,22 @@ void IRAM_ATTR c3_acl_controller_rx_end_after(unsigned ticket)
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 bool c3_acl_controller_stream_cancel_idle(void)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(f3_et.active)return false;
+#endif
     if(!timer || RX_CURRENT.object || atomic_load(&RX_CURRENT.published) || atomic_load(&fault))return false;
     portENTER_CRITICAL(&mux);
     bool absent=true;
-    for(unsigned i=0;i<16u && absent;++i)
-        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)absent=false;
+    for(unsigned i=0;i<16u && absent;++i) {
+        if(Q8(16u*i+12u)) {
+            uint32_t cb=word(sch_prog_env+16u*i,4);
+            if(cb==(uintptr_t)frame
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+               || cb==(uintptr_t)f3_et_frame
+#endif
+            )absent=false;
+        }
+    }
     portEXIT_CRITICAL(&mux);
     if(!absent)return false;
     bool clean=gptimer_set_alarm_action(timer,NULL)==ESP_OK && gptimer_stop(timer)==ESP_OK &&
@@ -1885,6 +2377,9 @@ bool c3_acl_controller_stream_cancel_idle(void)
 #endif
 static bool rx_records_retired_ok(void)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(f3_et.active)return f3_et.retired;
+#endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     if(rmt_rec_ilv.active) {
         for(unsigned bi=0u;bi<2u;++bi) {
@@ -2195,6 +2690,14 @@ bool c3_acl_controller_rx_reported(void)
 {
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
     if(!atomic_load_explicit(&logged,memory_order_acquire)) {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+        if(f3_et.active) {
+            if(!f3_et.retired)return false;
+            if(!report_stream_record(0u) || !report_stream_record(1u))return false;
+            atomic_store_explicit(&logged,true,memory_order_release);
+            return true;
+        }
+#endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
         if(rmt_rec_ilv.active) {
             for(unsigned bi=0u;bi<2u;++bi) {
@@ -2315,8 +2818,16 @@ bool c3_acl_controller_rx_node_absent(uintptr_t candidate)
     portENTER_CRITICAL(&mux);
     bool absent=word(sch_arb_env,0)!=candidate && word(sch_arb_env,8)!=candidate &&
         word(sch_arb_env,12)!=candidate;
-    for(unsigned i=0;i<16u && absent;++i)
-        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)absent=false;
+    for(unsigned i=0;i<16u && absent;++i) {
+        if(Q8(16u*i+12u)) {
+            uint32_t cb=word(sch_prog_env+16u*i,4);
+            if(cb==(uintptr_t)frame
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+               || cb==(uintptr_t)f3_et_frame
+#endif
+            )absent=false;
+        }
+    }
     portEXIT_CRITICAL(&mux);return absent;
 }
 #endif
@@ -2325,6 +2836,49 @@ bool c3_acl_controller_rx_rearm(void)
     if(!c3_acl_controller_rx_reported() || !rx_records_retired_ok() ||
        atomic_load(&fault) || !timer || gptimer_set_alarm_action(timer,NULL)!=ESP_OK)return false;
     portENTER_CRITICAL(&mux);
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if(f3_et.active) {
+        bool absent=f3_et.retired && f3_et.all_eof && f3_et.done_count==f3_et.total &&
+            !f3_et.removal && f3_et.node!=0u &&
+            word(sch_arb_env,0)!=f3_et.node && word(sch_arb_env,8)!=f3_et.node &&
+            word(sch_arb_env,12)!=f3_et.node;
+        for(unsigned i=0u;i<16u && absent;++i) {
+            if(Q8(16u*i+12u)) {
+                uint32_t cb=word(sch_prog_env+16u*i,4);
+                if(cb==(uintptr_t)frame || cb==(uintptr_t)f3_et_frame)absent=false;
+            }
+        }
+        bool observed=false;
+        if(absent) {
+            if(f3_et.bis_good[0])observed=observe_phase_for(0u);
+            if(!observed && f3_et.bis_good[1])observed=observe_phase_for(1u);
+            update_clock_ppm_locked();
+            unsigned wire_bytes=expected_wire_bytes();
+            for(unsigned bi=0u;bi<2u;++bi) {
+                if(f3_et.bis_good[bi] &&
+                   event_storage[bi].copied==wire_bytes && !event_storage[bi].bad) {
+                    previous_payload[bi]=event_storage[bi].plan.payload_count;
+                    have_previous[bi]=true;
+                }
+            }
+            next_bis=1u;
+            event_storage_index=0u;
+            ++attempt;
+            clear_rx_record(0u);
+            clear_rx_record(1u);
+            f3_et.bound=false;
+            f3_et.active=false;
+            f3_et.all_eof=false;
+            f3_et.retired=false;
+            f3_et.node=0u;
+            f3_et.done_count=0u;
+            atomic_store_explicit(&logged,false,memory_order_release);
+        } else atomic_store(&fault,true);
+        portEXIT_CRITICAL(&mux);
+        (void)observed;
+        return absent;
+    }
+#endif
 #if C3_CIS_RE_RMT_COPY_RECOVERY
     if(rmt_rec_ilv.active) {
         bool absent=rmt_rec_ilv.started[0] || rmt_rec_ilv.started[1] ||
@@ -2543,7 +3097,14 @@ bool c3_acl_controller_rx_reset_session(void)
             idle=false;
     }
     for(unsigned i=0u;i<16u && idle;++i) {
-        if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)idle=false;
+        if(Q8(16u*i+12u)) {
+            uint32_t cb=word(sch_prog_env+16u*i,4);
+            if(cb==(uintptr_t)frame
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+               || cb==(uintptr_t)f3_et_frame
+#endif
+            )idle=false;
+        }
     }
     if(idle) {
         for(unsigned idx=0u;idx<2u;++idx) {
@@ -2595,6 +3156,10 @@ bool c3_acl_controller_rx_reset_session(void)
         rmt_rec_ilv_cancel_pending=false;
         rmt_rec_ilv_cancel_bis=0u;
         rmt_rec_deferred=0u;rmt_rec_deferred_copy=0u;
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED
+        f3_et.bound=false;f3_et.active=false;f3_et.all_eof=false;f3_et.retired=false;
+        f3_et.node=0u;f3_et.done_count=0u;f3_et.logged_mode=false;
+#endif
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_REPEAT
         phase_clock=(c3_bis_clock_t){0};
@@ -2628,12 +3193,24 @@ bool c3_acl_controller_rx_reset_session(void)
 
 bool IRAM_ATTR c3_acl_controller_rx_prepared_program(uintptr_t node, const void *descriptor)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if (f3_et.active && f3_et.node == node && f3_et.pushing_idx < f3_et.total &&
+        descriptor == f3_et.prog[f3_et.pushing_idx]) {
+        return true;
+    }
+#endif
     return descriptor == program && RX_CURRENT.object == node &&
         !atomic_load_explicit(&RX_CURRENT.published, memory_order_acquire);
 }
 
 bool IRAM_ATTR c3_acl_controller_rx_verify_frame(uint32_t target, uint32_t token)
 {
+#if C3_CIS_RE_STANDALONE_STREAM && C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+    if (f3_et.active && target == (uint32_t)(uintptr_t)f3_et_frame &&
+        (token & ~7u) == f3_et.token_base && (token & 7u) < f3_et.total) {
+        return true;
+    }
+#endif
     return target==(uint32_t)(uintptr_t)frame &&
         atomic_load_explicit(&RX_CURRENT.published,memory_order_acquire) &&
         token==program[4];

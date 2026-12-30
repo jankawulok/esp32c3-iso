@@ -21,6 +21,9 @@ bool c3_acl_controller_stream_reset_for_next(void);
 #endif
 #if C3_CIS_RE_STANDALONE_STREAM
 void c3_acl_controller_noop_try_standalone(const c3_iso_scheduler_t *model, bool allow_acl_defer);
+#if C3_CIS_RE_RT_SCHED && C3_CIS_RE_RMT_COPY_RECOVERY
+void c3_acl_controller_noop_try_standalone_f3_et(const c3_iso_scheduler_t *model, unsigned pairs, bool allow_acl_defer);
+#endif
 bool c3_acl_controller_noop_lease_ready(void);
 void c3_acl_controller_noop_notify_radio_idle_isr(void);
 #endif
