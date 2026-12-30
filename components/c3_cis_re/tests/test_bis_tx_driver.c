@@ -91,7 +91,7 @@ int main(void)
     assert(cs[2] == 0x0005u);
     assert(cs[6] == 0xbed6u && cs[7] == 0x8e89u);
     assert(cs[8] == 0x3c01u && cs[9] == 0x005au);
-    assert(cs[11] == 22u && cs[12] == 3u && cs[13] == 0x0010u && cs[14] == td_off);
+    assert(cs[11] == 22u && cs[12] == 3u && cs[13] == 0x0010u && cs[14] == td_off && cs[16] == 1u);
     c3_bis_tx_build_txdesc(td, 0x3du, 120u, 0x9c00u);
     assert((td[0] & C3_BIS_TX_TXDONE_BIT) == 0u);
     assert(td[1] == (0x3du | (120u << 8)));
@@ -249,6 +249,128 @@ int main(void)
     }
     assert(!c3_bis_tx_engine_next_subevent(&s_eng, &nb, &nbis, &ncopy, &nhs, &nfine, &flipped));
     assert(flipped && s_eng.active_bank == 0u && s_eng.stage_bank == 1u);
+
+    /* 7. Upfront multi-CS ET tight Max_PDU == SDU timing & batch planning. */
+    uint32_t sub_us = 0u, bis_sp_us = 0u;
+    assert(c3_bis_tx_compute_tight_timing(2u, 3u, 120u, 1u, C3_BIS_TX_PACKING_INTERLEAVED,
+                                          &sub_us, &bis_sp_us));
+    assert(bis_sp_us == 674u && sub_us == 1348u);
+    assert(c3_bis_tx_compute_tight_timing(2u, 3u, 120u, 1u, C3_BIS_TX_PACKING_SEQUENTIAL,
+                                          &sub_us, &bis_sp_us));
+    assert(sub_us == 674u && bis_sp_us == 2022u);
+    assert(c3_bis_tx_compute_tight_timing(2u, 3u, 100u, 1u, C3_BIS_TX_PACKING_INTERLEAVED,
+                                          &sub_us, &bis_sp_us));
+    assert(bis_sp_us == 594u && sub_us == 1188u);
+    assert(c3_bis_tx_compute_tight_timing(2u, 3u, 80u, 1u, C3_BIS_TX_PACKING_INTERLEAVED,
+                                          &sub_us, &bis_sp_us));
+    assert(bis_sp_us == 514u && sub_us == 1028u);
+    /* Tiny 16 B 2M packet clamps step to C3_BIS_TX_MIN_STEP_US (314 us > 312.5 us half-slot). */
+    assert(c3_bis_tx_compute_tight_timing(2u, 3u, 16u, 1u, C3_BIS_TX_PACKING_INTERLEAVED,
+                                          &sub_us, &bis_sp_us));
+    assert(bis_sp_us == C3_BIS_TX_MIN_STEP_US && sub_us == 2u * C3_BIS_TX_MIN_STEP_US);
+    assert(!c3_bis_tx_compute_tight_timing(0u, 3u, 120u, 1u, 0u, &sub_us, &bis_sp_us));
+    assert(!c3_bis_tx_compute_tight_timing(2u, 3u, 120u, 1u, 2u, &sub_us, &bis_sp_us));
+
+    /* Duplicate slot_ids rejected by engine init. */
+    c3_bis_tx_config_t bad_slots = p3_cfg;
+    bad_slots.slot_count = 6u;
+    bad_slots.slot_ids[0] = 7u; bad_slots.slot_ids[1] = 7u;
+    bad_slots.slot_ids[2] = 6u; bad_slots.slot_ids[3] = 5u;
+    bad_slots.slot_ids[4] = 4u; bad_slots.slot_ids[5] = 3u;
+    assert(!c3_bis_tx_engine_init(&s_eng, &bad_slots, 3000u, 0u));
+
+    /* Interleaved 120 B 2-BIS x 3-copy upfront batch plan (Max_PDU == SDU). */
+    c3_bis_tx_config_t ilv_cfg = p3_cfg;
+    ilv_cfg.max_pdu = 120u;
+    ilv_cfg.sub_interval_us = 1348u;
+    ilv_cfg.bis_spacing_us = 674u;
+    ilv_cfg.packing = C3_BIS_TX_PACKING_INTERLEAVED;
+    ilv_cfg.slot_count = 6u;
+    const uint8_t slots6[6] = {7u, 8u, 6u, 5u, 4u, 3u};
+    memcpy(ilv_cfg.slot_ids, slots6, sizeof(slots6));
+    assert(c3_bis_tx_engine_init(&s_eng, &ilv_cfg, 0x0ffffffeu, 20u));
+    uint8_t frame120[120];
+    memset(frame120, 0x5au, sizeof(frame120));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 0u, 20u, 20u, 0x0ffffffeu, 0u,
+                                      frame120, 120u, 1u, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 1u, 20u, 20u, 0u, 98u,
+                                      frame120, 120u, 2u, true));
+    c3_bis_tx_batch_plan_t plan;
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 0u, 0x0ffffffeu, 0u, &plan));
+    assert(plan.count == 6u && plan.tight_timgen && plan.min_step_us == 674u);
+    assert(plan.event_dur_hus == 5u * 674u * 2u + c3_bis_tx_airtime_hus(120u, 1u) + 500u);
+    for (unsigned i = 0u; i < 6u; ++i) {
+        assert(plan.slots[i].bis_idx == (i & 1u));
+        assert(plan.slots[i].copy_idx == (i >> 1));
+        assert(plan.slots[i].act_id == slots6[i]);
+        assert(plan.slots[i].txdesc_em_off == c3_bis_tx_txdesc_em_offset(slots6[i]));
+        assert(plan.slots[i].payload_len == 120u);
+        if (i > 0u) {
+            assert(plan.slots[i].coarse_hs != plan.slots[i - 1u].coarse_hs);
+        }
+    }
+
+    /* Sequential 100 B 2-BIS x 3-copy upfront batch plan (594 / 1782 us). */
+    c3_bis_tx_config_t seq_cfg = ilv_cfg;
+    seq_cfg.max_pdu = 100u;
+    seq_cfg.sub_interval_us = 594u;
+    seq_cfg.bis_spacing_us = 1782u;
+    seq_cfg.packing = C3_BIS_TX_PACKING_SEQUENTIAL;
+    assert(c3_bis_tx_engine_init(&s_eng, &seq_cfg, 4000u, 30u));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 1u, 0u, 30u, 30u, 4000u, 0u,
+                                      frame120, 100u, 3u, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 1u, 1u, 30u, 30u, 4005u, 439u,
+                                      frame120, 100u, 4u, true));
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 1u, 4000u, 0u, &plan));
+    assert(plan.count == 6u && plan.tight_timgen && plan.min_step_us == 594u);
+    for (unsigned i = 0u; i < 6u; ++i) {
+        assert(plan.slots[i].bis_idx == (i / 3u));
+        assert(plan.slots[i].copy_idx == (i % 3u));
+    }
+
+    /* Wide spacing (>= 950 us) with large dead air keeps TIMGENCNTL untouched. */
+    c3_bis_tx_config_t wide_cfg = seq_cfg;
+    wide_cfg.sub_interval_us = 1200u;
+    wide_cfg.bis_spacing_us = 3600u;
+    assert(c3_bis_tx_engine_init(&s_eng, &wide_cfg, 5000u, 40u));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 0u, 40u, 40u, 5000u, 0u,
+                                      frame120, 100u, 5u, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 1u, 40u, 40u, 5011u, 325u,
+                                      frame120, 100u, 6u, true));
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 0u, 5000u, 0u, &plan));
+    assert(plan.count == 6u && !plan.tight_timgen && plan.min_step_us == 1200u &&
+           plan.min_dead_air_us == 756u);
+
+    /* Large Max_PDU == SDU (225 B, step=1094 us >= 950 us, dead_air=150 us) MUST set tight_timgen. */
+    c3_bis_tx_config_t big_cfg = ilv_cfg;
+    big_cfg.max_pdu = 225u;
+    big_cfg.bis_spacing_us = 1094u;
+    big_cfg.sub_interval_us = 2188u;
+    uint8_t frame225[225];
+    memset(frame225, 0x33u, sizeof(frame225));
+    assert(c3_bis_tx_engine_init(&s_eng, &big_cfg, 6000u, 50u));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 0u, 50u, 50u, 6000u, 0u,
+                                      frame225, 225u, 7u, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 1u, 50u, 50u, 6003u, 313u,
+                                      frame225, 225u, 8u, true));
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 0u, 6000u, 0u, &plan));
+    assert(plan.count == 6u && plan.tight_timgen && plan.min_step_us == 1094u &&
+           plan.min_dead_air_us == 150u);
+
+    /* Padded Max_PDU=225 B carrying 120 B payload has dead_air=570 us >= 220 us -> tight_timgen=false. */
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 1u, 0u, 51u, 51u, 6032u, 0u,
+                                      frame120, 120u, 9u, true));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 1u, 1u, 51u, 51u, 6035u, 313u,
+                                      frame120, 120u, 10u, true));
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 1u, 6032u, 0u, &plan));
+    assert(plan.count == 6u && !plan.tight_timgen && plan.min_dead_air_us == 570u);
+
+    /* Tight Max_PDU=120 B carrying 0 B empty PDUs has dead_air=630 us -> tight_timgen=false. */
+    assert(c3_bis_tx_engine_init(&s_eng, &ilv_cfg, 7000u, 60u));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 0u, 60u, 60u, 7000u, 0u, NULL, 0u, 11u, false));
+    assert(c3_bis_tx_engine_stage_bis(&s_eng, 0u, 1u, 60u, 60u, 7002u, 98u, NULL, 0u, 12u, false));
+    assert(c3_bis_tx_build_batch_plan(&s_eng, 0u, 7000u, 0u, &plan));
+    assert(plan.count == 6u && !plan.tight_timgen && plan.min_dead_air_us == 630u);
 
     c3_native_iso_broadcaster_reset_all();
     puts("bis_tx_driver: PASS");

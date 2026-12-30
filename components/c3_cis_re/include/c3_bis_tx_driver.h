@@ -25,9 +25,16 @@
 
 #define C3_BIS_TX_MAX_BIS           2u
 #define C3_BIS_TX_MAX_SUBEVENTS     3u
+#define C3_BIS_TX_MAX_SLOTS         (C3_BIS_TX_MAX_BIS * C3_BIS_TX_MAX_SUBEVENTS)
 #define C3_BIS_TX_PING_PONG         2u
 #define C3_BIS_TX_MAX_PDU           251u
 #define C3_BIS_TX_COMP_RING_CAP     8u
+#define C3_BIS_TX_T_MSS_US          150u
+#define C3_BIS_TX_TIGHT_DEAD_AIR_US 220u /* < stock PREFETCHABORT (200us) + 20us margin */
+#define C3_BIS_TX_MIN_STEP_US       314u /* > 312.5 us half-slot so consecutive RAWSTP differ */
+
+#define C3_BIS_TX_PACKING_SEQUENTIAL  0u
+#define C3_BIS_TX_PACKING_INTERLEAVED 1u
 
 #define C3_BIS_TX_CS_WORDS          45u
 #define C3_BIS_TX_TXDESC_WORDS      7u
@@ -43,9 +50,13 @@
 
 #define C3_BIS_TX_MMIO_RWBLECNTL    0x60031000u
 #define C3_BIS_TX_WHIT_DSB_BIT      (1u << 14)
+#define C3_BIS_TX_NESN_DSB_BIT      (1u << 18)
+#define C3_BIS_TX_SN_DSB_BIT        (1u << 19)
 #define C3_BIS_TX_RFTEST_ABORT_BIT  (1u << 26)
 #define C3_BIS_TX_MMIO_RFTESTCNTL   0x600310d0u
 #define C3_BIS_TX_MMIO_RFTESTTXSTAT 0x600310d4u
+#define C3_BIS_TX_MMIO_TIMGENCNTL   0x600310e0u
+#define C3_BIS_TX_TIMGEN_TIGHT      0x010e00f0u /* PREFETCH=240 hus (120us), PREFETCHABORT=270 hus (135us) */
 #define C3_BIS_TX_RFTEST_TXPKTCNTEN (1u << 11)
 #define C3_BIS_TX_RFTEST_TXLENGTHSRC (1u << 14)
 #define C3_BIS_TX_RFTEST_INFINITETX (1u << 15)
@@ -74,9 +85,38 @@ typedef struct {
     uint32_t seed_aa;
     uint16_t base_crc_init;
     uint8_t chmap[5];             /* Bits 0..36; bits 37..39 must be 0 */
-    uint8_t act_id;               /* Dedicated non-zero controller activity slot */
+    uint8_t act_id;               /* Dedicated non-zero controller activity slot (legacy 1-CS) */
+    uint8_t packing;              /* C3_BIS_TX_PACKING_SEQUENTIAL or _INTERLEAVED */
+    uint8_t slot_count;           /* >= num_bis*nse enables upfront multi-CS ET mode */
+    uint8_t slot_ids[C3_BIS_TX_MAX_SLOTS]; /* Dedicated CS activity IDs for multi-CS ET */
     uint16_t em_bufs[C3_BIS_TX_MAX_BIS][C3_BIS_TX_PING_PONG];
 } c3_bis_tx_config_t;
+
+typedef struct {
+    uint8_t bis_idx;
+    uint8_t copy_idx;
+    uint8_t act_id;
+    uint8_t channel;
+    uint8_t header_byte0;
+    uint8_t payload_len;
+    uint16_t txdesc_em_off;
+    uint16_t data_em_off;
+    uint32_t coarse_hs;
+    uint32_t fine_hus;
+    uint32_t dur_hus;
+} c3_bis_tx_et_slot_t;
+
+typedef struct {
+    uint8_t count;
+    uint8_t bank_idx;
+    bool tight_timgen;
+    uint32_t anchor_hs;
+    uint32_t anchor_fine_hus;
+    uint32_t event_dur_hus;
+    uint32_t min_step_us;
+    uint32_t min_dead_air_us;
+    c3_bis_tx_et_slot_t slots[C3_BIS_TX_MAX_SLOTS];
+} c3_bis_tx_batch_plan_t;
 
 typedef struct {
     bool staged;
@@ -177,11 +217,26 @@ typedef struct {
     uint32_t pkt_overrun;
     uint32_t abort_writes;
     uint32_t bank_flips;
+    uint32_t sub_interval_us;
+    uint32_t bis_spacing_us;
+    bool multi_et_used;
     uint32_t engine_fault;
     uint8_t sched_fault;
 } c3_bis_tx_soak_result_t;
 
 /* Pure-C encoding and framing helpers (IRAM-safe). */
+bool c3_bis_tx_compute_tight_timing(uint8_t num_bis,
+                                    uint8_t nse,
+                                    uint8_t max_pdu,
+                                    uint8_t phy,
+                                    uint8_t packing,
+                                    uint32_t *out_sub_interval_us,
+                                    uint32_t *out_bis_spacing_us);
+bool c3_bis_tx_build_batch_plan(const c3_bis_tx_engine_t *eng,
+                                uint8_t bank_idx,
+                                uint32_t anchor_hs,
+                                uint32_t anchor_fine_hus,
+                                c3_bis_tx_batch_plan_t *out);
 void c3_bis_tx_subevent_anchor(uint32_t anchor_hs,
                                uint32_t anchor_fine_hus,
                                uint8_t bis_idx,

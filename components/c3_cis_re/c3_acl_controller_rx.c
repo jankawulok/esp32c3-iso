@@ -1176,13 +1176,22 @@ bool c3_acl_controller_rx_f3_et_eligible(const c3_iso_sched_request_t *first)
 {
     if (!first || f3_et.slot_count < 7u || first->token != 1u || first->copy != 0u ||
         first->bis != 1u || source_bis_count != 2u || !c3_acl_controller_rx_source_ready() ||
-        source_info.num_bis != 2u || source_info.nse != 3u) {
+        source_info.num_bis != 2u || source_info.nse != 3u || source_info.phy != 1u) {
         return false;
     }
-    if (is_interleaved_dual()) {
-        return source_info.bis_spacing_us > 0u && source_info.bis_spacing_us < 950u;
+    uint32_t step_us = is_interleaved_dual()
+        ? source_info.bis_spacing_us
+        : source_info.sub_interval_us;
+    uint32_t real_air_us = 4u * (11u + expected_wire_bytes());
+    /* FORMAT=3 stays silent (TOTAL_TX=0) only when ET[k+1]'s PREFETCHABORT
+     * (step_us + 8 - 135 us) cuts ET[k] off after EOF and before RW_TX_ON
+     * (real_air_us + 39.4 us), i.e. dead_air_us in [135, 166] us. Padded
+     * Max_PDU > real_pkt streams stay on passive FORMAT=29 (0 TX). */
+    if (step_us < 314u || step_us < real_air_us + 135u) {
+        return false;
     }
-    return source_info.sub_interval_us > 0u && source_info.sub_interval_us < 950u;
+    uint32_t dead_air_us = step_us - real_air_us;
+    return dead_air_us <= 166u;
 }
 
 bool c3_acl_controller_rx_f3_et_batch(const c3_iso_sched_request_t *first, unsigned pairs,
