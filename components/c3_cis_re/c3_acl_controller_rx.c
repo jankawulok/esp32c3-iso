@@ -200,6 +200,7 @@ static DRAM_ATTR struct {
     bool bound, active, all_eof, retired;
     bool slot_done[7];
     bool bis_good[2];
+    bool bis_empty[2];
     bool logged_mode;
 } f3_et;
 #endif
@@ -222,10 +223,10 @@ static bool shifted_source(c3_bis_plan_t *plan,uint8_t bis)
         plan->start_hus[i]=(plan->anchor_hus+2u*(uint64_t)i*source_info.sub_interval_us)%C3_BT_CLOCK_WRAP_HUS;
     return true;
 }
-static bool observe_phase_for(unsigned idx)
+static bool observe_phase_for(unsigned idx,bool allow_empty)
 {
     const rx_event_record_t *rec=&event_storage[idx];
-    if(!rec->copied || (rec->words[5]&0xf000u) || (rec->words[6]&1023u)>=625u ||
+    if((!rec->copied && !allow_empty) || (rec->words[5]&0xf000u) || (rec->words[6]&1023u)>=625u ||
        (rec->words[3]>>14)!=1u)return false;
     uint32_t c=rec->words[4]|((uint32_t)rec->words[5]<<16);
     int32_t f=624-(rec->words[6]&1023u)-2*(int32_t)lld_exp_sync_pos_tab[1];
@@ -242,7 +243,7 @@ static bool observe_phase_for(unsigned idx)
         last_phase_error,controller_applied);
 }
 static bool observe_phase(void)
-{ return observe_phase_for(event_storage_index); }
+{ return observe_phase_for(event_storage_index,false); }
 #endif
 #if C3_CIS_RE_ACL_CONTROLLER_STREAM
 static c3_acl_stream_sink_t stream_sink;
@@ -1406,6 +1407,18 @@ static bool IRAM_ATTR f3_et_drain_rx(unsigned idx, bool want_copy)
                 rec->descriptor[1] = f3_et.slots[idx].ref_coarse;
                 rec->descriptor[2] = f3_et.slots[idx].ref_fine;
                 f3_et.bis_good[bi] = true;
+                f3_et.bis_empty[bi] = false;
+            } else if (!(d[1] & 15u) && len == 0u && !f3_et.bis_empty[bi]) {
+                /* Valid CRC-OK 0B empty BIS PDU (silence/pause): capture hardware
+                 * timestamp for phase_clock lock while keeping copied=0 for audio. */
+                for (unsigned i = 0u; i < 10u; ++i) rec->words[i] = d[i];
+                rec->copied = 0u;
+                rec->bad = 0u;
+                rec->selected_copy = f3_et.slots[idx].copy_idx;
+                rec->selected_channel = f3_et.slots[idx].ch;
+                rec->descriptor[1] = f3_et.slots[idx].ref_coarse;
+                rec->descriptor[2] = f3_et.slots[idx].ref_fine;
+                f3_et.bis_empty[bi] = true;
             } else {
                 ++rec->bad;
             }
@@ -1455,7 +1468,8 @@ static void IRAM_ATTR f3_et_frame(uintptr_t coarse, uintptr_t token, uintptr_t s
             }
         }
 #if C3_CIS_RE_RMT_WATCHDOG
-        if (f3_et.bis_good[0] || f3_et.bis_good[1]) c3_rmt_wdog_pet();
+        if (f3_et.bis_good[0] || f3_et.bis_good[1] ||
+            f3_et.bis_empty[0] || f3_et.bis_empty[1]) c3_rmt_wdog_pet();
 #endif
         if (word(sch_arb_env, 8) == f3_et.node) {
             c3_acl_epoch_transition_begin();
@@ -1503,6 +1517,8 @@ static bool IRAM_ATTR f3_et_start_locked(uintptr_t node)
     f3_et.removal = UINT32_MAX;
     f3_et.bis_good[0] = false;
     f3_et.bis_good[1] = false;
+    f3_et.bis_empty[0] = false;
+    f3_et.bis_empty[1] = false;
     event_storage[0].object = node;
     event_storage[1].object = node;
 
@@ -2859,8 +2875,8 @@ bool c3_acl_controller_rx_rearm(void)
         }
         bool observed=false;
         if(absent) {
-            if(f3_et.bis_good[0])observed=observe_phase_for(0u);
-            if(!observed && f3_et.bis_good[1])observed=observe_phase_for(1u);
+            if(f3_et.bis_good[0] || f3_et.bis_empty[0])observed=observe_phase_for(0u,f3_et.bis_empty[0]);
+            if(!observed && (f3_et.bis_good[1] || f3_et.bis_empty[1]))observed=observe_phase_for(1u,f3_et.bis_empty[1]);
             update_clock_ppm_locked();
             unsigned wire_bytes=expected_wire_bytes();
             for(unsigned bi=0u;bi<2u;++bi) {
@@ -2911,8 +2927,8 @@ bool c3_acl_controller_rx_rearm(void)
             if(Q8(16u*i+12u) && word(sch_prog_env+16u*i,4)==(uintptr_t)frame)absent=false;
         bool observed=false;
         if(absent) {
-            if(rmt_rec_ilv.started[0])observed=observe_phase_for(0u);
-            if(!observed && rmt_rec_ilv.started[1])observed=observe_phase_for(1u);
+            if(rmt_rec_ilv.started[0])observed=observe_phase_for(0u,false);
+            if(!observed && rmt_rec_ilv.started[1])observed=observe_phase_for(1u,false);
             update_clock_ppm_locked();
             unsigned wire_bytes=expected_wire_bytes();
             for(unsigned bi=0u;bi<2u;++bi) {
@@ -2983,8 +2999,8 @@ bool c3_acl_controller_rx_rearm(void)
     if(absent) {
 #if C3_CIS_RE_ACL_STREAM_ISR_CHAIN
         if(isr_chain_first_retired) {
-            observed=observe_phase_for(0u);
-            if(!observed && !isr_chain_second_skipped_late)observed=observe_phase_for(1u);
+            observed=observe_phase_for(0u,false);
+            if(!observed && !isr_chain_second_skipped_late)observed=observe_phase_for(1u,false);
             update_clock_ppm_locked();
             unsigned wire_bytes=expected_wire_bytes();
             if(!C3_CIS_RE_ACL_STREAM_RECOVERY ||
