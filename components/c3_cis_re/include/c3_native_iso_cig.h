@@ -51,4 +51,14 @@ esp_err_t c3_native_iso_cig_tx_complete(esp_ble_iso_chan_t *chan,
 void c3_native_iso_cig_remote_disconnect(esp_ble_iso_chan_t *chan,
                                          uint8_t reason);
 
+typedef struct {
+    esp_err_t (*on_cis_connect)(esp_ble_iso_chan_t *const *chans,
+                                const uint16_t *acl_handles,
+                                size_t count);
+    void (*on_cis_disconnect)(esp_ble_iso_chan_t *chan);
+    void (*on_sdu_queued)(esp_ble_iso_chan_t *chan);
+} c3_native_iso_cig_rf_ops_t;
+
+void c3_native_iso_cig_set_rf_ops(const c3_native_iso_cig_rf_ops_t *ops);
+
 void c3_native_iso_cig_reset_all(void);

@@ -129,6 +129,13 @@ cases = {
         "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
         "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
         "c3_bis_sdu_view.c", "c3_broadcast_select.c"],
+    "cis_central": ["tests/test_cis_central.c", "c3_cis_central_driver.c", "c3_cis_llcp_central.c",
+        "c3_cis_crypto.c", "c3_cis.c", "c3_bis_channel.c",
+        "c3_native_iso_cig.c", "c3_native_iso_cis.c", "c3_native_iso_broadcaster.c",
+        "c3_native_iso_relay.c", "c3_native_iso_contract.c", "c3_native_big_callbacks.c",
+        "c3_bis_timing.c", "c3_bis_sequence.c", "c3_bis_receiver.c",
+        "c3_bis_sdu_view.c", "c3_broadcast_select.c",
+        str(tiny/'aes_encrypt.c'), str(tiny/'utils.c')],
     "mixed_stream_schedule": ["tests/test_mixed_stream_schedule.c", "c3_bis_plan.c", "c3_biginfo.c", "c3_bis_channel.c", "schedulers/common/c3_iso_scheduler.c", "c3_acl_protection.c", "c3_acl_timing.c", "c3_acl_epoch.c"],
     "split_reservation": ["tests/test_split_reservation.c", "c3_split_reservation.c"],
     "coex_identity": ["tests/test_coex_identity.c", "c3_coex_identity.c", "c3_radio_jobs.c", "c3_radio_group.c"],
@@ -269,7 +276,7 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
         use_native = name in ("native_owner", "native_stream", "native_relay",
                               "native_relay_dual", "native_concurrent_bis",
                               "native_iso_cis", "native_iso_broadcaster", "native_iso_cig",
-                              "bis_tx_driver",
+                              "bis_tx_driver", "cis_central",
                               "bap_rx_contract", "bap_sink_state", "bap_stream_binding",
                               "bap_base_api", "bap_stream_tx_api",
                               "bap_scan_delegator_api", "vcp_pacs_tmap_api")
@@ -277,6 +284,8 @@ with tempfile.TemporaryDirectory(prefix="c3-receiver-host-") as directory:
             extra += ["-UC3_CIS_RE_DUAL_BIS_BACKEND", "-DC3_CIS_RE_DUAL_BIS_BACKEND=1"]
         if name == "native_concurrent_bis":
             extra += ["-DC3_BIS_CRYPTO_SW_AES=1"]
+        if name == "cis_central":
+            extra += ["-DC3_CIS_CRYPTO_SW_AES=1"]
         if name == "native_stream":
             extra += ["-UC3_CIS_RE_SPLIT_RESERVATIONS", "-DC3_CIS_RE_SPLIT_RESERVATIONS=1",
                       "-UC3_CIS_RE_SPLIT_CANCEL_COPIES", "-DC3_CIS_RE_SPLIT_CANCEL_COPIES=1"]

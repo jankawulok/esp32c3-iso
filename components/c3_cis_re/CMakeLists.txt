@@ -1873,6 +1873,22 @@ if(C3_CIS_RE_BIS_BROADCASTER_RF)
     target_sources(${COMPONENT_LIB} PRIVATE "c3_per_adv_biginfo.c" "c3_bis_tx_driver.c")
 endif()
 
+option(C3_CIS_RE_CIS_CENTRAL_RF "Experimental ESP32-C3 BLE 5.2+ CIS Central RF backend (FORMAT=2 + LLCP 4-hook shim + HW-AES CCM)" OFF)
+if(CONFIG_C3_CIS_RE_CIS_CENTRAL_RF)
+    set(C3_CIS_RE_CIS_CENTRAL_RF ON)
+endif()
+if(C3_CIS_RE_CIS_CENTRAL_RF AND (NOT C3_CIS_RE_RT_SCHED OR NOT C3_CIS_RE_NATIVE_BACKEND))
+    message(FATAL_ERROR "C3_CIS_RE_CIS_CENTRAL_RF requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    C3_CIS_RE_CIS_CENTRAL_RF=$<BOOL:${C3_CIS_RE_CIS_CENTRAL_RF}>)
+if(C3_CIS_RE_CIS_CENTRAL_RF)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "c3_cis_crypto.c"
+        "c3_cis_llcp_central.c"
+        "c3_cis_central_driver.c")
+endif()
+
 option(C3_CIS_RE_IEEE802154 "Experimental IEEE 802.15.4 software PHY/MAC over RW-BLE 2M PHY" OFF)
 if(CONFIG_C3_IEEE802154_ENABLE)
     set(C3_CIS_RE_IEEE802154 ON)

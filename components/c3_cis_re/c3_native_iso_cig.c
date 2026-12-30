@@ -23,6 +23,18 @@ typedef struct {
 static portMUX_TYPE cig_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct bt_iso_cig active_cig;
 static cig_slot_t slots[C3_NATIVE_ISO_CIG_MAX_CIS];
+static c3_native_iso_cig_rf_ops_t cig_rf_ops;
+
+void c3_native_iso_cig_set_rf_ops(const c3_native_iso_cig_rf_ops_t *ops)
+{
+    portENTER_CRITICAL(&cig_lock);
+    if (ops) {
+        cig_rf_ops = *ops;
+    } else {
+        memset(&cig_rf_ops, 0, sizeof(cig_rf_ops));
+    }
+    portEXIT_CRITICAL(&cig_lock);
+}
 
 static bool in_task_ctx(void)
 {
@@ -360,13 +372,45 @@ esp_err_t esp_ble_iso_chan_connect(esp_ble_iso_connect_param_t *param,
         targets[i] = s;
     }
 
+    esp_ble_iso_chan_t *conn_chans[C3_NATIVE_ISO_CIG_MAX_CIS] = {0};
+    uint16_t conn_acls[C3_NATIVE_ISO_CIG_MAX_CIS] = {0};
     for (size_t i = 0u; i < count; ++i) {
         targets[i]->acl_handle = param[i].acl ? param[i].acl->handle : conn_handle;
         targets[i]->conn.state = BT_CONN_INITIATING;
         targets[i]->chan->state = BT_ISO_STATE_CONNECTING;
+        conn_chans[i] = targets[i]->chan;
+        conn_acls[i] = targets[i]->acl_handle;
     }
     active_cig.state = BT_ISO_CIG_STATE_ACTIVE;
+    esp_err_t (*connect_cb)(esp_ble_iso_chan_t *const *, const uint16_t *, size_t) =
+        cig_rf_ops.on_cis_connect;
     portEXIT_CRITICAL(&cig_lock);
+
+    if (connect_cb) {
+        esp_err_t rf_rc = connect_cb(conn_chans, conn_acls, count);
+        if (rf_rc != ESP_OK) {
+            portENTER_CRITICAL(&cig_lock);
+            for (size_t i = 0u; i < count; ++i) {
+                cig_slot_t *s = find_slot(conn_chans[i]);
+                if (s && s->chan->state == BT_ISO_STATE_CONNECTING) {
+                    s->conn.state = BT_CONN_DISCONNECTED;
+                    s->chan->state = BT_ISO_STATE_DISCONNECTED;
+                }
+            }
+            bool any_live = false;
+            for (unsigned i = 0u; i < C3_NATIVE_ISO_CIG_MAX_CIS; ++i) {
+                if (slots[i].in_use && slots[i].chan &&
+                    slots[i].chan->state != BT_ISO_STATE_DISCONNECTED) {
+                    any_live = true;
+                }
+            }
+            if (!any_live && active_cig.state == BT_ISO_CIG_STATE_ACTIVE) {
+                active_cig.state = BT_ISO_CIG_STATE_CONFIGURED;
+            }
+            portEXIT_CRITICAL(&cig_lock);
+            return rf_rc;
+        }
+    }
     return ESP_OK;
 }
 
@@ -498,6 +542,13 @@ esp_err_t c3_native_iso_cig_disconnect(esp_ble_iso_chan_t *chan)
     if (!in_task_ctx()) {
         return ESP_ERR_INVALID_STATE;
     }
+    void (*disc_rf)(esp_ble_iso_chan_t *) = NULL;
+    portENTER_CRITICAL(&cig_lock);
+    disc_rf = cig_rf_ops.on_cis_disconnect;
+    portEXIT_CRITICAL(&cig_lock);
+    if (disc_rf) {
+        disc_rf(chan);
+    }
     return finish_cig_disconnect(chan, BT_HCI_ERR_LOCALHOST_TERM_CONN);
 }
 
@@ -575,7 +626,11 @@ esp_err_t c3_native_iso_cig_send(esp_ble_iso_chan_t *chan,
         memcpy(slot->data, sdu, sdu_len);
     }
     ++s->tx_head;
+    void (*queued_cb)(esp_ble_iso_chan_t *) = cig_rf_ops.on_sdu_queued;
     portEXIT_CRITICAL(&cig_lock);
+    if (queued_cb) {
+        queued_cb(chan);
+    }
     return ESP_OK;
 }
 
@@ -699,5 +754,6 @@ void c3_native_iso_cig_reset_all(void)
     }
     memset(&active_cig, 0, sizeof(active_cig));
     active_cig.state = BT_ISO_CIG_STATE_IDLE;
+    memset(&cig_rf_ops, 0, sizeof(cig_rf_ops));
     portEXIT_CRITICAL(&cig_lock);
 }

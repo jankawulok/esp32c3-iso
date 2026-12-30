@@ -456,8 +456,17 @@ config C3_CIS_RE_BIS_BROADCASTER_RF
     bool "Experimental ESP32-C3 BIS Broadcaster RF TX backend"
     default n
     help
-        Enables the FORMAT=28 TXTEST BIS subevent driver and dynamic BIGInfo
+        Enables the FORMAT=2 BIS subevent driver and dynamic BIGInfo
         ACAD injection hook (IP+0x798) for stock NimBLE Periodic Advertising.
+        Requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND at CMake level.
+
+config C3_CIS_RE_CIS_CENTRAL_RF
+    bool "Experimental ESP32-C3 BLE 5.2+ CIS Central RF backend (Stage 1 PoC)"
+    default n
+    help
+        Enables the FORMAT=2 CIS Central subevent engine, pinned 4-hook LLCP
+        controller shim (IP+0x4e4/0x394/0x368/0x0f8), and task-context HW-AES
+        CIS CCM wired to esp_ble_iso_cig_* / esp_ble_iso_chan_*.
         Requires C3_CIS_RE_RT_SCHED and C3_CIS_RE_NATIVE_BACKEND at CMake level.
 
 config C3_IEEE802154_ENABLE
